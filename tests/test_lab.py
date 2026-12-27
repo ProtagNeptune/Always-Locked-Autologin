@@ -58,6 +58,7 @@ class BootTests(unittest.TestCase):
             ("00.010 Input held", "00.030 Input held"),
             ("02.199 Input released", "02.197 Input released"),
             ("02.198 Input locked", "02.198 Input timeout=1 pid=402\n12:00:02.198 Input locked"),
+            ("02.198 Input locked", "02.198 Input cancelled=1 pid=402\n12:00:02.198 Input locked"),
             ("WTS=7 sid=1", "WTS=7 sid=2"),
             ("state=0 shell=False", "state=0 shell=True"),
             ("lock-confirmed", "lock-requested"),

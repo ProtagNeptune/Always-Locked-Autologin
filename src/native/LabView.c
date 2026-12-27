@@ -32,6 +32,7 @@ static BOOL offer;
 static WCHAR labSid[160];
 static LONG hybridGrant;
 static DWORD grantedAt;
+static HANDLE inputCancel;
 
 // Fast Startup can keep used.once alive. A fresh request belongs to this
 // console session. Never reuse a previous response or wait on manual unlock.
@@ -281,8 +282,30 @@ static BOOL packLabPassword(UNICODE_STRING *password, BYTE *buf, ULONG *at)
     return ok;
 }
 
+// Only the thread that blocked input can release it. Keep a session-local
+// event alive until Logon UI reports the outcome of this one submission.
+static void finishInputAttempt(BOOL cancelled)
+{
+    HANDLE event = InterlockedExchangePointer(&inputCancel, NULL);
+    if (!event)
+        return;
+    if (cancelled && !SetEvent(event))
+        record("Trial", "cancel_input_error", GetLastError());
+    CloseHandle(event);
+}
+
 static BOOL startHelpers(void)
 {
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, INPUT_CANCEL_EVENT);
+    if (!event)
+        return FALSE;
+    // Never attach to a signal left over from another attempt.
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        CloseHandle(event);
+        return FALSE;
+    }
+    inputCancel = event;
     for (int j = 0; j < 4; j++)
     {
         WCHAR cmd[] = L"Helper.exe 1";
@@ -371,6 +394,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     if (!ready || !startHelpers() || !beginAttempt())
     {
         cancelAttempt();
+        finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
         CoTaskMemFree(buf);
         record("Trial", "cancelled", c);
@@ -391,9 +415,10 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
         *s = NULL;
     if (i)
         *i = CPSI_NONE;
-    if (a != 0)
+    if (a < 0)
         cancelAttempt();
     record("Trial", "status", (DWORD)a);
+    finishInputAttempt(a < 0);
     return S_OK;
 }
 

@@ -62,7 +62,8 @@ void WINAPI WinMainCRTStartup(void)
         record(role, "register_error", GetLastError());
         ExitProcess(6);
     }
-    // Role 4 holds input until the lock event and state agree, or for at most 30 s.
+    // Before sign-in the provider can cancel. After sign-in wait for a lock
+    // notification and a locked state. Keep the 30 s limit on either path.
     if (id == 4)
     {
         if (!exists(LAB L"service.ok") || inputDesk() != 0)
@@ -70,12 +71,19 @@ void WINAPI WinMainCRTStartup(void)
             record(role, "wrong_desktop", 1);
             ExitProcess(7);
         }
+        HANDLE cancel = OpenEventW(SYNCHRONIZE, FALSE, INPUT_CANCEL_EVENT);
+        if (!cancel)
+        {
+            record(role, "cancel_open_error", GetLastError());
+            ExitProcess(9);
+        }
         DWORD began = GetTickCount();
         BOOL held = BlockInput(TRUE);
         record(role, "held", held);
         if (!held)
             ExitProcess(8);
         mark(LAB L"input.ok");
+        BOOL cancelled = FALSE;
         while (GetTickCount() - began < 30000)
         {
             MSG msg;
@@ -88,11 +96,20 @@ void WINAPI WinMainCRTStartup(void)
                 record(role, "locked", 1);
                 break;
             }
-            MsgWaitForMultipleObjects(0, NULL, FALSE, 40, QS_ALLINPUT);
+            DWORD count = fired ? 0 : 1;
+            DWORD wait = MsgWaitForMultipleObjects(count, &cancel, FALSE, 40, QS_ALLINPUT);
+            if (count && wait == WAIT_OBJECT_0)
+            {
+                cancelled = TRUE;
+                break;
+            }
         }
-        if (!locked && !loggedOff)
-            record(role, "timeout", 1);
         BOOL released = BlockInput(FALSE);
+        CloseHandle(cancel);
+        if (cancelled)
+            record(role, "cancelled", 1);
+        else if (!locked && !loggedOff)
+            record(role, "timeout", 1);
         record(role, "released", released);
         record(role, "elapsed", GetTickCount() - began);
         WTSUnRegisterSessionNotification(win);

@@ -10,9 +10,13 @@ Windows still creates an unlocked session. A background process can run before E
 
 The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input before the provider submits the sign-in. The provider waits for a successful request. The helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out or after a 30-second timeout.
 
+Before sign-in, the helper also waits for a cancellation signal. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
+
 Windows can release the block earlier. [Microsoft documents two cases](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) that matter here. A blocking thread can exit, or someone can press Ctrl+Alt+Del. The readiness flag records a past success. It cannot tell the provider that the block ended early. Blocking input also leaves the screen visible.
 
 Two helpers can request a lock. The sign-in script can also request one. The service requests sign-out if the automatic session remains unlocked for 10 seconds after it detects sign-in. The script separately requests sign-out after 20 seconds without confirmation. These safeguards depend on the helpers, service and script running. Actual timings can vary.
+
+The [recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. In that case the provider still submitted a password. In a separate test the backup script locked the session after both lock helpers and the input helper exited. It could not keep input blocked in the meantime.
 
 ## How the guest stores the password
 
@@ -22,7 +26,7 @@ Setup creates the local account and passes the password to the [watchdog service
 
 The service uses the Windows Data Protection API (DPAPI) under its own LocalSystem identity. It uses the [current user scope](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Machine scope would let other users on the computer decrypt a copy. The account identifier supplies additional input to DPAPI. It is public. The encrypted file grants access only to SYSTEM. Setup reads it back and verifies the password before it registers the provider.
 
-The provider [decrypts the file](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata) before starting the input helper. If it cannot load a valid test value, it cancels automatic sign-in and leaves the Windows password prompt available. A stale but readable password can still fail authentication. Change the password only by starting a fresh lab run.
+The provider [decrypts the file](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata) before starting the input helper. If it cannot load a valid test value, it cancels automatic sign-in and leaves the Windows password prompt available. A stale but readable password can still fail authentication. A manual sign-in leaves the saved password unchanged. The next boot can try it again. Discard the test copy after a password change.
 
 The standard account checks whether it can open the file for reading or writing. It also tries to decrypt a separate public test byte that SYSTEM protected and verified. This lets us test the DPAPI scope without giving the user a copy of the encrypted password.
 
@@ -46,4 +50,6 @@ The watchdog clears the helper flags and resets its lock checks. It checks the s
 
 ## Before use on a personal device
 
-The prototype needs a way to update and remove credentials, an independent recovery path and tests with the intended Windows account type. We tested a local account with a password and a separate Windows Hello PIN for unlock. The provider does not store or submit a PIN. We have not tested Microsoft accounts, a device that requires Hello sign-in, or TPM-backed credentials. A working unlock prompt in a VM cannot establish that the screen stayed protected throughout sign-in.
+The prototype needs a way to update and remove credentials, a supported recovery procedure and tests with the intended Windows account type. In the [recovery tests](RecoveryTests.md), renaming the activation file from outside the guest stopped automatic sign-in. This requires access to the volume and leaves the stored password in place. The removal script covered one lab configuration.
+
+We tested a local account with a password and a separate Windows Hello PIN for unlock. The provider does not store or submit a PIN. We have not tested Microsoft accounts, a device that requires Hello sign-in, or TPM-backed credentials. A working unlock prompt in a VM cannot establish that the screen stayed protected throughout sign-in.

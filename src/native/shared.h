@@ -1,4 +1,5 @@
 #define LAB L"C:\\Program Files\\ArsoLab\\"
+#define INPUT_CANCEL_EVENT L"Local\\HomeRecoveryLab.InputCancel"
 
 static int caseNum(void)
 {

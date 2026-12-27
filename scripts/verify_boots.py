@@ -63,8 +63,9 @@ def input_check(events, logon, errors, measures):
         stamps.append(entries[0])
     start, locked, released = stamps
     submit = next((t for t, m in events if m.startswith("Trial submitted=1 ")), None)
-    if not submit or any(m.startswith(("Input timeout=", "Input released=0")) for _, m in events):
-        errors.append("input timeout, unsuccessful release or missing submission")
+    if not submit or any(m.startswith(("Input timeout=", "Input cancelled=", "Input released=0"))
+                         for _, m in events):
+        errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return
     offsets = [elapsed(start, stamp) for stamp in (submit, logon, locked, released)]
     if offsets != sorted(offsets) or offsets[-1] >= 30_000:

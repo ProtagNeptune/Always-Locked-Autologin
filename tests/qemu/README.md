@@ -64,6 +64,14 @@ The checker looks for app startup before the first unlock or sign-out. With `--r
 
 Verify the password prompt and manual lock separately. Serial writes can arrive late or go missing. Keep raw logs, images and screenshots outside Git.
 
+## Test recovery after a password change
+
+Use a separate writable copy. Sign in as the guest administrator and change the disposable local account password. Leave the stored copy unchanged. Restart the guest and check for one submission, a rejection (`Trial status=3221225581`) and a successful marker removal (`Trial cancel_error=0`).
+
+The same input helper should report `held=1`, `cancelled=1` and `released=1` without a timeout. Dismiss the error before the 30-second limit and sign in manually with the new password. Check for `Entry route=manual` and Explorer. Discard this copy. The prototype cannot refresh the saved password yet.
+
+On a separate copy with a valid password, check that the helper waits for the lock and never reports cancellation. Use the usual log checker for this successful boot.
+
 ## Test recovery with no stored password
 
 Run this last on the disposable guest. Save the successful boot logs first. Sign out of `LabSeat`, sign in as the guest administrator and rename the prototype’s `Store` folder to `Missing` under its installation directory. Leave the Windows accounts and the credential provider in place. Restart the guest.

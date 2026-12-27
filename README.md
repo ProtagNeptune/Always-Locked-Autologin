@@ -6,6 +6,16 @@ This Windows 11 Home experiment signs in a test account automatically, requests 
 
 ## Current status
 
+### Sign-in and recovery
+
+The [QEMU recovery tests](docs/RecoveryTests.md) uncovered two limits. The provider can still submit a password after the watchdog exits. When both lock helpers and the input helper exited, the backup script locked the session after 7.620 seconds. The input block had already ended.
+
+The provider now signals the input helper when Windows rejects an automatic sign-in. The helper reported a successful release 30 ms and 24 ms after rejection in two runs. The original build blocked input for 30 seconds. We signed in manually with the new password both times. The next boot still tried the old password because the prototype cannot update it yet.
+
+**The updated build passed the checks after a simulated crash in QEMU.** With a valid password, Windows reported a lock 3.957 seconds after sign-in. The helper released input after detecting the lock. Both startup probes ran while locked. The checker rejected the earlier normal restart log because it lacked the provider’s authentication result.
+
+We also tested removal and offline deactivation. A lab script restored all 16 recorded settings on a clean test image. Renaming the activation file from recovery media stopped automatic sign-in on another copy. This left the stored password in place. The project has no general uninstaller.
+
 ### Test password storage
 
 The provider and setup drive no longer include a password. During setup, the guest’s [watchdog service](src/managed/LabVault.cs) encrypts the test password with Windows DPAPI under LocalSystem. Only SYSTEM has permission to open the encrypted file. The provider needs the password in memory to sign in. An administrator or someone with the disk and system keys could still recover it. See [security limits](docs/Security.md).
@@ -42,7 +52,7 @@ Fast Startup can keep the previous sign-in marker in memory after a shutdown. Th
 ## How it works
 
 1. A [Windows credential provider](src/native/LabView.c) checks whether it can offer one automatic sign-in. It waits for the watchdog and loads the protected password. If that fails, it skips the input block and leaves sign-in to the user.
-2. The [input helper](src/native/Helper.c) asks Windows to block keyboard and mouse input before sign-in. Two other helpers can request a lock. The input helper normally releases the block after it detects the lock. Ctrl+Alt+Del, a helper exit or the timeout can end the block early.
+2. The [input helper](src/native/Helper.c) asks Windows to block keyboard and mouse input before sign-in. The provider signals the helper to release input if it cancels the attempt or Windows rejects it. After sign-in, two other helpers can request a lock. The input helper normally releases the block after it detects the lock. Ctrl+Alt+Del, a helper exit or the timeout can end the block early.
 3. The [watchdog](src/managed/Watch.cs) confirms the lock from a Windows notification and a session state check. The [sign-in script](src/managed/Entry.cs) can request a backup lock and waits for confirmation before releasing Explorer.
 4. Windows runs the usual startup entries. The user must unlock the session to use the desktop.
 
