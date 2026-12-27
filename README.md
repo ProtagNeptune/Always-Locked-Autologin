@@ -1,29 +1,27 @@
 # Always Locked Autologin
 
-The goal is to **sign you in automatically every time Windows boots** and start your usual apps before you unlock the desktop.
+The goal is to **sign you in automatically once per boot** so your usual apps can start before you unlock the desktop.
 
 For example, after a crash, Windows can sign you in and open T3 Code from the Startup folder. When you return, you unlock Windows with your password or Windows Hello PIN.
 
 > [!WARNING]
 > **Test this prototype in a disposable QEMU virtual machine.** Windows signs in first and locks a few seconds later. The prototype cannot guarantee protection during those seconds.
 
-## When does it sign in?
+## What happens when Windows starts?
 
 We tested a local account in an offline virtual machine running Windows 11 Home build 26300.10251. Before automatic sign-in, the prototype asks Windows to block the keyboard and mouse.
 
-| Event | Automatic sign-in? | Input block reported? | Result |
+| How Windows started | Automatic sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
 | Normal restart | Yes | Yes | Locked after 4.8 s |
 | Restart after a simulated crash | Yes | Yes | Locked after 4.0 s |
 | Power on after a full shutdown | Yes | Yes | Locked after 1.7 s |
 | Power on with Fast Startup | Yes | Yes | Locked after 7.2 s |
-| Press `Windows + L` | No | Not applicable | Windows asked for the password |
-| Sign out | No | Not applicable | Windows stayed signed out |
 
 **Startup apps ran while Windows was locked on all four boots.** Each time measures one run from sign-in to lock.
 
 - The [restart tests](docs/RecoveryTests.md) used two test apps. The restart after a simulated crash passed all checks. The normal restart log was incomplete.
-- [Earlier tests](docs/TestResults.md) covered the other four rows. T3 Code opened before unlock after both types of shutdown. We did not test whether it resumed a live thread.
+- The [two power-on tests](docs/TestResults.md) used earlier builds. T3 Code opened before we unlocked Windows in both cases. We did not test whether it resumed a live thread.
 
 ## Is the screen always locked?
 

@@ -42,13 +42,22 @@ Record COM1 to a new file for each QEMU launch. A single file can contain severa
 | Full shutdown | Power on after setup or after `shutdown /s /t 0` | One automatic sign-in followed by a lock |
 | Restart | Run `shutdown /r /t 0` | New sign-in on the same disk |
 | Unexpected reset | Issue QEMU's `system_reset` while the app runs | New boot and an unexpected shutdown event |
-| Manual lock | Unlock and press Windows+L | The password prompt stays up |
-| Sign-out | Unlock and run `shutdown /l` | No automatic sign-in until the next boot |
 | Menu shutdown | With Fast Startup on, sign out, select Shut down on the sign-in screen and power on | New type 1 boot event, one automatic sign-in and a lock |
 | Hybrid shutdown | From the signed-in desktop, run `shutdown /s /hybrid /t 0` and power on | Another type 1 event and a fresh input block |
 | PIN unlock | In the guest, set up a separate disposable Windows Hello PIN under Settings → Accounts → Sign-in options. Repeat the hybrid shutdown and reset tests. Wait for the startup probes before using the PIN. | The provider loads the protected password. Windows offers PIN unlock and reports an unlock in the same session after PIN entry. |
 
 [Microsoft describes the shutdown options](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). A request for a hybrid shutdown does not establish that Fast Startup ran.
+
+## Safety checks after sign-in
+
+The prototype should attempt automatic sign-in once per boot. Neither action below restarts Windows. Check that the prototype respects your choice to lock the session or sign out.
+
+| Action in the guest | Expected result |
+| --- | --- |
+| Unlock Windows and press `Windows + L` | Your apps keep running. Windows waits for you to unlock the desktop. |
+| Unlock Windows and select **Sign out** or run `shutdown /l` | Your session ends. Windows stays at the sign-in screen. |
+
+In the [QEMU tests](../../docs/TestResults.md#manual-lock-sign-out-and-fast-startup), neither action triggered another automatic sign-in.
 
 ## Check the log
 
