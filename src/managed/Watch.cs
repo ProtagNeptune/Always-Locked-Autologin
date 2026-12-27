@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using System;
 using System.IO;
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
 using System.ServiceProcess;
 using System.Threading;
 
@@ -22,6 +23,64 @@ class Watch : ServiceBase
     static volatile int locked = -1, logon = -1;
     static Stopwatch timer = Stopwatch.StartNew();
     static long start = -1;
+    static long lastLogonUtc;
+    static long bootRecord;
+
+    // Fast Startup can preserve this service and every volatile registry key.
+    // A service start establishes a baseline. A sign-out, session change or
+    // wake alone must never authorise another automatic sign-in.
+    static long NewHybridBoot(int id)
+    {
+        var q = new EventLogQuery("System", PathType.LogName,
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27]]");
+        q.ReverseDirection = true;
+        using (var reader = new EventLogReader(q))
+        using (var ev = reader.ReadEvent())
+        {
+            if (ev == null || !ev.RecordId.HasValue || ev.RecordId.Value <= bootRecord)
+                return 0;
+            long previous = bootRecord;
+            bootRecord = ev.RecordId.Value;
+            int type = Convert.ToInt32(ev.Properties[0].Value);
+            Bench.Note("Watch boot record=" + bootRecord + " type=" + type + " previous=" + previous);
+            if (!ev.TimeCreated.HasValue)
+                return 0;
+            DateTime boot = ev.TimeCreated.Value.ToUniversalTime();
+            if (previous == 0 || type != 1 ||
+                boot.Ticks <= Interlocked.Read(ref lastLogonUtc) || boot > DateTime.UtcNow ||
+                DateTime.UtcNow - boot > TimeSpan.FromMinutes(2) ||
+                id <= 0 || LabSession.ConsoleId() != id || LabSession.ConsoleUser(id) != "empty" ||
+                Scope.Automatic(id))
+                return 0;
+            return bootRecord;
+        }
+    }
+
+    static void CheckRequest(int id, ref bool verified, ref bool signedout)
+    {
+        using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        using (var lab = root.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
+        using (var request = lab.OpenSubKey("Check" + id, true))
+        {
+            if (request == null || request.GetValue("Decision") != null)
+                return;
+            long resume = NewHybridBoot(id);
+            if (resume == 0)
+            {
+                request.SetValue("Decision", 0, RegistryValueKind.DWord);
+                return;
+            }
+            // Never reopen used.once. Only this request can receive the grant.
+            foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
+                lab.DeleteSubKey(flag, false);
+            locked = logon = -1;
+            Interlocked.Exchange(ref start, -1);
+            verified = signedout = false;
+            Bench.Note("Watch hybrid record=" + resume + " type=1 sid=" + id);
+            if (LabSession.ConsoleId() == id && LabSession.ConsoleUser(id) == "empty" && !Scope.Automatic(id))
+                request.SetValue("Decision", 1, RegistryValueKind.DWord);
+        }
+    }
 
     protected override void OnSessionChange(SessionChangeDescription d)
     {
@@ -41,6 +100,7 @@ class Watch : ServiceBase
         }
         if (e == 5)
         {
+            Interlocked.Exchange(ref lastLogonUtc, DateTime.UtcNow.Ticks);
             try
             {
                 if (!Scope.Automatic(sid))
@@ -105,6 +165,10 @@ class Watch : ServiceBase
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);
                 int state = LabSession.State(id);
+                if (n == 1 && bootRecord == 0)
+                    NewHybridBoot(id);
+                if (n == 1 && id > 0 && user == "empty")
+                    CheckRequest(id, ref verified, ref signedout);
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {
                     if (locked == id && state == 0)

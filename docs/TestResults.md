@@ -1,6 +1,47 @@
 # Windows 11 Home test results
 
-## Repeated boots on 2026-12-27
+## Revised repository build on 2026-12-27
+
+The test used Windows 11 Home build 26300.10251 in offline QEMU with WHPX acceleration, two virtual CPUs and 1536 MiB of memory. The guest ran the image built by the repository scripts. It used the same writable disk, firmware and local account throughout this sequence. The guest kept Fast Startup on. Setup disabled Windows automatic restart sign-on in the guest.
+
+| Boot | Sign-in to lock | Lock to Explorer | Lock to T3 Code process | Lock to T3 Code window |
+| --- | ---: | ---: | ---: | ---: |
+| First full boot | 4.554 s | 6.754 s | 97.934 s | 115.507 s |
+| Menu shutdown after sign-out | 4.552 s | 8.494 s | 97.355 s | 109.896 s |
+| Hybrid shutdown from the desktop | 2.811 s | 6.036 s | 56.144 s | 65.819 s |
+| Restart | 5.367 s | 4.557 s | 66.240 s | 87.215 s |
+| QEMU reset while locked | 2.110 s | 6.992 s | 46.963 s | 59.466 s |
+| Power-on after full shutdown | 1.745 s | 6.253 s | 44.246 s | 53.695 s |
+
+Windows created the profile on the first full boot. The log shows one credential submission, a session for the test account and a confirmed lock. Both startup probes and the T3 Code window appeared while locked. The provider trace and the serial log both lacked the authentication result. The checker marked that run incomplete.
+
+The tester signed out. The provider waited 250 ms and declined another automatic sign-in. The host paused the VM for memory pressure at the signed-out screen. The tester then chose Shut down from the sign-in screen. After power-on, Windows recorded Kernel-Boot event 27 with record 809, up from 723. Type 1 indicated Fast Startup. The provider waited 735 ms for the watchdog. A manual unlock followed by Windows+L left the password prompt in place.
+
+The tester unlocked the guest and ran `shutdown /s /hybrid /t 0`. Windows logged another type 1 boot with record 831. The provider waited 2422 ms for this request. The service cleared the old helper flags before the provider started the new helpers.
+
+The tester then restarted the guest. After the T3 Code window appeared, the tester reset QEMU while the session was locked. Windows logged events 41 and 6008 on the next boot. This simulated a hardware reset. It did not trigger a Windows kernel crash.
+
+The tester then used `shutdown /s /t 0` and powered the guest on. Windows logged a type 0 boot. This repeat full boot included the authentication result. The checker passed the last five runs. Both Fast Startup runs also passed with `--require-hybrid`.
+
+### Input observations
+
+The helper reported a successful input block 10 ms before submission on the first full boot. The intervals were 4 ms and 11 ms on the two Fast Startup boots. The intervals were 23 ms for restart, 211 ms for reset and 8 ms for the final power-on. On each boot, the same helper reported a lock before releasing input. The [security limits](Security.md) explain how Windows can release it early.
+
+On the second hybrid boot, QEMU sent Ctrl+Shift+Esc nine times between the input report and receipt of the lock notification. The monitor sampled no Task Manager process before unlock. After the tester unlocked the session, one more press opened Task Manager. The monitor saw that process. The host received the serial notifications with a delay. Some presses may have reached Windows after the lock.
+
+After the QEMU reset, the test sent six Windows+R presses and five clicks. Both startup probes reported no Run window. The guest showed the password prompt. After unlock, Windows+R opened Run. This test had no click counter. It cannot establish how many mouse clicks Windows blocked.
+
+The observer sometimes reported the Windows desktop named `Default` while the session state still read locked. The reset captures from that period showed the Windows background and lock screen. A desktop name alone cannot establish whether a user could interact with an app.
+
+## First repository test on 2026-12-27
+
+The first revision checked for Fast Startup independently of the sign-in provider. The test used a new writable copy of the clean Home disk and media from the repository build.
+
+The first full boot passed. The input helper reported a block 3 ms before submission. Windows reported a lock 4.949 seconds after sign-in. The monitor detected a T3 Code window 111.688 seconds after the lock. Windows+L and sign-out both left Windows at the password prompt.
+
+After a menu shutdown, the watchdog read Kernel-Boot event 27 with record 806 and type 1. The provider reported no offer at 16:55:31.987. The watchdog logged its reset at 16:55:32.163, 176 ms later. The console stayed signed out. This timing led to the request and response check in the revised build.
+
+## Original lab tests on 2026-12-27
 
 The test used one offline QEMU guest with WHPX acceleration, two virtual CPUs and 1536 MiB of memory. Windows 11 Home build 26300.10251 used a local standard account. Windows automatic restart sign-on was off. The test kept the writable disk, firmware and account between boots. The setup media stayed detached.
 
@@ -18,7 +59,7 @@ The monitor measured the time between the Windows session logon and lock notific
 
 The [log checker](../scripts/verify_boots.py) saw both the registry Run probe and the Startup folder probe while locked. It also saw T3 Code Beta 0.1.18 running with a main window before unlock on all four full boots. The test used a shortcut to the guest installation. The VM had no real provider sessions, so these results cover app startup. They do not measure recovery of a live thread.
 
-The VM ran the lab build prepared during the initial import. The repository build also produced a separate image. The test did not provision the machine a second time with that image.
+The VM ran the lab build prepared during the initial import. The repository tests above used separate writable disks.
 
 ## Manual lock, sign-out and Fast Startup
 

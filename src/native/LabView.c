@@ -31,6 +31,50 @@ static Users users;
 static Factory factory;
 static BOOL offer;
 static WCHAR labSid[160];
+static LONG hybridGrant;
+static DWORD grantedAt;
+
+// Fast Startup can keep used.once alive. A fresh request belongs to this
+// console session. Never reuse a previous response or wait on manual unlock.
+static BOOL checkHybrid(void)
+{
+    DWORD sid = 0, created = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sid) || !sid ||
+        sid != WTSGetActiveConsoleSessionId() || automaticSession(sid))
+        return FALSE;
+    WCHAR name[100];
+    HKEY key;
+    wsprintfW(name, TRIAL_ROOT L"Check%u", sid);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, name, 0, NULL, REG_OPTION_VOLATILE,
+                        KEY_QUERY_VALUE | KEY_WOW64_64KEY, NULL, &key, &created))
+        return FALSE;
+    if (created != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(key);
+        return FALSE;
+    }
+    DWORD start = GetTickCount(), decision = 0;
+    while (GetTickCount() - start < 7000)
+    {
+        DWORD value = 0, type = 0, size = sizeof(value);
+        LONG rc = RegQueryValueExW(key, L"Decision", NULL, &type, (BYTE *)&value, &size);
+        if (rc != ERROR_FILE_NOT_FOUND)
+        {
+            if (!rc && type == REG_DWORD && size == sizeof(value))
+                decision = value;
+            break;
+        }
+        Sleep(25);
+    }
+    RegCloseKey(key);
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, name, KEY_WOW64_64KEY, 0);
+    record("Trial", "hybrid_wait_ms", GetTickCount() - start);
+    if (decision != 1 || sid != WTSGetActiveConsoleSessionId() || automaticSession(sid))
+        return FALSE;
+    grantedAt = GetTickCount();
+    InterlockedExchange(&hybridGrant, (LONG)sid);
+    return TRUE;
+}
 
 static BOOL same(const GUID *a, const GUID *b)
 {
@@ -219,9 +263,18 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     if (icon)
         *icon = CPSI_NONE;
     int c = caseNum();
-    if (!offer || c != 1 || !exists(LAB L"armed") || !mark(LAB L"used.once"))
+    if (!offer || c != 1 || !exists(LAB L"armed"))
         return S_OK;
     offer = FALSE;
+    DWORD granted = (DWORD)InterlockedExchange(&hybridGrant, 0);
+    if (granted)
+    {
+        if (GetTickCount() - grantedAt >= 7000 || WTSGetActiveConsoleSessionId() != granted ||
+            automaticSession(granted))
+            return S_OK;
+    }
+    else if (!mark(LAB L"used.once"))
+        return S_OK;
     record("Trial", "once", c);
 
     for (int j = 0; j < 320 && !exists(LAB L"service.ok"); j++)
@@ -372,6 +425,7 @@ static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DW
         return E_NOTIMPL;
     note("SetUsageScenario", s);
     offer = FALSE;
+    InterlockedExchange(&hybridGrant, 0);
     return S_OK;
 }
 
@@ -421,7 +475,8 @@ static HRESULT WINAPI describe(View *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_DESCR
 static HRESULT WINAPI count(View *x, DWORD *n, DWORD *index, BOOL *automatic)
 {
     int c = caseNum();
-    offer = c == 1 && exists(LAB L"armed") && !exists(LAB L"used.once");
+    offer = c == 1 && exists(LAB L"armed") &&
+            (!exists(LAB L"used.once") || hybridGrant || checkHybrid());
     if (c > 0)
         record("Trial", "offer", offer);
     *n = offer ? 1 : 0;

@@ -16,6 +16,8 @@ TRACE = """12:00:00.000 Gauge ready
 12:00:00.040 Trial status=0 pid=401
 12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1
 12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0
+12:00:02.198 Input locked=1 pid=402
+12:00:02.199 Input released=1 pid=402
 12:00:02.204 Watch lock-confirmed sid=1 state=0
 12:00:03.011 Entry route=automatic sid=1 n=1
 12:00:03.200 Entry released state=0 shell=False
@@ -40,6 +42,8 @@ class BootTests(unittest.TestCase):
             self.assertTrue(result["pass"], result)
             self.assertEqual(result["lock_ms"], 1201)
             self.assertEqual(result["app_after_lock_ms"], 32699)
+            self.assertEqual(result["input_before_submission_ms"], 10)
+            self.assertEqual(result["input_to_release_ms"], 2189)
 
     def test_missing_or_unrelated_evidence(self):
         for old, new in [
@@ -47,6 +51,11 @@ class BootTests(unittest.TestCase):
             ("Trial submitted=1", "Trial cancelled=1"),
             ("Trial status=0", "Trial status=1"),
             ("Input held=1", "Input held=0"),
+            ("Input released=1", "Input released=0"),
+            ("Input locked=1 pid=402", "Input locked=1 pid=403"),
+            ("00.010 Input held", "00.030 Input held"),
+            ("02.199 Input released", "02.197 Input released"),
+            ("02.198 Input locked", "02.198 Input timeout=1 pid=402\n12:00:02.198 Input locked"),
             ("WTS=7 sid=1", "WTS=7 sid=2"),
             ("state=0 shell=False", "state=0 shell=True"),
             ("lock-confirmed", "lock-requested"),
@@ -69,6 +78,26 @@ class BootTests(unittest.TestCase):
     def test_resume_without_service_start(self):
         resume = "13:45:00.000 Gauge n=1 sid=3 user=empty state=0\n13:45:00.100 Trial offer=0 pid=9"
         self.assertFalse(analyse_log(resume)[0]["pass"])
+
+    def test_fast_startup(self):
+        boot = 'BdsDxe: starting Boot0005 "Windows Boot Manager"\n'
+        resume = TRACE.replace("Gauge ready", "Watch boot record=78 type=1 previous=42\n"
+                               "12:00:00.001 Watch hybrid record=78 type=1 sid=1\n"
+                               "12:00:00.002 Trial hybrid_wait_ms=200 pid=401")
+        reports = analyse_log(boot + TRACE + boot + resume, require_app=True)
+        self.assertEqual(len(reports), 2)
+        self.assertTrue(all(r["pass"] for r in reports), reports)
+        self.assertEqual(reports[1]["hybrid_record"], 78)
+        self.assertEqual(reports[1]["hybrid_wait_ms"], 200)
+        self.assertFalse(self.check(resume.replace("200 pid=401", "200 pid=402"))["pass"])
+        self.assertTrue(analyse_log(resume, require_hybrid=True)[0]["pass"])
+        self.assertFalse(analyse_log(TRACE, require_hybrid=True)[0]["pass"])
+        for stale in (0, 78, 79):
+            self.assertFalse(self.check(resume.replace("previous=42", f"previous={stale}"))["pass"])
+        self.assertFalse(self.check(resume.replace("hybrid record=78", "hybrid record=75"))["pass"])
+        for marker in ("type=0 sid=1", "type=1 sid=2"):
+            self.assertFalse(self.check(resume.replace("type=1 sid=1", marker))["pass"])
+        self.assertFalse(analyse_log(TRACE + boot + "12:02:24.012 Trial offer=0 pid=13")[-1]["pass"])
 
     def test_optional_app(self):
         trace = TRACE.split("12:00:35.000")[0]
