@@ -1,0 +1,484 @@
+#define DllGetClassObject DeclaredGetClassObject
+#define DllCanUnloadNow DeclaredCanUnloadNow
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <initguid.h>
+#include <credentialprovider.h>
+#undef DllGetClassObject
+#undef DllCanUnloadNow
+DWORD _tls_index;
+
+BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
+{
+    return TRUE;
+}
+
+#include <ntsecapi.h>
+#include "shared.h"
+#include "Scope.h"
+#include "seat.h" // Generated outside the checkout for this disposable VM only.
+_Static_assert(sizeof(TEST_DATA) == 19 * sizeof(WCHAR), "Unexpected lab fixture size");
+typedef ICredentialProviderCredential2 Tile;
+typedef ICredentialProvider View;
+typedef ICredentialProviderSetUserArray Users;
+typedef IClassFactory Factory;
+static const GUID cls = {0x9a4f6c37, 0x4699, 0x4d70, {0x82, 0x15, 0x6f, 0x50, 0x97, 0xcd, 0x3f, 0x2a}};
+static Tile tile;
+static View view;
+static Users users;
+static Factory factory;
+static BOOL offer;
+static WCHAR labSid[160];
+
+static BOOL same(const GUID *a, const GUID *b)
+{
+    if (!a || !b)
+        return FALSE;
+    for (int i = 0; i < 16; i++)
+        if (((const BYTE *)a)[i] != ((const BYTE *)b)[i])
+            return FALSE;
+    return TRUE;
+}
+
+static BOOL guest(void)
+{
+    WCHAR name[64];
+    DWORD n = 64;
+    if (!GetComputerNameW(name, &n) || lstrcmpiW(name, L"HomeLab") != 0)
+        return FALSE;
+    HANDLE f = CreateFileW(LAB L"TestSid", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return FALSE;
+    DWORD got = 0;
+    BOOL ok = ReadFile(f, labSid, sizeof(labSid) - 2, &got, NULL);
+    CloseHandle(f);
+    return ok && got > 16 && labSid[0] == 'S' && labSid[1] == '-';
+}
+
+static void note(const char *event, DWORD value)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char s[240];
+    DWORD written;
+    int n = wsprintfA(s, "%04d-%02d-%02dT%02d:%02d:%02d.%03d CP %s value=%u pid=%u\r\n", t.wYear, t.wMonth,
+                      t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, event, value,
+                      GetCurrentProcessId());
+    if (n < 1 || n >= 235)
+        return;
+    HANDLE h = CreateFileW(LAB L"provider.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(h, s, n, &written, NULL);
+    CloseHandle(h);
+}
+
+static HRESULT copystr(LPCWSTR s, LPWSTR *out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = CoTaskMemAlloc((lstrlenW(s) + 1) * sizeof(WCHAR));
+    if (!*out)
+        return E_OUTOFMEMORY;
+    lstrcpyW(*out, s);
+    return S_OK;
+}
+
+// Static objects with process lifetime.
+#define STATIC_REF(Type)                                                                                     \
+    static ULONG WINAPI add##Type(Type *x)                                                                   \
+    {                                                                                                        \
+        return 2;                                                                                            \
+    }                                                                                                        \
+    static ULONG WINAPI drop##Type(Type *x)                                                                  \
+    {                                                                                                        \
+        return 1;                                                                                            \
+    }
+STATIC_REF(Tile)
+STATIC_REF(View)
+STATIC_REF(Users)
+STATIC_REF(Factory)
+
+static HRESULT WINAPI tileQuery(Tile *x, REFIID id, void **out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (!same(id, &IID_IUnknown) && !same(id, &IID_ICredentialProviderCredential) &&
+        !same(id, &IID_ICredentialProviderCredential2))
+        return E_NOINTERFACE;
+    *out = &tile;
+    return S_OK;
+}
+
+static HRESULT WINAPI tileAdv(Tile *x, ICredentialProviderCredentialEvents *events)
+{
+    note("TileAdvise", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI tileEnd(Tile *x)
+{
+    note("TileUnAdvise", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI selected(Tile *x, BOOL *automatic)
+{
+    *automatic = FALSE;
+    note("Selected", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI deselected(Tile *x)
+{
+    note("Deselected", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI field(Tile *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_STATE *s,
+                            CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE *f)
+{
+    *s = CPFS_DISPLAY_IN_BOTH;
+    *f = CPFIS_NONE;
+    return i <= 1 ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI label(Tile *x, DWORD i, LPWSTR *out)
+{
+    return copystr(i == 0 ? L"QEMU lock test" : L"No sign-in. Select the Windows password option.", out);
+}
+
+static HRESULT WINAPI bmp(Tile *x, DWORD i, HBITMAP *b)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI check(Tile *x, DWORD i, BOOL *b, LPWSTR *s)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI submit(Tile *x, DWORD i, DWORD *p)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI combo(Tile *x, DWORD i, DWORD *b, DWORD *p)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI item(Tile *x, DWORD i, DWORD b, LPWSTR *p)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI noedit(Tile *x, DWORD i, LPCWSTR s)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI nocheck(Tile *x, DWORD i, BOOL b)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI noitem(Tile *x, DWORD i, DWORD b)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI nolink(Tile *x, DWORD i)
+{
+    return E_NOTIMPL;
+}
+
+static void testValue(UNICODE_STRING *u, BYTE *buf, ULONG *at, LPCWSTR value)
+{
+    u->Length = u->MaximumLength = (USHORT)(lstrlenW(value) * 2);
+    u->Buffer = (PWSTR)(ULONG_PTR)(*at);
+    for (int j = 0; j < u->Length; j++)
+        buf[*at + j] = ((BYTE *)value)[j];
+    *at += u->Length;
+}
+
+static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
+                                         CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out, LPWSTR *msg,
+                                         CREDENTIAL_PROVIDER_STATUS_ICON *icon)
+{
+    if (!response || !out)
+        return E_POINTER;
+    *response = CPGSR_NO_CREDENTIAL_FINISHED;
+    *out = (CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION){0};
+    if (msg)
+        *msg = NULL;
+    if (icon)
+        *icon = CPSI_NONE;
+    int c = caseNum();
+    if (!offer || c != 1 || !exists(LAB L"armed") || !mark(LAB L"used.once"))
+        return S_OK;
+    offer = FALSE;
+    record("Trial", "once", c);
+
+    for (int j = 0; j < 320 && !exists(LAB L"service.ok"); j++)
+        Sleep(25);
+    if (!exists(LAB L"service.ok"))
+    {
+        record("Trial", "service_timeout", 1);
+        return S_OK;
+    }
+    for (int j = 0; j < 4; j++)
+    {
+        WCHAR cmd[] = L"Helper.exe 1";
+        cmd[lstrlenW(cmd) - 1] += j;
+        STARTUPINFOW si = {0};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {0};
+        if (!CreateProcessW(LAB L"Helper.exe", cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si,
+                            &pi))
+        {
+            record("Trial", "creation_error", GetLastError());
+            return S_OK;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    int i;
+    for (i = 0; i < 250; i++)
+    {
+        if (exists(LAB L"a.ok") && exists(LAB L"b.ok") && exists(LAB L"c.ok") && exists(LAB L"input.ok"))
+            break;
+        Sleep(20);
+    }
+    if (i == 250)
+    {
+        record("Trial", "helper_timeout", 1);
+        return S_OK;
+    }
+    HANDLE lsa = 0;
+    LSA_STRING package = {9, 10, "Negotiate"};
+    ULONG id = 0;
+    if (LsaConnectUntrusted(&lsa) != 0)
+        return S_OK;
+    NTSTATUS code = LsaLookupAuthenticationPackage(lsa, &package, &id);
+    LsaDeregisterLogonProcess(lsa);
+    if (code)
+    {
+        record("Trial", "package_error", code);
+        return S_OK;
+    }
+    ULONG at = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON);
+    BYTE *buf = (BYTE *)CoTaskMemAlloc(at + 128);
+    if (!buf)
+        return E_OUTOFMEMORY;
+    for (int j = 0; j < at + 128; j++)
+        buf[j] = 0;
+    KERB_INTERACTIVE_UNLOCK_LOGON *k = (void *)buf;
+    k->Logon.MessageType = KerbInteractiveLogon;
+    testValue(&k->Logon.LogonDomainName, buf, &at, L"HomeLab");
+    testValue(&k->Logon.UserName, buf, &at, L"LabSeat");
+    testValue(&k->Logon.Password, buf, &at, TEST_DATA);
+    // Publish only when ready to submit.
+    if (!beginAttempt())
+    {
+        cancelAttempt();
+        SecureZeroMemory(buf, at);
+        CoTaskMemFree(buf);
+        record("Trial", "cancelled", c);
+        return S_OK;
+    }
+    out->clsidCredentialProvider = cls;
+    out->ulAuthenticationPackage = id;
+    out->cbSerialization = at;
+    out->rgbSerialization = buf;
+    *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
+    record("Trial", "submitted", c);
+    return S_OK;
+}
+
+static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
+{
+    if (s)
+        *s = NULL;
+    if (i)
+        *i = CPSI_NONE;
+    if (a != 0)
+        cancelAttempt();
+    record("Trial", "status", (DWORD)a);
+    return S_OK;
+}
+
+static HRESULT WINAPI getSid(Tile *x, LPWSTR *out)
+{
+    return copystr(labSid, out);
+}
+
+static ICredentialProviderCredential2Vtbl tv = {tileQuery,
+                                                addTile,
+                                                dropTile,
+                                                tileAdv,
+                                                tileEnd,
+                                                selected,
+                                                deselected,
+                                                field,
+                                                label,
+                                                bmp,
+                                                check,
+                                                submit,
+                                                combo,
+                                                item,
+                                                noedit,
+                                                nocheck,
+                                                noitem,
+                                                nolink,
+                                                serializeLabSignIn,
+                                                result,
+                                                getSid};
+static Tile tile = {&tv};
+
+static HRESULT WINAPI viewQuery(View *x, REFIID id, void **out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (same(id, &IID_IUnknown) || same(id, &IID_ICredentialProvider))
+        *out = &view;
+    else if (same(id, &IID_ICredentialProviderSetUserArray))
+        *out = &users;
+    return *out ? S_OK : E_NOINTERFACE;
+}
+
+static HRESULT WINAPI userQuery(Users *x, REFIID id, void **out)
+{
+    return viewQuery(&view, id, out);
+}
+
+static HRESULT WINAPI setUsers(Users *x, ICredentialProviderUserArray *a)
+{
+    note("SetUserArray", 0);
+    return S_OK;
+}
+
+static ICredentialProviderSetUserArrayVtbl uv = {userQuery, addUsers, dropUsers, setUsers};
+static Users users = {&uv};
+
+static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
+{
+    if (s != CPUS_LOGON)
+        return E_NOTIMPL;
+    note("SetUsageScenario", s);
+    offer = FALSE;
+    return S_OK;
+}
+
+static HRESULT WINAPI ignore(View *x, const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *unused)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI advise(View *x, ICredentialProviderEvents *e, UINT_PTR c)
+{
+    note("Advise", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI unadvise(View *x)
+{
+    note("UnAdvise", 0);
+    return S_OK;
+}
+
+static HRESULT WINAPI fields(View *x, DWORD *n)
+{
+    *n = 2;
+    return S_OK;
+}
+
+static HRESULT WINAPI describe(View *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR **out)
+{
+    if (i > 1)
+        return E_INVALIDARG;
+    CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR *d = CoTaskMemAlloc(sizeof(*d));
+    if (!d)
+        return E_OUTOFMEMORY;
+    *d = (CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR){0};
+    d->dwFieldID = i;
+    d->cpft = i ? CPFT_SMALL_TEXT : CPFT_LARGE_TEXT;
+    HRESULT hr = copystr(i ? L"Test information" : L"QEMU lock test", &d->pszLabel);
+    if (FAILED(hr))
+    {
+        CoTaskMemFree(d);
+        return hr;
+    }
+    *out = d;
+    return S_OK;
+}
+
+static HRESULT WINAPI count(View *x, DWORD *n, DWORD *index, BOOL *automatic)
+{
+    int c = caseNum();
+    offer = c == 1 && exists(LAB L"armed") && !exists(LAB L"used.once");
+    if (c > 0)
+        record("Trial", "offer", offer);
+    *n = offer ? 1 : 0;
+    *index = offer ? 0 : CREDENTIAL_PROVIDER_NO_DEFAULT;
+    *automatic = offer;
+    note("GetCredentialCount_auto", *automatic);
+    return S_OK;
+}
+
+static HRESULT WINAPI at(View *x, DWORD i, ICredentialProviderCredential **out)
+{
+    *out = NULL;
+    if (i || !offer)
+        return E_INVALIDARG;
+    *out = (ICredentialProviderCredential *)&tile;
+    note("GetCredentialAt", 0);
+    return S_OK;
+}
+
+static ICredentialProviderVtbl vv = {viewQuery, addView, dropView, scenario, ignore, advise,
+                                     unadvise,  fields,  describe, count,    at};
+static View view = {&vv};
+
+static HRESULT WINAPI factQuery(Factory *x, REFIID id, void **out)
+{
+    if (!out)
+        return E_POINTER;
+    *out = NULL;
+    if (!same(id, &IID_IUnknown) && !same(id, &IID_IClassFactory))
+        return E_NOINTERFACE;
+    *out = &factory;
+    return S_OK;
+}
+
+static HRESULT WINAPI create(Factory *x, IUnknown *outer, REFIID id, void **out)
+{
+    if (outer)
+        return CLASS_E_NOAGGREGATION;
+    return viewQuery(&view, id, out);
+}
+
+static HRESULT WINAPI keep(Factory *x, BOOL b)
+{
+    return S_OK;
+}
+
+static IClassFactoryVtbl fv = {factQuery, addFactory, dropFactory, create, keep};
+static Factory factory = {&fv};
+
+__declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID c, REFIID id, void **out)
+{
+    if (!same(c, &cls) || !guest())
+        return CLASS_E_CLASSNOTAVAILABLE;
+    return factQuery(&factory, id, out);
+}
+
+__declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void)
+{
+    return S_FALSE;
+}

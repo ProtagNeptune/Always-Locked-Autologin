@@ -1,0 +1,192 @@
+using System.Runtime.InteropServices;
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.ServiceProcess;
+using System.Threading;
+
+class Gauge : ServiceBase
+{
+    public Gauge()
+    {
+        ServiceName = "BenchGauge";
+        CanHandleSessionChangeEvent = true;
+        AutoLog = false;
+    }
+
+    protected override void OnStart(string[] a)
+    {
+        new Thread(Loop) { IsBackground = true }.Start();
+    }
+
+    static volatile int sid = -1;
+
+    protected override void OnSessionChange(SessionChangeDescription d)
+    {
+        if ((int)d.Reason == 5)
+            sid = d.SessionId;
+        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" +
+                   LabSession.ConsoleUser(d.SessionId) + " state=" + LabSession.State(d.SessionId));
+    }
+
+    static void Arso()
+    {
+        Thread.Sleep(28000);
+        foreach (int code in new int[] { 27, 41, 6008, 1074 })
+        {
+            try
+            {
+                string provider = code == 27     ? "Microsoft-Windows-Kernel-Boot"
+                                  : code == 41   ? "Microsoft-Windows-Kernel-Power"
+                                  : code == 6008 ? "EventLog"
+                                                 : "User32";
+                var query = new System.Diagnostics.Eventing.Reader.EventLogQuery(
+                    "System", System.Diagnostics.Eventing.Reader.PathType.LogName,
+                    "*[System[Provider[@Name='" + provider + "'] and EventID=" + code + "]]");
+                query.ReverseDirection = true;
+                using (var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(query)) using (
+                    var last = reader.ReadEvent())
+                {
+                    if (last != null)
+                        Bench.Note("Boot event=" + code + " record=" + last.RecordId +
+                                   " when=" + last.TimeCreated.Value.ToString("s") +
+                                   (code == 27 ? " type=" + last.Properties[0].Value : ""));
+                    else
+                        Bench.Note("Boot event=" + code + " absent");
+                }
+            }
+            catch (Exception e)
+            {
+                Bench.Note("Boot event=" + code + " " + e.GetType().Name);
+            }
+        }
+        try
+        {
+            var q = new System.Diagnostics.Eventing.Reader.EventLogQuery(
+                "Microsoft-Windows-LSA/Operational", System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[EventID=320]]");
+            q.ReverseDirection = true;
+            using (var r = new System.Diagnostics.Eventing.Reader.EventLogReader(q))
+            {
+                var ev = r.ReadEvent();
+                if (ev != null)
+                {
+                    Bench.Note("Gauge LSA320 record=" + ev.RecordId +
+                               " when=" + ev.TimeCreated.Value.ToString("s"));
+                    ev.Dispose();
+                }
+                else
+                    Bench.Note("Gauge LSA320 absent");
+            }
+        }
+        catch (Exception e)
+        {
+            Bench.Note("Gauge LSA320 " + e.GetType().Name);
+        }
+    }
+
+    static string Apps(int sid)
+    {
+        string names = "";
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.SessionId != sid)
+                    continue;
+                string s = p.ProcessName.ToLowerInvariant();
+                switch (s)
+                {
+                    case "t3 code (beta)":
+                    case "t3 code":
+                    case "explorer":
+                    case "taskmgr":
+                    case "entry":
+                    case "check":
+                    case "helper":
+                    case "touch":
+                    case "userinit":
+                        names += " " + s + "=" + p.Id + "@" + p.StartTime.ToString("HH:mm:ss.fff");
+                        break;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                p.Dispose();
+            }
+        }
+        return names;
+    }
+
+    static int read;
+    static readonly string cutoff = DateTime.Now.AddSeconds(-12).ToString("HH:mm:ss.fff");
+
+    static void Tail()
+    {
+        string path = Bench.Root + "trace.log";
+        if (!File.Exists(path))
+            return;
+        try
+        {
+            string[] lines = File.ReadAllLines(path);
+            if (read == 0)
+                while (read < lines.Length && String.CompareOrdinal(lines[read], 0, cutoff, 0, 12) < 0)
+                    read++;
+            if (lines.Length > read)
+            {
+                Bench.Note("Trace\n" + String.Join("\n", lines, read, lines.Length - read));
+                read = lines.Length;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    static void Loop()
+    {
+        new Thread(Arso) { IsBackground = true }.Start();
+        var timer = Stopwatch.StartNew();
+        Bench.Note("Gauge ready");
+        string prev = "";
+        long beat = 0, due = 0;
+        while (true)
+        {
+            try
+            {
+                int id = LabSession.ConsoleId();
+
+                if (timer.ElapsedMilliseconds >= due)
+                {
+                    string line = "Gauge n=" + Bench.Trial() + " sid=" + id +
+                                  " user=" + LabSession.ConsoleUser(id) + " state=" + LabSession.State(id) +
+                                  Apps(id);
+                    if (line != prev || timer.ElapsedMilliseconds > beat)
+                    {
+                        Bench.Note(line);
+                        prev = line;
+                        beat = timer.ElapsedMilliseconds + 9000;
+                    }
+                    Tail();
+                    due = timer.ElapsedMilliseconds + (timer.ElapsedMilliseconds < 58000 ? 140 : 800);
+                }
+            }
+            catch (Exception e)
+            {
+                Bench.Note("Gauge error " + e.GetType().Name);
+            }
+            Thread.Sleep(90);
+        }
+    }
+
+    static void Main()
+    {
+        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
+            Process.GetCurrentProcess().SessionId != 0)
+            return;
+        ServiceBase.Run(new Gauge());
+    }
+}

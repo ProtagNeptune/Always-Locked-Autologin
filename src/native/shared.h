@@ -1,0 +1,92 @@
+#define LAB L"C:\\Program Files\\ArsoLab\\"
+
+static int caseNum(void)
+{
+    WCHAR n[64];
+    DWORD count = 64;
+    if (!GetComputerNameW(n, &count) || lstrcmpiW(n, L"HomeLab"))
+        return -1;
+    BYTE *b = HeapAlloc(GetProcessHeap(), 0, 65536);
+    if (!b)
+        return -1;
+    DWORD size = GetSystemFirmwareTable(0x52534D42, 0, b, 65536);
+    int answer = -1;
+    const char tag[] = "QemuLabEB92257";
+    for (DWORD i = 0; size <= 65536 && i + sizeof(tag) <= size; i++)
+    {
+        int j = 0;
+        while (j < sizeof(tag) - 1 && b[i + j] == tag[j])
+            j++;
+        if (j == sizeof(tag) - 1)
+        {
+            answer = b[i + j] - 48;
+            break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, b);
+    return answer;
+}
+
+// Lab only. Readiness must expire with this guest boot.
+#define TRIAL_ROOT L"SOFTWARE\\HomeRecoveryLab\\"
+
+static void keyName(WCHAR *key, const WCHAR *path)
+{
+    lstrcpyW(key, TRIAL_ROOT);
+    lstrcatW(key, path + lstrlenW(LAB));
+}
+
+static BOOL exists(LPCWSTR path)
+{
+    if (!lstrcmpW(path, LAB L"armed"))
+        return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    WCHAR name[100];
+    HKEY key;
+    keyName(name, path);
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, name, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
+    if (!rc)
+        RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+static BOOL mark(LPCWSTR path)
+{
+    WCHAR name[100];
+    DWORD created = 0;
+    HKEY key;
+    keyName(name, path);
+    LONG rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, name, 0, NULL, REG_OPTION_VOLATILE,
+                              KEY_QUERY_VALUE | KEY_WOW64_64KEY, NULL, &key, &created);
+    if (!rc)
+        RegCloseKey(key);
+    return !rc && created == REG_CREATED_NEW_KEY;
+}
+
+static void record(const char *role, const char *event, DWORD value)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char buf[220];
+    DWORD wrote;
+    int n = wsprintfA(buf, "%02d:%02d:%02d.%03d %s %s=%u pid=%u\r\n", t.wHour, t.wMinute, t.wSecond,
+                      t.wMilliseconds, role, event, value, GetCurrentProcessId());
+    HANDLE f = CreateFileW(LAB L"trace.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(f, buf, n, &wrote, NULL);
+        CloseHandle(f);
+    }
+}
+
+static DWORD inputDesk(void)
+{
+    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!d)
+        return 9;
+    WCHAR s[160];
+    DWORD n;
+    BOOL ok = GetUserObjectInformationW(d, UOI_NAME, s, sizeof(s), &n);
+    CloseDesktop(d);
+    return !ok ? 9 : !lstrcmpiW(s, L"Winlogon") ? 0 : !lstrcmpiW(s, L"Default") ? 1 : 2;
+}
