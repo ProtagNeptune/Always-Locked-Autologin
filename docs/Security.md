@@ -1,14 +1,23 @@
 # Security limits
 
+## How automatic sign-in works
+
+1. The [credential provider](../src/native/LabView.c) checks whether it can offer one automatic sign-in on this boot. It waits for the watchdog service and loads the encrypted password. If either check fails, it leaves Windows at manual sign-in.
+2. The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input. The provider waits for the helper to report that Windows accepted the request before submitting the password.
+3. Two other helpers can request a lock. The [watchdog service](../src/managed/Watch.cs) checks for both a Windows lock notification and a locked session state.
+4. The [sign-in script](../src/managed/Entry.cs) can request a backup lock. It waits for confirmation before letting Explorer start the desktop. Windows then runs the usual startup entries.
+
+The [boot checks](#boot-boundaries) also cover Fast Startup. The prototype leaves the Windows Fast Startup setting unchanged.
+
 ## What the experiment protects
 
-The prototype requests a lock as soon as the test account signs in. It tries to delay Explorer until Windows confirms the lock. A successful [LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) call means the request started. The watchdog also checks the session lock notification and the session state.
+The prototype requests a lock as soon as the test account signs in. A successful [LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) call means the request started. Windows may take several seconds to lock the session.
 
 Windows still creates an unlocked session. A background process can run before Explorer. A screenshot or a process sample can miss brief access. A locked screen also leaves apps running with the authority of the signed-in user.
 
 ## Input and recovery
 
-The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input before the provider submits the sign-in. The provider waits for a successful request. The helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out or after a 30-second timeout.
+The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out or after a 30-second timeout.
 
 Before sign-in, the helper also waits for a cancellation signal. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
 

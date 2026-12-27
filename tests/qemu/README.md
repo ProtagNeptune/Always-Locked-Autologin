@@ -12,11 +12,17 @@ Use 64-bit Windows, PowerShell 7, Python 3.10 or later, the .NET Framework 4.x c
 
 The build uses `pythonw.exe` from `PATH` and produces a 16 MiB FAT16 image. The build directory is temporary. The image contains five executables, the provider DLL and the setup script. The build needs no account password. It does not download tools, Windows or T3 Code.
 
-To run the local checks, use a test runner with standard output captured. These tests use synthetic data.
+The build creates test media outside the checkout. It never installs the provider on the build machine.
+
+## Run the local checks
+
+Run the [local tests](../test_lab.py) from the repository root in PowerShell 7 with Python 3.10 or later. Use a test runner that captures standard output.
 
 ```powershell
 .\scripts\lab.ps1 test
 ```
+
+The tests check the setup drive contents, the disk image layout and the [log checker](../../scripts/verify_boots.py) with synthetic data. They do not boot Windows.
 
 ## Prepare the guest
 
