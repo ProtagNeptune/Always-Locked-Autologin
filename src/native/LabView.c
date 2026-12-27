@@ -16,6 +16,8 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 }
 
 #include <ntsecapi.h>
+#include <sddl.h>
+#include <winsvc.h>
 #include "shared.h"
 #include "Scope.h"
 #include <wincrypt.h>
@@ -30,6 +32,7 @@ static Users users;
 static Factory factory;
 static BOOL offer;
 static WCHAR labSid[160];
+static WCHAR labUser[257];
 static LONG hybridGrant;
 static DWORD grantedAt;
 static HANDLE inputCancel;
@@ -88,6 +91,8 @@ static BOOL same(const GUID *a, const GUID *b)
 
 static BOOL guest(void)
 {
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0)
+        return FALSE;
     WCHAR name[64];
     DWORD n = 64;
     if (!GetComputerNameW(name, &n) || lstrcmpiW(name, L"HomeLab") != 0)
@@ -98,7 +103,40 @@ static BOOL guest(void)
     DWORD got = 0;
     BOOL ok = ReadFile(f, labSid, sizeof(labSid) - 2, &got, NULL);
     CloseHandle(f);
-    return ok && got > 16 && labSid[0] == 'S' && labSid[1] == '-';
+    if (!ok || got <= 16 || got % 2)
+        return FALSE;
+    labSid[got / 2] = 0;
+    PSID sid;
+    if (!ConvertStringSidToSidW(labSid, &sid))
+        return FALSE;
+    WCHAR domain[64];
+    DWORD userLen = ARRAYSIZE(labUser), domainLen = ARRAYSIZE(domain);
+    SID_NAME_USE kind;
+    ok = LookupAccountSidW(NULL, sid, labUser, &userLen, domain, &domainLen, &kind);
+    LocalFree(sid);
+    return ok && kind == SidTypeUser && !lstrcmpiW(name, domain);
+}
+
+// A volatile "ready" key can outlive a terminated service. Check the
+// service process as well, including immediately before submission.
+static BOOL watchRunning(void)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm)
+        return FALSE;
+    SC_HANDLE service = OpenServiceW(scm, L"BenchWatch", SERVICE_QUERY_STATUS);
+    CloseServiceHandle(scm);
+    if (!service)
+        return FALSE;
+    SERVICE_STATUS_PROCESS status;
+    DWORD bytes;
+    BOOL ok = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (LPBYTE)&status, sizeof(status), &bytes);
+    CloseServiceHandle(service);
+    DWORD pid = 0, size = sizeof(pid);
+    return ok && status.dwCurrentState == SERVICE_RUNNING && status.dwProcessId != 0 &&
+           !RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Process",
+                         RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, NULL, &pid, &size) &&
+           pid == status.dwProcessId;
 }
 
 static void note(const char *event, DWORD value)
@@ -267,9 +305,9 @@ static BOOL packLabPassword(UNICODE_STRING *password, BYTE *buf, ULONG *at)
     DATA_BLOB sid = {(DWORD)lstrlenW(labSid) * sizeof(WCHAR), (BYTE *)labSid};
     if (!CryptUnprotectData(&input, NULL, &sid, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &output))
         return FALSE;
-    ok = output.cbData == 18 * sizeof(WCHAR);
+    ok = output.cbData > 0 && output.cbData <= 256 * sizeof(WCHAR) && !(output.cbData % 2);
     for (DWORD i = 0; ok && i < output.cbData; i += 2)
-        ok = output.pbData[i] >= '0' && output.pbData[i] <= '9' && output.pbData[i + 1] == 0;
+        ok = output.pbData[i] != 0 || output.pbData[i + 1] != 0;
     if (ok)
     {
         password->Length = password->MaximumLength = (USHORT)output.cbData;
@@ -359,9 +397,9 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         return S_OK;
     record("Trial", "once", c);
 
-    for (int j = 0; j < 320 && !exists(LAB L"service.ok"); j++)
+    for (int j = 0; j < 320 && !watchRunning(); j++)
         Sleep(25);
-    if (!exists(LAB L"service.ok"))
+    if (!watchRunning())
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -379,19 +417,21 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         return S_OK;
     }
     ULONG at = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON);
-    BYTE *buf = (BYTE *)CoTaskMemAlloc(at + 128);
+    ULONG capacity = at + sizeof(L"HomeLab") + sizeof(labUser) + 256 * sizeof(WCHAR);
+    BYTE *buf = (BYTE *)CoTaskMemAlloc(capacity);
     if (!buf)
         return E_OUTOFMEMORY;
-    for (int j = 0; j < at + 128; j++)
+    for (ULONG j = 0; j < capacity; j++)
         buf[j] = 0;
     KERB_INTERACTIVE_UNLOCK_LOGON *k = (void *)buf;
     k->Logon.MessageType = KerbInteractiveLogon;
     testValue(&k->Logon.LogonDomainName, buf, &at, L"HomeLab");
-    testValue(&k->Logon.UserName, buf, &at, L"LabSeat");
+    testValue(&k->Logon.UserName, buf, &at, labUser);
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     // Publish only when ready to submit.
-    if (!ready || !startHelpers() || !beginAttempt())
+    if (!ready || !watchRunning() || !startHelpers() || !watchRunning() ||
+        !exists(LAB L"armed") || !beginAttempt())
     {
         cancelAttempt();
         finishInputAttempt(TRUE);
@@ -416,9 +456,15 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
     if (i)
         *i = CPSI_NONE;
     if (a < 0)
+    {
         cancelAttempt();
+        finishInputAttempt(TRUE);
+        if (!MoveFileExW(LAB L"armed", LAB L"rejected", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+            && !DeleteFileW(LAB L"armed"))
+            record("Trial", "pause_error", GetLastError());
+    }
     record("Trial", "status", (DWORD)a);
-    finishInputAttempt(a < 0);
+    finishInputAttempt(FALSE);
     return S_OK;
 }
 

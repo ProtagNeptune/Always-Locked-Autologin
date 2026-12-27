@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lab import media, package_lab
+from build_lab import media, package_lab, package_manager
 from verify_boots import analyse, analyse_log, sessions
 
 
@@ -126,6 +126,21 @@ class BootTests(unittest.TestCase):
 
 
 class MediaTests(unittest.TestCase):
+    def test_manager_media_contains_only_manager_and_independent_tests(self):
+        names = ("Manager.exe", "Check.exe", "Gauge.exe")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            for name in names:
+                (path / name).write_bytes(name.encode("ascii"))
+            for extra in ("seat.bin", "TestSid", "Account", "Watch.exe", "prep.ps1"):
+                (path / extra).write_bytes(b"UNRELATED-LAB-FIXTURE")
+            disk = package_manager(path)
+        root = disk[129*512:161*512]
+        entries = [root[i:i+11] for i in range(0, len(root), 32) if root[i]]
+        self.assertCountEqual(entries, [b"MANAGER EXE", b"CHECK   EXE", b"GAUGE   EXE", b"TRIAL   PS1"])
+        self.assertNotIn(b"UNRELATED-LAB-FIXTURE", disk)
+        self.assertIn(b"Manager.exe", disk)
+
     def test_setup_media_excludes_account_data(self):
         names = ("Helper.exe", "Watch.exe", "Entry.exe", "Check.exe", "Gauge.exe", "LabView.dll")
         with tempfile.TemporaryDirectory() as folder:

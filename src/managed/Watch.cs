@@ -19,7 +19,7 @@ class Watch : ServiceBase
     {
         if (a.Length == 1)
         {
-            // Only the one-time setup passes an argument through the SCM.
+            // Only enrolment passes an argument through the SCM.
             new Thread(() =>
             {
                 try { LabVault.Seal(a[0]); }
@@ -168,6 +168,7 @@ class Watch : ServiceBase
                         {
                             if (key == null)
                                 throw new IOException("Cannot publish readiness");
+                            key.SetValue("Process", Process.GetCurrentProcess().Id, RegistryValueKind.DWord);
                         }
                         Bench.Note("Watch prepared n=" + n);
                     }

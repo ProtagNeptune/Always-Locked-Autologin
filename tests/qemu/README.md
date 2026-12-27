@@ -1,8 +1,8 @@
 # QEMU test guide
 
-Use one offline, disposable Windows guest. The setup changes guest sign-in, creates a local user and adds two services. Keep a separate clean base disk and work on a writable copy.
+Use one offline, disposable Windows guest. Keep a separate clean base disk and work on a writable copy. Choose the [single-file manager](../../docs/Manager.md) or the original scripted installation below. Each needs a fresh copy.
 
-## Build the media
+## Build the media for the original script
 
 Use 64-bit Windows, PowerShell 7, Python 3.10 or later, the .NET Framework 4.x compiler and Zig 0.13.0 with its standard library. Run the following from the repository root. Set `$Zig` to the compiler executable. Set `$Image` to a new file ending in `.img` outside the checkout.
 
@@ -83,7 +83,7 @@ Verify the password prompt and manual lock separately. Serial writes can arrive 
 
 Use a separate writable copy. Sign in as the guest administrator and change the disposable local account password. Leave the stored copy unchanged. Restart the guest and check for one submission, a rejection (`Trial status=3221225581`) and a successful marker removal (`Trial cancel_error=0`).
 
-The same input helper should report `held=1`, `cancelled=1` and `released=1` without a timeout. Dismiss the error before the 30-second limit and sign in manually with the new password. Check for `Entry route=manual` and Explorer. Discard this copy. The prototype cannot refresh the saved password yet.
+The same input helper should report `held=1`, `cancelled=1` and `released=1` without a timeout. Dismiss the error before the 30-second limit and sign in manually with the new password. Check for `Entry route=manual` and Explorer. Restart and check that the provider skips automatic sign-in. Discard this copy. To test password updates, start with a separate [manager installation](../../docs/Manager.md).
 
 On a separate copy with a valid password, check that the helper waits for the lock and never reports cancellation. Use the usual log checker for this successful boot.
 

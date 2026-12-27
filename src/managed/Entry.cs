@@ -14,10 +14,17 @@ class Entry
     static void Main()
     {
         if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
-            Environment.UserName != "LabSeat")
+            !LabSession.IsTarget())
             return;
         int sid = Process.GetCurrentProcess().SessionId;
         int n = Bench.Trial();
+        if (File.Exists(Bench.Root + "direct.lnk") && !File.Exists(Bench.Root + "owner"))
+            PrepareLegacyShortcut();
+        Run(sid, n);
+    }
+
+    static void PrepareLegacyShortcut()
+    {
         try
         {
             var folder = Environment.GetFolderPath(Environment.SpecialFolder.Startup,
@@ -34,6 +41,10 @@ class Entry
         {
             Bench.Note("Entry shortcut-error=" + e.GetType().Name);
         }
+    }
+
+    static void Run(int sid, int n)
+    {
         Bench.Note("Entry begin n=" + n + " state=" + LabSession.State(sid) +
                    " shell=" + (GetShellWindow() != IntPtr.Zero));
         try

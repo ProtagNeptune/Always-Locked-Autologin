@@ -1,0 +1,386 @@
+using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Management;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+
+internal sealed class GuestAccount
+{
+    internal string Name, Sid;
+    public override string ToString() { return Name; }
+}
+
+// The only supported environment is the offline HomeLab image. Keep the
+// recovery administrator separate from the automatic sign-in account.
+internal static class GuestSetup
+{
+    internal const string Title = "Always Locked Autologin";
+    const string Root = Bench.Root;
+    const string Service = "BenchWatch";
+    const string Command = "\"" + Root + "Watch.exe\" watch";
+    const string Owner = "HomeLab manager 1";
+    const string Cls = "{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}";
+    const string Com = @"SOFTWARE\Classes\CLSID\" + Cls;
+    const string Provider = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + Cls;
+    const string Lab = @"SOFTWARE\HomeRecoveryLab";
+    const string SystemPolicy = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+    const string Windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    const string Script = "observe.cmd";
+    const string Body = "@echo off\r\nstart \"\" /wait \"" + Root + "Entry.exe\"\r\n";
+    static readonly string[] Policies = { "RunLogonScriptSync", "DisableAutomaticRestartSignOn" };
+    static readonly string[] Modules = { "Watch.exe", "Entry.exe", "Helper.exe", "LabView.dll" };
+    static readonly string Repl = Path.Combine(Environment.SystemDirectory, "Repl");
+    static readonly string[] Folders = { Repl, Repl + @"\Imports", Repl + @"\Import",
+                                        Repl + @"\Imports\Scripts", Repl + @"\Import\Scripts" };
+
+    static void Require(bool ok, string error)
+    {
+        if (!ok) throw new InvalidOperationException(error);
+    }
+
+    static bool Matches(string query, string field, string prefix)
+    {
+        using (var search = new ManagementObjectSearcher(query))
+        using (var rows = search.Get())
+            foreach (ManagementObject item in rows)
+                if (Convert.ToString(item[field]).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+        return false;
+    }
+
+    internal static void CheckGuest()
+    {
+        using (var id = WindowsIdentity.GetCurrent())
+        using (var os = Registry.LocalMachine.OpenSubKey(Windows))
+            Require(Environment.MachineName.Equals("HomeLab", StringComparison.OrdinalIgnoreCase) &&
+                    Environment.UserName == "LabUser" && Environment.Is64BitProcess &&
+                    new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator) &&
+                    (string)os.GetValue("CurrentBuild") == "26300" && (int)os.GetValue("UBR") == 10251 &&
+                    (string)os.GetValue("EditionID") == "Core" &&
+                    Recovery.HasLabFirmware() &&
+                    (Recovery.SafeMode || Matches("SELECT Model FROM Win32_DiskDrive", "Model", "QEMU")),
+                    "This build only runs as the recovery administrator in the disposable HomeLab QEMU guest.");
+    }
+
+    internal static List<GuestAccount> Accounts()
+    {
+        Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
+        var list = new List<GuestAccount>();
+        using (var search = new ManagementObjectSearcher(
+            "SELECT Name,SID FROM Win32_UserAccount WHERE LocalAccount=True AND Disabled=False"))
+        using (var rows = search.Get())
+            foreach (ManagementObject row in rows)
+            {
+                string name = (string)row["Name"], sid = (string)row["SID"];
+                if (!name.Equals("LabUser", StringComparison.OrdinalIgnoreCase) &&
+                    Int32.Parse(sid.Substring(sid.LastIndexOf('-') + 1)) >= 1000)
+                    list.Add(new GuestAccount { Name = name, Sid = sid });
+            }
+        return list;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool LogonUser(string name, string domain, IntPtr password, int type, int provider,
+                                 out IntPtr token);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    static void Verify(GuestAccount account, SecureString password)
+    {
+        Require(account != null && Accounts().Exists(a => a.Sid == account.Sid && a.Name == account.Name),
+                "Choose an enabled local test account.");
+        Require(password.Length > 0 && password.Length <= LabVault.Limit, "Enter the Windows account password.");
+        IntPtr token = IntPtr.Zero, copy = Marshal.SecureStringToGlobalAllocUnicode(password);
+        try
+        {
+            Require(LogonUser(account.Name, Environment.MachineName, copy, 2, 0, out token),
+                    "Windows rejected the sign-in. Check the account and password. Nothing changed.");
+            using (var identity = new WindowsIdentity(token))
+                Require(identity.User.Value == account.Sid, "The account changed. Reopen the manager.");
+        }
+        finally
+        {
+            Marshal.ZeroFreeGlobalAllocUnicode(copy);
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct UserInfo
+    {
+        internal IntPtr Name, Password;
+        internal uint Age, Privilege;
+        internal IntPtr Home, Comment;
+        internal uint Flags;
+        internal IntPtr ScriptPath;
+    }
+
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    static extern int NetUserGetInfo(string host, string user, int level, out IntPtr result);
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    static extern int NetUserSetInfo(string host, string user, int level, ref IntPtr script, out int error);
+    [DllImport("netapi32.dll")]
+    static extern int NetApiBufferFree(IntPtr result);
+
+    static string ReadScript(string name)
+    {
+        IntPtr data;
+        Require(NetUserGetInfo(null, name, 1, out data) == 0, "Cannot check the account's logon script.");
+        try
+        {
+            var info = (UserInfo)Marshal.PtrToStructure(data, typeof(UserInfo));
+            return Marshal.PtrToStringUni(info.ScriptPath) ?? "";
+        }
+        finally { NetApiBufferFree(data); }
+    }
+
+    static void SetScript(string name, string value)
+    {
+        int error;
+        IntPtr p = Marshal.StringToHGlobalUni(value);
+        try
+        {
+            Require(NetUserSetInfo(null, name, 1009, ref p, out error) == 0 && ReadScript(name) == value,
+                    "Windows could not change the logon script.");
+        }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    static ManagementObject Find(string type, string name)
+    {
+        using (var search = new ManagementObjectSearcher("SELECT * FROM " + type + " WHERE Name='" + name + "'"))
+        using (var rows = search.Get())
+            foreach (ManagementObject item in rows) return item;
+        return null;
+    }
+
+    static void Invoke(ManagementObject obj, string method, params string[] pairs)
+    {
+        using (var args = obj.GetMethodParameters(method))
+        {
+            for (int i = 0; i < pairs.Length; i += 2)
+                args[pairs[i]] = pairs[i] == "Type" ? (object)UInt32.Parse(pairs[i+1]) : pairs[i+1];
+            using (var result = obj.InvokeMethod(method, args, null))
+                Require((uint)result["ReturnValue"] == 0,
+                        obj.ClassPath.ClassName + " " + method + " failed (" + result["ReturnValue"] + ").");
+        }
+    }
+
+    static bool HasKey(string name)
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(name)) return key != null;
+    }
+
+    internal static bool Installed()
+    {
+        if (!Directory.Exists(Root)) return false;
+        Require((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0 &&
+                File.Exists(Root + "owner") && File.ReadAllText(Root + "owner") == Owner,
+                "This guest already has another lab installation. Use a clean copy.");
+        return true;
+    }
+
+    internal static bool Marked(string name) { return File.Exists(Root + name); }
+    static void Mark(string name) { File.WriteAllText(Root + name, Owner); }
+
+    static void Install(GuestAccount account)
+    {
+        using (var win = Registry.LocalMachine.OpenSubKey(Windows + @"\Winlogon"))
+        using (var service = Find("Win32_Service", Service))
+        using (var share = Find("Win32_Share", "NETLOGON"))
+            Require(service == null && share == null && !HasKey(Com) && !HasKey(Provider) && !HasKey(Lab) &&
+                    Convert.ToString(win.GetValue("AutoAdminLogon")) != "1" &&
+                    !Directory.Exists(Folders[3]) && !Directory.Exists(Folders[4]) &&
+                    ReadScript(account.Name) == "", "Existing sign-in settings conflict. Use a clean guest.");
+        Directory.CreateDirectory(Root);
+        Mark("owner");
+        Directory.CreateDirectory(Root + "Store");
+        File.WriteAllBytes(Root + "TestSid", Encoding.Unicode.GetBytes(account.Sid));
+        Mark("case.1");
+        foreach (string file in Modules)
+            using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(file))
+            using (var dest = new FileStream(Root + file, FileMode.CreateNew, FileAccess.Write))
+                source.CopyTo(dest);
+
+        // Write the undo information before the first change outside our directory.
+        using (var policy = Registry.LocalMachine.OpenSubKey(SystemPolicy, true))
+        {
+            foreach (string key in Policies)
+            {
+                object prior = policy.GetValue(key);
+                Require(prior == null || prior is int, "Unexpected policy type.");
+                File.WriteAllText(Root + key, Convert.ToString(prior));
+            }
+            for (int i = 0; i < Folders.Length; ++i)
+                if (!Directory.Exists(Folders[i])) Mark("folder" + i);
+            Mark("journal");
+            foreach (string key in Policies) policy.SetValue(key, 1, RegistryValueKind.DWord);
+        }
+
+        // Installing or re-enabling during a session must not turn a sign-out into a boot.
+        using (var lab = Registry.LocalMachine.CreateSubKey(Lab))
+        using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile)) {}
+        foreach (string folder in new[] { Folders[3], Folders[4] })
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, Script), Body, Encoding.ASCII);
+        }
+        using (var share = new ManagementClass("Win32_Share"))
+            Invoke(share, "Create", "Name", "NETLOGON", "Path", Folders[3], "Type", "0");
+        SetScript(account.Name, Script);
+        using (var svc = new ManagementClass("Win32_Service"))
+            Invoke(svc, "Create", "Name", Service, "DisplayName", Title, "PathName", Command,
+                   "StartMode", "Manual", "StartName", "LocalSystem");
+        using (var com = Registry.LocalMachine.CreateSubKey(Com + @"\InprocServer32"))
+        {
+            com.SetValue("", Root + "LabView.dll");
+            com.SetValue("ThreadingModel", "Apartment");
+        }
+        using (var cp = Registry.LocalMachine.CreateSubKey(Provider)) cp.SetValue("", Title);
+        Mark("installed");
+    }
+
+    static void Stop()
+    {
+        using (var service = new ServiceController(Service))
+        {
+            if (service.Status != ServiceControllerStatus.Stopped)
+            {
+                if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
+                service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
+            }
+        }
+    }
+
+    static void Disarm()
+    {
+        File.Delete(Root + "armed");
+        using (var svc = Find("Win32_Service", Service))
+        {
+            if (svc == null) return;
+            Require((string)svc["PathName"] == Command, "Unexpected service path. Stopped setup.");
+            Stop();
+            Invoke(svc, "ChangeStartMode", "StartMode", "Manual");
+        }
+    }
+
+    static void Forget()
+    {
+        File.Delete(Root + @"Store\seat.bin.new");
+        File.Delete(Root + @"Store\seat.bin");
+        File.Delete(Root + "scope.bin");
+        File.Delete(Root + "rejected");
+    }
+
+    internal static void Enable(GuestAccount account, SecureString password)
+    {
+        CheckGuest();
+        Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
+        Verify(account, password);
+        bool fresh = !Installed();
+        if (!fresh)
+            Require(Marked("installed") && File.ReadAllText(Root + "TestSid", Encoding.Unicode) == account.Sid &&
+                    ReadScript(account.Name) == Script,
+                    "Installation changed. Uninstall before setting up again.");
+        try
+        {
+            if (fresh) Install(account);
+            Disarm();
+            File.Delete(Root + @"Store\seat.bin.new");
+            LabVault.Enrol(password);
+            Stop();
+            using (var svc = Find("Win32_Service", Service))
+                Invoke(svc, "ChangeStartMode", "StartMode", "Automatic");
+            using (var service = new ServiceController(Service))
+            {
+                service.Start();
+                service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+            }
+            File.Delete(Root + "rejected");
+            Mark("armed");
+        }
+        catch (Exception error)
+        {
+            if (fresh && Installed())
+            {
+                Remove();
+                throw new InvalidOperationException("Setup failed and was rolled back. " + error.Message, error);
+            }
+            if (!fresh) Disable();
+            throw;
+        }
+    }
+
+    internal static void Disable()
+    {
+        CheckGuest();
+        Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
+        Require(Installed() && Marked("installed"), "No complete installation.");
+        Disarm();
+        Forget();
+    }
+
+    static void Restore()
+    {
+        if (Recovery.SafeMode)
+            Recovery.DeleteStoppedService(Service, Command);
+        else
+            Disarm();
+        Forget();
+        Registry.LocalMachine.DeleteSubKeyTree(Provider, false);
+        Registry.LocalMachine.DeleteSubKeyTree(Com, false);
+        string sid = File.ReadAllText(Root + "TestSid", Encoding.Unicode);
+        string user = Recovery.ResolveLocalUser(sid);
+        if (user != null && ReadScript(user) == Script) SetScript(user, "");
+        if (Recovery.SafeMode)
+            Recovery.RemoveShare(Folders[3]);
+        else
+        {
+            using (var svc = Find("Win32_Service", Service))
+                if (svc != null) Invoke(svc, "Delete");
+            using (var share = Find("Win32_Share", "NETLOGON"))
+                if (share != null && (string)share["Path"] == Folders[3]) Invoke(share, "Delete");
+        }
+        for (int i = Folders.Length - 1; i >= 0; --i)
+        {
+            if (!Marked("folder" + i) || !Directory.Exists(Folders[i])) continue;
+            string file = Path.Combine(Folders[i], Script);
+            if (i >= 3 && File.Exists(file) && File.ReadAllText(file) == Body) File.Delete(file);
+            if (Directory.GetFileSystemEntries(Folders[i]).Length == 0) Directory.Delete(Folders[i]);
+        }
+        using (var policy = Registry.LocalMachine.OpenSubKey(SystemPolicy, true))
+            foreach (string key in Policies)
+            {
+                if (!Object.Equals(policy.GetValue(key), 1)) continue;
+                string prior = File.ReadAllText(Root + key);
+                if (prior.Length == 0) policy.DeleteValue(key);
+                else policy.SetValue(key, Int32.Parse(prior), RegistryValueKind.DWord);
+            }
+        Registry.LocalMachine.DeleteSubKeyTree(Lab, false);
+        File.Delete(Root + "journal");
+    }
+
+    internal static void Remove()
+    {
+        CheckGuest();
+        Require(Installed(), "No managed installation.");
+        File.Delete(Root + "armed");
+        File.Delete(Root + "installed");
+        if (Marked("journal")) Restore();
+        foreach (string name in Modules) File.Delete(Root + name);
+        foreach (string name in Policies) File.Delete(Root + name);
+        for (int i = 0; i < Folders.Length; ++i) File.Delete(Root + "folder" + i);
+        foreach (string name in new[] { "TestSid", "case.1", "provider.log", "trace.log" })
+            File.Delete(Root + name);
+        if (Directory.Exists(Root + "Store")) Directory.Delete(Root + "Store");
+        Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the lab folder.");
+        File.Delete(Root + "owner");
+        Directory.Delete(Root);
+    }
+}

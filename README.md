@@ -7,21 +7,31 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **Test this prototype in a disposable QEMU virtual machine.** Windows signs in first and locks a few seconds later. The prototype cannot guarantee protection during those seconds.
 
+## What can I do with the app?
+
+Open **Always Locked Autologin.exe** inside the test VM. Choose an existing local account, enter its Windows password and select **Install and enable**. The app installs the service and sign-in components. It leaves your Startup folder alone.
+
+Open the same EXE to update the saved password, disable automatic sign-in or uninstall. **Disable** deletes the saved password. **Uninstall** also removes the components and restores the settings changed during setup. Both keep your account and files.
+
+**Safe Mode** skips automatic sign-in. You can [uninstall in Safe Mode](docs/Manager.md#uninstall-in-safe-mode) without the saved password. All other controls stay hidden. You can still uninstall in normal Windows.
+
+[Build and test the manager](docs/Manager.md)
+
 ## What happens when Windows starts?
 
 We tested a local account in an offline virtual machine running Windows 11 Home build 26300.10251. Before automatic sign-in, the prototype asks Windows to block the keyboard and mouse.
 
 | How Windows started | Automatic sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
-| Normal restart | Yes | Yes | Locked after 4.8 s |
-| Restart after a simulated crash | Yes | Yes | Locked after 4.0 s |
-| Power on after a full shutdown | Yes | Yes | Locked after 1.7 s |
-| Power on with Fast Startup | Yes | Yes | Locked after 7.2 s |
+| Restart into normal Windows | Yes | Yes | Locked after 2.15 s |
+| Restart after a simulated crash | Yes | Yes | Locked after 0.94 s |
+| Power on after a full shutdown | Yes | Yes | Locked after 1.95 s |
+| Power on with Fast Startup | Yes | Yes | Locked after 2.71 s |
 
 **Startup apps ran while Windows was locked on all four boots.** Each time measures one run from sign-in to lock.
 
-- The [restart tests](docs/RecoveryTests.md) used two test apps. The restart after a simulated crash passed all checks. The normal restart log was incomplete.
-- The [two power-on tests](docs/TestResults.md) used earlier builds. T3 Code opened before we unlocked Windows in both cases. We did not test whether it resumed a live thread.
+- The [manager tests](docs/Manager.md#safe-mode-recovery) used two test apps. The Startup folder app sometimes took over a minute to start after the lock.
+- In the [earlier power-on tests](docs/TestResults.md), T3 Code opened before we unlocked Windows. We did not test whether it resumed a live thread.
 
 ## Is the screen always locked?
 
@@ -31,16 +41,16 @@ One helper blocks input while two others ask Windows to lock. The block normally
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
-| Wrong saved password | Released 24 ms and 30 ms after rejection | We signed in with the new password |
+| Wrong saved password | Released on rejection | Automatic sign-in paused until we updated the password |
 | Missing or damaged password file | Stayed available | Windows waited for manual sign-in |
 | All three helpers stopped | Block ended early | A backup locked Windows after 7.6 s |
-| The service that checks the lock stopped | Released after lock | Windows signed in, locked, then signed out |
+| Service unavailable at boot | Stayed available | Windows waited for manual sign-in |
 
 ## Can I use it on my PC?
 
-**Keep it in QEMU for now.** Use a disposable test account. We have not tested Microsoft accounts. The prototype has no general uninstaller.
+**Keep it in QEMU for now.** The manager only runs in the test VM. We have not tested Microsoft accounts.
 
-- **Password.** The prototype stores an encrypted copy for automatic sign-in. An administrator could still recover it. After a password change, the next boot still tries the old password.
+- **Password.** The app stores an encrypted copy. An administrator could still recover it. If Windows rejects the saved password, the app pauses automatic sign-in so you can sign in manually and update it.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)

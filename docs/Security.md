@@ -25,17 +25,17 @@ Windows can release the block earlier. [Microsoft documents two cases](https://l
 
 Two helpers can request a lock. The sign-in script can also request one. The service requests sign-out if the automatic session remains unlocked for 10 seconds after it detects sign-in. The script separately requests sign-out after 20 seconds without confirmation. These safeguards depend on the helpers, service and script running. Actual timings can vary.
 
-The [recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. In that case the provider still submitted a password. In a separate test the backup script locked the session after both lock helpers and the input helper exited. It could not keep input blocked in the meantime.
+The [earlier recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. That build still submitted a password. The provider now checks that Windows reports a running service and that its process ID matches the one that reported readiness. It checks before starting the helpers and again before submission. This cannot detect a hung service or prevent it from stopping after the check.
 
 ## How the guest stores the password
 
-The build produces the provider and setup media before the test password exists. During guest setup, the tester enters 18 random digits at a masked prompt. These digits form a local account password. [Windows Hello PINs](https://support.microsoft.com/en-us/windows/security/change-or-reset-your-pin-in-windows) are a separate sign-in method.
+The [manager](Manager.md) takes a password for an existing local test account. It checks the password with Windows and compares the returned account identifier with the selected one. Failed checks can count towards Windows account lockout. The older setup script creates a test account with an 18-digit password. [Windows Hello PINs](https://support.microsoft.com/en-us/windows/security/change-or-reset-your-pin-in-windows) are a separate sign-in method.
 
-Setup creates the local account and passes the password to the [watchdog service](../src/managed/LabVault.cs) through a one-time named pipe. The pipe allows local SYSTEM clients and denies network access. The service takes a random pipe identifier as its sole argument.
+Both methods pass the password to the [watchdog service](../src/managed/LabVault.cs) through a one-time named pipe. The pipe allows local SYSTEM clients and denies network access. The service takes a random pipe identifier as its sole argument.
 
-The service uses the Windows Data Protection API (DPAPI) under its own LocalSystem identity. It uses the [current user scope](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Machine scope would let other users on the computer decrypt a copy. The account identifier supplies additional input to DPAPI. It is public. The encrypted file grants access only to SYSTEM. Setup reads it back and verifies the password before it registers the provider.
+The service uses the Windows Data Protection API (DPAPI) under its own LocalSystem identity. It uses the [current user scope](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Machine scope would let other users on the computer decrypt a copy. The public account identifier supplies additional input to DPAPI. The encrypted file grants access only to SYSTEM. The service reads back the new file and verifies the password before replacing any previous copy.
 
-The provider [decrypts the file](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata) before starting the input helper. If it cannot load a valid test value, it cancels automatic sign-in and leaves the Windows password prompt available. A stale but readable password can still fail authentication. A manual sign-in leaves the saved password unchanged. The next boot can try it again. Discard the test copy after a password change.
+The provider [decrypts the file](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata) before starting the input helper. If it cannot load a valid test value, it cancels automatic sign-in and leaves the Windows password prompt available. A stale but readable password can still fail authentication. When Windows reports a rejection, the provider signals input release and renames the activation file to pause future attempts. A crash before that callback or a failed file change can still allow a retry. A manual sign-in leaves the saved password unchanged.
 
 The standard account checks whether it can open the file for reading or writing. It also tries to decrypt a separate public test byte that SYSTEM protected and verified. This lets us test the DPAPI scope without giving the user a copy of the encrypted password.
 
@@ -59,6 +59,6 @@ The watchdog clears the helper flags and resets its lock checks. It checks the s
 
 ## Before use on a personal device
 
-The prototype needs a way to update and remove credentials, a supported recovery procedure and tests with the intended Windows account type. In the [recovery tests](RecoveryTests.md), renaming the activation file from outside the guest stopped automatic sign-in. This requires access to the volume and leaves the stored password in place. The removal script covered one lab configuration.
+The manager can update and remove the saved password in its own guest installation. Personal use still needs a reliable recovery procedure and tests with the intended Windows account type. In the [recovery tests](RecoveryTests.md), renaming the activation file from outside the guest stopped automatic sign-in. This requires access to the volume and leaves the stored password in place.
 
 We tested a local account with a password and a separate Windows Hello PIN for unlock. The provider does not store or submit a PIN. We have not tested Microsoft accounts, a device that requires Hello sign-in, or TPM-backed credentials. A working unlock prompt in a VM cannot establish that the screen stayed protected throughout sign-in.

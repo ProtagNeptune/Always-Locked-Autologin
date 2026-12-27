@@ -8,12 +8,12 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
 
-// One-time provisioning for the synthetic HomeLab account only.
+// Enrolment for the isolated HomeLab guest only.
 public static class LabVault
 {
     const string PipePrefix = "HomeLab.Seal.";
     const string Store = Bench.Root + @"Store\seat.bin";
-    const int Digits = 18;
+    public const int Limit = 256;
     static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
     // Called by the elevated guest setup. The only service argument is a
@@ -21,7 +21,8 @@ public static class LabVault
     public static void Enrol(SecureString password)
     {
         if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
-            Environment.UserName != "LabUser" || password.Length != Digits || File.Exists(Bench.Root + "armed"))
+            Environment.UserName != "LabUser" || password.Length < 1 || password.Length > Limit ||
+            File.Exists(Bench.Root + "armed"))
             throw new InvalidOperationException("Invalid guest setup");
         var id = Guid.NewGuid().ToString("N");
         var acl = new PipeSecurity();
@@ -38,11 +39,13 @@ public static class LabVault
             if (!connect.AsyncWaitHandle.WaitOne(30000))
                 throw new System.TimeoutException("Guest enrolment did not start");
             pipe.EndWaitForConnection(connect);
-            var bytes = new byte[Digits * 2];
+            var bytes = new byte[password.Length * 2];
             IntPtr copy = Marshal.SecureStringToGlobalAllocUnicode(password);
             try
             {
                 Marshal.Copy(copy, bytes, 0, bytes.Length);
+                pipe.WriteByte((byte)bytes.Length);
+                pipe.WriteByte((byte)(bytes.Length >> 8));
                 pipe.Write(bytes, 0, bytes.Length);
             }
             finally
@@ -57,18 +60,23 @@ public static class LabVault
         }
     }
 
-    // Executed as LocalSystem before the guest provider is registered.
+    // Executed as LocalSystem with automatic sign-in disarmed.
     internal static void Seal(string id)
     {
         Guid token;
         if (!Guid.TryParseExact(id, "N", out token) || !WindowsIdentity.GetCurrent().IsSystem ||
-            Bench.Trial() != 1 || File.Exists(Bench.Root + "armed") || File.Exists(Store))
+            Bench.Trial() != 1 || File.Exists(Bench.Root + "armed"))
             return;
         using (var pipe = new NamedPipeClientStream(".", PipePrefix + id, PipeDirection.InOut,
                                                      PipeOptions.None, TokenImpersonationLevel.Identification))
         {
             pipe.Connect(10000);
-            byte[] password = new byte[Digits * 2], check = null;
+            int low = pipe.ReadByte(), high = pipe.ReadByte();
+            int length = low | (high << 8);
+            if (length <= 0 || length > Limit * 2 || length % 2 != 0)
+                throw new InvalidDataException();
+            byte[] password = new byte[length], check = null;
+            const string staged = Store + ".new";
             try
             {
                 int count = 0;
@@ -80,8 +88,8 @@ public static class LabVault
                     count += got;
                 }
                 for (int i = 0; i < count; i += 2)
-                    if (password[i] < '0' || password[i] > '9' || password[i + 1] != 0)
-                        throw new InvalidDataException("Expected lab digits");
+                    if (password[i] == 0 && password[i + 1] == 0)
+                        throw new InvalidDataException();
                 var sid = File.ReadAllBytes(Bench.Root + "TestSid");
                 var blob = ProtectedData.Protect(password, sid, DataProtectionScope.CurrentUser);
                 var acl = new FileSecurity();
@@ -89,10 +97,10 @@ public static class LabVault
                 acl.SetOwner(SystemSid);
                 acl.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl,
                                                           AccessControlType.Allow));
-                using (var file = new FileStream(Store, FileMode.CreateNew, FileSystemRights.Write,
+                using (var file = new FileStream(staged, FileMode.CreateNew, FileSystemRights.Write,
                             FileShare.None, 4096, FileOptions.WriteThrough, acl))
                     file.Write(blob, 0, blob.Length);
-                check = ProtectedData.Unprotect(File.ReadAllBytes(Store), sid, DataProtectionScope.CurrentUser);
+                check = ProtectedData.Unprotect(File.ReadAllBytes(staged), sid, DataProtectionScope.CurrentUser);
                 if (check.Length != count)
                     throw new InvalidDataException();
                 for (int i = 0; i < count; ++i)
@@ -106,6 +114,10 @@ public static class LabVault
                                                         null, DataProtectionScope.CurrentUser);
                 if (sample.Length != 1 || sample[0] != 42)
                     throw new InvalidDataException();
+                if (File.Exists(Store))
+                    File.Replace(staged, Store, null);
+                else
+                    File.Move(staged, Store);
                 pipe.WriteByte(1);
             }
             finally
@@ -113,6 +125,7 @@ public static class LabVault
                 Array.Clear(password, 0, password.Length);
                 if (check != null)
                     Array.Clear(check, 0, check.Length);
+                File.Delete(staged);
             }
         }
     }

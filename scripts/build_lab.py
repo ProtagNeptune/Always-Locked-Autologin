@@ -56,7 +56,7 @@ def media(files):
     return image
 
 
-def compile_lab(zig, work):
+def compile_lab(zig, work, manager=False):
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     lib = zig.parent / "lib"
     if not zig.is_file() or not (lib / "libc").is_dir() or not csc.is_file():
@@ -80,13 +80,29 @@ def compile_lab(zig, work):
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
         "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
-    run(*cs, "/out:Check.exe", GUEST / "check.cs")
+    run(*cs, "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
+        MANAGED / "common.cs", MANAGED / "state.cs")
     for name in ("Watch", "Entry", "Gauge"):
         source = GUEST if name == "Gauge" else MANAGED
         extra = [MANAGED / "LabVault.cs"] if name == "Watch" else []
         run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,
             MANAGED / "state.cs", MANAGED / "common.cs", MANAGED / "Scope.cs")
-    return package_lab(work)
+    if not manager:
+        return package_lab(work)
+    embedded = ("Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll")
+    run(*cs, "/platform:x64", "/out:Manager.exe", "/r:System.ServiceProcess.dll",
+        "/r:System.Management.dll", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+        "/win32manifest:" + str(MANAGED / "Manager.manifest"),
+        *(f"/resource:{name},{name}" for name in embedded),
+        MANAGED / "Manager.cs", MANAGED / "GuestSetup.cs", MANAGED / "LabVault.cs",
+        MANAGED / "common.cs", MANAGED / "Recovery.cs")
+    return package_manager(work)
+
+
+def package_manager(work):
+    files = {f: (work / f).read_bytes() for f in ("Manager.exe", "Gauge.exe", "Check.exe")}
+    files["trial.ps1"] = (GUEST / "trial.ps1").read_bytes()
+    return media(files)
 
 
 def package_lab(work):
@@ -104,10 +120,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New .img file outside the repository")
+    parser.add_argument("--manager", type=Path, help="Also export the single-file QEMU manager to a new .exe")
     args = parser.parse_args()
     output = args.output.resolve()
     if output.suffix.lower() != ".img" or output.is_relative_to(REPO) or output.exists():
         parser.error("Provide a new .img path outside this checkout.")
+    manager = args.manager.resolve() if args.manager else None
+    if manager and (manager.suffix.lower() != ".exe" or manager.is_relative_to(REPO) or manager.exists()):
+        parser.error("Provide a new .exe path outside this checkout.")
     if os.name != "nt":
         parser.error("The guest build requires a Windows host.")
     kernel = ctypes.windll.kernel32
@@ -121,7 +141,11 @@ def main():
     if not kernel.SetProcessAffinityMask(process, ctypes.c_size_t(cpu)):
         raise ctypes.WinError()
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="lab-build-") as folder:
-        disk = compile_lab(args.zig.resolve(), Path(folder))
+        work = Path(folder)
+        disk = compile_lab(args.zig.resolve(), work, bool(manager))
+        if manager:
+            with manager.open("xb") as stream:
+                stream.write((work / "Manager.exe").read_bytes())
     with output.open("xb") as stream:
         stream.write(disk)
     print("Created test media. Enrol a disposable account inside the offline guest.")

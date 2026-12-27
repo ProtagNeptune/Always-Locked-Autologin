@@ -3,6 +3,9 @@
 
 static int caseNum(void)
 {
+    // Keep recovery boots entirely manual, including Safe Mode with Networking.
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0)
+        return -1;
     WCHAR n[64];
     DWORD count = 64;
     if (!GetComputerNameW(n, &count) || lstrcmpiW(n, L"HomeLab"))

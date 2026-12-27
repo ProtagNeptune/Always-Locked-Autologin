@@ -131,7 +131,14 @@ class Gauge : ServiceBase
             return;
         try
         {
-            string[] lines = File.ReadAllLines(path);
+            string[] lines;
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var reader = new StreamReader(file))
+            {
+                string text = reader.ReadToEnd();
+                lines = text.Substring(0, text.LastIndexOf('\n') + 1)
+                            .Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
+            }
             if (read == 0)
                 while (read < lines.Length && String.CompareOrdinal(lines[read], 0, cutoff, 0, 12) < 0)
                     read++;

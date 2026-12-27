@@ -66,7 +66,7 @@ We let an unmodified build sign in and lock. We unlocked the test account, signe
 
 **All 16 recorded fields matched the baseline.** We compared both policies, the LSA log setting, the original Startup script hash, services, account, Run entry and both provider registrations. We also checked the file share, shortcut, installation folder, registry key, two sign-in scripts and their directories. Separate checks found neither the encrypted file nor the profile directory. The original Startup script later reported a running shell.
 
-This was a one-off removal test on a known clean image. The project has no general uninstaller. We did not check for recoverable data in deleted disk blocks or other copies.
+This was a one-off removal test on a known clean image. The newer [manager](Manager.md) can uninstall its own installation. We did not check for recoverable data in deleted disk blocks or other copies.
 
 ## 7. Disable automatic sign-in from recovery media
 
