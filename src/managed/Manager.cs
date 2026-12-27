@@ -14,6 +14,7 @@ internal sealed class Manager : Form
     readonly Color warning = Color.FromArgb(140, 62, 16);
     readonly Label state = new Label(), help = new Label(), feedback = new Label(), field = new Label();
     readonly ComboBox accounts = new ComboBox();
+    readonly ComboBox updates = new ComboBox();
     readonly TextBox password = new TextBox();
     readonly Button primary = new Button(), secondary = new Button(), uninstall = new Button();
     bool busy, confirming, installed;
@@ -54,7 +55,7 @@ internal sealed class Manager : Form
         Font = new Font("Segoe UI", 10);
         ForeColor = ink;
         BackColor = Color.White;
-        ClientSize = new Size(552, 474);
+        ClientSize = new Size(552, 548);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -70,13 +71,18 @@ internal sealed class Manager : Form
         password.UseSystemPasswordChar = true;
         password.MaxLength = LabVault.Limit + 1;
         Place(password, "password", 28, 248, 496, 29, "");
-        Place(feedback, "feedback", 26, 285, 500, 48, "");
+        Place(new Label(), "updateLabel", 26, 285, 500, 24, "After a Windows &update");
+        updates.DropDownStyle = ComboBoxStyle.DropDownList;
+        updates.Items.AddRange(new[] { "Disable on any version change (recommended)",
+            "Disable on major build changes", "Continue automatically", "Uninstall on version change" });
+        Place(updates, "updates", 28, 311, 496, 29, "");
+        Place(feedback, "feedback", 26, 353, 500, 48, "");
         Place(new Label { BackColor = Color.FromArgb(255, 245, 220), ForeColor = warning,
                           Padding = new Padding(10, 6, 8, 4) },
-              "risk", 28, 338, 496, 56, "Windows signs in before it locks. The desktop can be visible and input can resume during that gap.");
-        Place(uninstall, "remove", 28, 412, 114, 39, "Uninstall");
-        Place(secondary, "secondary", 177, 412, 150, 39, "");
-        Place(primary, "primary", 336, 412, 188, 39, "");
+              "risk", 28, 412, 496, 56, "Windows signs in before it locks. The desktop can be visible and input can resume during that gap.");
+        Place(uninstall, "remove", 28, 486, 114, 39, "Uninstall");
+        Place(secondary, "secondary", 177, 486, 150, 39, "");
+        Place(primary, "primary", 336, 486, 188, 39, "");
         foreach (var b in new[] { primary, secondary, uninstall })
         {
             b.FlatStyle = FlatStyle.Flat;
@@ -92,6 +98,12 @@ internal sealed class Manager : Form
         };
         uninstall.Click += delegate { Confirm(); };
         accounts.SelectedIndexChanged += delegate { password.Clear(); };
+        updates.SelectedIndexChanged += delegate {
+            feedback.ForeColor = warning;
+            feedback.Text = updates.SelectedIndex == (int)UpdateMode.Uninstall ?
+                "Any version change will remove the app and saved password without asking." :
+                "Enter the account password and use the blue button to save this choice.";
+        };
         FormClosing += (s, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         RefreshState();
     }
@@ -106,6 +118,7 @@ internal sealed class Manager : Form
         {
             Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home   /   Safe Mode";
             Controls["accountLabel"].Visible = accounts.Visible = field.Visible = password.Visible = false;
+            Controls["updateLabel"].Visible = updates.Visible = false;
             primary.Visible = secondary.Visible = false;
             uninstall.Visible = installed;
             state.Text = installed ? "Remove automatic sign-in" : "No installation found";
@@ -116,12 +129,18 @@ internal sealed class Manager : Form
             AcceptButton = null;
             return;
         }
-        bool complete = installed && GuestSetup.Marked("installed");
-        bool active = complete && GuestSetup.Marked("armed");
+        bool complete = installed && GuestSetup.Complete();
+        UpdateMode mode = UpdateMode.PauseAny;
+        var decision = complete ? Compatibility.Evaluate(out mode) : Decision.Unknown;
+        updates.SelectedIndex = (int)mode;
+        feedback.Text = "";
+        bool paused = complete && (GuestSetup.Marked("paused") ||
+                      (GuestSetup.Marked("armed") && decision != Decision.Allow));
+        bool active = complete && !paused && GuestSetup.Marked("armed");
         bool rejected = complete && GuestSetup.Marked("rejected");
         accounts.Items.Clear();
         foreach (var account in GuestSetup.Accounts())
-            if (!installed || (complete && account.Sid == File.ReadAllText(Bench.Root + "TestSid", System.Text.Encoding.Unicode)))
+            if (!installed || (complete && account.Sid == GuestSetup.AccountSid()))
                 accounts.Items.Add(account);
         if (accounts.Items.Count != 0) accounts.SelectedIndex = 0;
         accounts.Enabled = !installed;
@@ -131,8 +150,9 @@ internal sealed class Manager : Form
         secondary.Visible = active || rejected || (complete && GuestSetup.Marked(@"Store\seat.bin"));
         secondary.Text = "Disable";
         password.Visible = field.Visible = primary.Enabled;
-        primary.Text = !installed ? "Install and enable" : active ? "Update password" :
-                       rejected ? "Update and enable" : "Enable";
+        Controls["updateLabel"].Visible = updates.Visible = primary.Enabled;
+        primary.Text = !installed ? "Install and enable" : active ? "Save changes" :
+                       rejected ? "Update and enable" : paused ? "Re-enable" : "Enable";
         AcceptButton = primary;
         state.ForeColor = ink;
         if (!primary.Enabled)
@@ -146,6 +166,13 @@ internal sealed class Manager : Form
             state.Text = "Set up automatic sign-in";
             help.Text = "Install the service and sign-in components. On each boot, Windows will start your usual apps and request a lock.";
         }
+        else if (paused)
+        {
+            state.Text = "Paused after Windows update";
+            state.ForeColor = warning;
+            help.Text = (decision == Decision.Unknown ? "Version or settings unavailable." : "Windows version changed.") +
+                        " Check compatibility before re-enabling, or uninstall.";
+        }
         else if (active)
         {
             bool running;
@@ -153,7 +180,7 @@ internal sealed class Manager : Form
                 running = svc.Status == ServiceControllerStatus.Running;
             state.Text = running ? "Enabled" : "Service stopped";
             state.ForeColor = running ? Color.FromArgb(15, 113, 75) : warning;
-            help.Text = running ? "Service running. Automatic sign-in is enabled once per boot. To update the saved password, enter the current one below."
+            help.Text = running ? "Windows signs in once per boot. Enter the current password to save your password or update preference."
                                 : "Automatic sign-in needs the service. Enter the current password to restart it or disable automatic sign-in.";
         }
         else if (rejected)
@@ -174,6 +201,7 @@ internal sealed class Manager : Form
         confirming = true;
         password.Clear();
         password.Visible = field.Visible = uninstall.Visible = false;
+        Controls["updateLabel"].Visible = updates.Visible = false;
         state.Text = "Remove Always Locked Autologin?";
         state.ForeColor = warning;
         help.Text = "Remove the saved password, service and sign-in components. Restore the settings changed during setup.";
@@ -217,6 +245,7 @@ internal sealed class Manager : Form
         if (confirming) { Run("Restoring guest settings...", GuestSetup.Remove); return; }
         if (Recovery.SafeMode) return;
         var account = (GuestAccount)accounts.SelectedItem;
+        var mode = (UpdateMode)updates.SelectedIndex;
         var secret = TakePassword();
         if (secret == null)
         {
@@ -226,7 +255,7 @@ internal sealed class Manager : Form
             return;
         }
         Run("Checking the password and configuring the service...", delegate {
-            using (secret) GuestSetup.Enable(account, secret);
+            using (secret) GuestSetup.Enable(account, secret, mode);
         });
     }
 

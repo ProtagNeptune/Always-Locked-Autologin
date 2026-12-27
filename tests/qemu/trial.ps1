@@ -1,5 +1,7 @@
 # Test fixture only. Run in elevated Windows PowerShell inside the disposable guest.
-param([ValidateSet('full','stale','watch','remove','recover','safe','verify')][string]$Case='full')
+param([ValidateSet('full','stale','watch','remove','recover','safe','verify','update','resume',
+                    'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
+                    'safechange')][string]$Case='full')
 $ErrorActionPreference='Stop'
 if ($env:COMPUTERNAME -ne 'HomeLab' -or $env:USERNAME -ne 'LabUser' -or
     -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -15,6 +17,7 @@ $startup=[Environment]::GetFolderPath('CommonStartup')
 $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName='TestDesk'
+$config='HKLM:\SOFTWARE\HomeRecoveryLab'
 function Report([string]$message) {
     $port=[IO.Ports.SerialPort]::new('COM1',9600)
     try {
@@ -88,6 +91,36 @@ function Install-Probes {
     $link.TargetPath="$probe\Check.exe";$link.Arguments='startup';$link.Save()
     New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'HomeLabProbe' -PropertyType String -Value ('"'+$probe+'\Check.exe" run') | Out-Null
 }
+function Test-RemovalRecovery {
+    # Break only files created by the manager in this disposable installation.
+    Stop-Service BenchWatch
+    Remove-Item -LiteralPath "$dir\Helper.exe","$dir\TestSid"
+    # The vault ACL denies in-place writes even from the elevated test
+    # account. Delete the disposable copy and substitute junk, as in setup.
+    [IO.File]::Delete("$dir\Store\seat.bin")
+    [IO.File]::WriteAllBytes("$dir\Store\seat.bin",[byte[]](17,42))
+    $null=$form.GetType().GetMethod('RefreshState',[Reflection.BindingFlags]'Instance,NonPublic').Invoke($form,$null)
+    Require ($ui['status'].Text -eq 'Removal needed') 'Missing components not recognized'
+    if ($Case -in 'interrupt','stress') {
+        # A sharing violation interrupts restoration after disarming and
+        # removing the provider. Retry from a new manager instance.
+        $held=[IO.File]::Open("$dir\RunLogonScriptSync",'Open','Read','None')
+        try {
+            Press remove
+            Press primary
+            Require ((Test-Path "$dir\journal") -and !(Test-Path "$dir\installed") -and
+                     !(Test-Path "$dir\armed") -and !(Test-Path "$dir\Store\seat.bin") -and
+                     !(Test-Path "HKLM:\SOFTWARE\Classes\CLSID\$cls")) 'Unexpected removal checkpoint'
+            Report 'PASS interrupted removal disarmed and retained journal'
+        } finally { $held.Dispose() }
+        $form.Dispose()
+        $script:form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+        $form.Show()
+    }
+    Remove-Manager
+    Require ((Snapshot) -eq $before) 'Recovery differs from baseline'
+    Report 'PASS restored baseline despite missing helper, missing SID and corrupt vault'
+}
 function Invoke-GuestBootEditor([string]$arguments) {
     $start=[Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\bcdedit.exe",$arguments)
     $start.UseShellExecute=$false
@@ -113,18 +146,34 @@ function Prepare-SafeBoot {
 try {
     Report "start $Case"
     if ($Case -eq 'verify') {
-        Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Safe Mode removal differs from baseline'
-        Report 'PASS normal boot after Safe Mode removal restored baseline'
+        Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal differs from baseline'
+        Require (!(Get-ChildItem "$env:ProgramFiles\ArsoLab-*.old" -Force)) 'Retired file still present after reboot'
+        Report 'PASS normal boot after removal restored baseline with no retired files'
         return
     }
-    if ($Case -in 'full','stale','watch','safe') {
+    if ($Case -notin 'remove','recover','resume') {
         Require (!(Test-Path $dir) -and !(Test-Path $probe) -and !(Get-LocalUser $testName -EA SilentlyContinue)) 'Need fresh guest'
         $password=New-TestPassword
         $secure=ConvertTo-SecureString $password -AsPlainText -Force
         try { $user=New-LocalUser -Name $testName -Password $secure -PasswordNeverExpires } finally { $secure.Dispose() }
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
+        if ($Case -eq 'admin') {
+            Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $user
+            Report 'TestDesk added to Administrators'
+        }
         Install-Probes
+        if ($Case -eq 'admin' -and (Test-Path 'E:\T3CODE.ZIP')) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory('E:\T3CODE.ZIP',$probe)
+            $app=Get-Item "$probe\program\T3 Code (Beta).exe"
+            $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$startup\T3 Code.lnk")
+            $shortcut.TargetPath=$app.FullName
+            $shortcut.WorkingDirectory=$app.DirectoryName
+            $shortcut.Save()
+            Report "T3 Code $($app.VersionInfo.ProductVersion) installed in guest"
+        }
         $before=Snapshot
+        [IO.File]::WriteAllText("$probe\baseline.json",$before)
         Report 'Existing account and Startup probes ready'
     }
     [Windows.Forms.Application]::EnableVisualStyles()
@@ -134,15 +183,26 @@ try {
     Pump 2500
     $ui=$form.Controls
     Report "opened $($ui['status'].Text)"
-    Require ($ui['account'].Text -eq $testName -and $ui['password'].UseSystemPasswordChar) 'Account or password field'
     if ($Case -eq 'remove') {
         Remove-Manager
+        Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal differs from baseline'
+        Report "Retired files pending restart=$(@(Get-ChildItem "$env:ProgramFiles\ArsoLab-*.old" -Force).Count)"
+    } elseif ($Case -eq 'resume') {
+        Require ($ui['primary'].Text -eq 'Re-enable' -and !(Test-Path "$dir\armed")) 'Not paused for update'
+        $password=Change-TestPassword
+        Press primary $password
+        Check-Enabled
     } elseif ($Case -eq 'recover') {
         Require ($ui['status'].Text -eq 'Paused' -and !(Test-Path "$dir\armed")) 'Not paused'
         $password=Change-TestPassword
         Press primary $password
         Check-Enabled
     } else {
+        Require ($ui['account'].Text -eq $testName -and $ui['password'].UseSystemPasswordChar) 'Account or password field'
+        Require ($ui['updates'].SelectedIndex -eq 0) 'Unsafe default'
+        if ($Case -in 'major','revision') { $ui['updates'].SelectedIndex=1 }
+        if ($Case -eq 'continue') { $ui['updates'].SelectedIndex=2 }
+        if ($Case -eq 'auto') { $ui['updates'].SelectedIndex=3 }
         if ($Case -in 'full','safe') {
             Press primary
             Press primary (New-TestPassword)
@@ -166,6 +226,30 @@ try {
         }
         Press primary $password
         Check-Enabled
+        Require (!(Get-SmbShare NETLOGON -EA SilentlyContinue)) 'Unexpected network share'
+        $settings=Get-ItemProperty $config
+        Report "Enabled on $($settings.CurrentBuild).$($settings.UBR) mode=$($settings.UpdateMode) NETLOGON absent"
+        if ($Case -in 'damage','interrupt','stress') {
+            Test-RemovalRecovery
+            $ui=$form.Controls
+            Press primary $password
+            Check-Enabled
+            if ($Case -eq 'stress') {
+                New-Item "$probe\stress" -ItemType File | Out-Null
+            }
+        }
+        if ($Case -eq 'update') {
+            $form.Close()
+            $patch=Get-Item 'D:\update.ps1','E:\update.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Require ($null -ne $patch) 'Attach the offline HomeLab update disc'
+            New-Item 'C:\Lab' -ItemType Directory -Force | Out-Null
+            & $patch.FullName
+            return
+        }
+        # Model other transitions by editing only our saved comparison data.
+        if ($Case -in 'auto','revision','safechange') { Set-ItemProperty $config UBR ($settings.UBR - 1) }
+        if ($Case -in 'major','continue') { Set-ItemProperty $config CurrentBuild '26200' }
+        if ($Case -eq 'unknown') { Remove-ItemProperty $config UBR }
         if ($Case -in 'full','safe') {
             $saved=(Get-Item "$dir\Store\seat.bin").LastWriteTimeUtc
             Press primary (New-TestPassword)
@@ -188,7 +272,7 @@ try {
         }
         if ($Case -eq 'stale') { $null=Change-TestPassword }
         if ($Case -eq 'watch') { Set-Service BenchWatch -StartupType Manual }
-        if ($Case -eq 'safe') {
+        if ($Case -in 'safe','safechange') {
             [IO.File]::WriteAllText("$probe\baseline.json",$before)
             Copy-Item -LiteralPath "$PSScriptRoot\Manager.exe" -Destination "$env:SystemDrive\Manager.exe"
             Prepare-SafeBoot

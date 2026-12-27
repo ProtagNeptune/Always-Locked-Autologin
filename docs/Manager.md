@@ -23,7 +23,7 @@ The build produces the standalone x64 executable and a 16 MiB test drive with an
 
 | Action | What changes |
 | --- | --- |
-| Update password | Check and replace the saved copy. This leaves the Windows account password unchanged. |
+| Save changes | Check and replace the saved password and update preference. This leaves the Windows account password unchanged. |
 | Disable | Stop automatic sign-in, stop the service and delete the saved password. The components and policy changes stay installed. |
 | Enable | Verify the current password and save a new encrypted copy. |
 | Update and enable | Resume after Windows rejected the saved password. |
@@ -35,6 +35,23 @@ An incorrect password in the manager leaves the current configuration alone. If 
 2. Use the current password for manual sign-in, or select the separate recovery administrator.
 3. Open the manager as the recovery administrator. Enter the test account's current password and select **Update and enable**. You can also disable or uninstall without entering a password.
 
+## Windows updates
+
+Choose **After a Windows update** before enabling automatic sign-in. To change it later, enter the current account password and choose **Save changes**. The manager saves the Windows build and revision at the same time. In `26300.10251`, the build is `26300` and the revision is `10251`.
+
+| Choice | Revision changes | Build changes |
+| --- | --- | --- |
+| Disable on any version change (recommended) | Pause | Pause |
+| Disable on major build changes | Continue | Pause |
+| Continue automatically | Continue | Continue |
+| Uninstall on version change | Remove | Remove |
+
+These settings apply while automatic sign-in is enabled. A downgrade counts as a change. If the service or provider cannot verify the version or the saved settings, Windows waits for manual sign-in. An unreadable version never authorizes removal.
+
+**Pause** leaves the encrypted password in place. Sign in manually and open the manager as the recovery administrator. After verifying compatibility, enter the target account password and choose **Re-enable**. You can also choose **Disable** to erase the saved copy or **Uninstall** to remove the app. A pause stays in effect even if you roll back Windows.
+
+**Remove** lets the service uninstall without prompting. It uses the installation's saved settings. Windows may keep a running component mapped until reboot. The manager queues that file for deletion under a unique name. Keep the standalone EXE on separate media in case you need to finish an interrupted uninstall.
+
 ## Uninstall in Safe Mode
 
 Normal Windows keeps all the controls, including **Uninstall**. In Safe Mode, the provider skips automatic sign-in and the manager offers removal alone. The setup code also refuses installation, password changes, enabling and disabling in Safe Mode.
@@ -43,15 +60,15 @@ Normal Windows keeps all the controls, including **Uninstall**. In Safe Mode, th
 2. Open the local copy of the EXE. Choose **Uninstall**. Review the confirmation and select **Confirm removal** or **Cancel**.
 3. Wait for the manager to report removal. Restart normally and sign in manually.
 
-The [Safe Mode removal code](../src/managed/Recovery.cs) checks the guest firmware without Windows Management Instrumentation. It checks the service path and stopped state before deleting the service. When the Server service is stopped, it checks that the saved share points to the lab script directory before removing its definition. This avoids starting extra services in Safe Mode.
+The [Safe Mode removal code](../src/managed/Recovery.cs) checks the guest firmware without Windows Management Instrumentation. It checks the service path and stopped state before deleting the service. For legacy installations only, it checks the location of the old share before removing its definition.
 
 ## What setup changes
 
-- The [manager](../src/managed/Manager.cs) and [setup code](../src/managed/GuestSetup.cs) check the guest name, firmware serial, QEMU disk, Windows edition and build, and the elevated recovery account. These checks reduce accidental use on the host.
+- The [manager](../src/managed/Manager.cs) and [setup code](../src/managed/GuestSetup.cs) check the guest name, firmware serial, Windows Home edition and elevated recovery account. In normal Windows they also check the QEMU disk. Removing the app does not depend on a specific build.
 - Setup installs **Always Locked Autologin** (service name `BenchWatch`) and registers a credential provider. It uses a protected folder under Program Files for the components and the [encrypted password](Security.md#how-the-guest-stores-the-password).
-- The guest uses a synchronous logon script for the selected account. Setup creates the two script locations and a guest `NETLOGON` share. It enables synchronous scripts and disables Windows automatic restart sign-on to avoid two automatic sign-in mechanisms. Both policies affect the whole guest.
+- The guest uses a synchronous logon script for the selected account. Setup creates two local script locations. It creates no `NETLOGON` share. It enables synchronous scripts and disables Windows automatic restart sign-on to avoid two automatic sign-in mechanisms. Both policies affect the whole guest.
 - Setup records the previous policy values and which directories it created. It checks for conflicts before changing settings and enables sign-in last. A failed installation attempts to undo the changes. If an interruption leaves an incomplete installation, reopen the manager to uninstall it. If that fails, discard the writable copy.
-- Uninstall removes the managed components, script assignment, share and stored password. It restores the policy values if they still match the installation. It leaves unrelated files and Startup entries alone. It cannot erase copies in older virtual disks, snapshots or memory dumps.
+- Uninstall removes the managed components, script assignment and stored password. It restores the policy values if they still match the installation. It leaves unrelated files and Startup entries alone. It cannot erase copies in older virtual disks, snapshots or memory dumps.
 
 ## Repeat the automated tests
 
@@ -66,10 +83,18 @@ Run [trial.ps1](../tests/qemu/trial.ps1) from the test drive in elevated Windows
 | `remove` | Managed copy | Cancel once, then confirm removal. Boot again to check for manual sign-in. |
 | `safe` | Clean copy | Run the full sequence, save the original settings and prepare a one-time minimal Safe Mode boot. |
 | `verify` | Normal boot after Safe Mode removal | Compare the guest settings with the saved baseline. |
+| `update` | Home 26300.9457 with the separate offline lab update disc | Install with the default preference, then run the guest update script. |
+| `resume` | Paused after a version change | Set a fresh test password, re-enable through the form and check the service. |
+| `admin` | Clean copy | Add the test account to Administrators. With the optional app disk, also create a guest T3 Code Startup shortcut. |
+| `stress` | Clean copy | Interrupt removal, recover, compare settings, reinstall and prepare the [reset and fault exercises](../tests/qemu/README.md#manager-exercises). |
+| `damage`, `interrupt` | Clean copy | Remove an installation with missing files and a damaged vault. The second case also interrupts restoration. |
+| `revision`, `major`, `continue`, `auto`, `unknown`, `safechange` | Clean copy | Change the saved version for a boot test. The last case also selects Safe Mode once. |
 
 After setup, capture a separate serial log for each boot. The probes label the selected account `LabSeat` in the logs even when the account name differs. Check a successful boot with `.\scripts\lab.ps1 verify --require-vault --boots 1 $Log`. Keep the disk and firmware together. Discard writable test copies when finished.
 
 ## What we observed
+
+See [Windows update and recovery tests](UpdateTests.md) for the version-aware manager. The results below describe earlier builds.
 
 On 2026-12-27 we tested the x64 manager in an offline QEMU guest running Windows 11 Home 26300.10251 with two virtual CPUs and 1536 MiB of RAM. The standard test account had a generated password with letters, digits, punctuation and an accented character. The recovery administrator stayed separate.
 

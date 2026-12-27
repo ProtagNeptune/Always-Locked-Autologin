@@ -65,6 +65,11 @@ try{
     }else{Say 'No app media. Testing the two startup probes only.'}
     $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     New-Item -Path 'HKLM:\SOFTWARE\HomeRecoveryLab' | Out-Null
+    $current=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $lab='HKLM:\SOFTWARE\HomeRecoveryLab'
+    New-ItemProperty $lab CurrentBuild -Value $current.CurrentBuild -PropertyType String | Out-Null
+    New-ItemProperty $lab UBR -Value $current.UBR -PropertyType DWord | Out-Null
+    New-ItemProperty $lab UpdateMode -Value 0 -PropertyType DWord | Out-Null
     foreach($name in 'RunLogonScriptSync','DisableAutomaticRestartSignOn'){New-ItemProperty -LiteralPath $policy -Name $name -PropertyType DWord -Value 1 -Force | Out-Null}
     $startup=[Environment]::GetFolderPath('CommonStartup')
     if(Test-Path "$startup\test.cmd"){Move-Item "$startup\test.cmd" "$dir\prior.txt"}
@@ -76,8 +81,6 @@ try{
       New-Item -Path $dest -ItemType Directory -Force | Out-Null
       Set-Content -LiteralPath "$dest\observe.cmd" -Encoding ASCII -Value @('@echo off','start "" /wait "C:\Program Files\ArsoLab\Entry.exe"')
     }
-    $group=([Security.Principal.SecurityIdentifier]'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
-    New-SmbShare -Name NETLOGON -Path $source -ReadAccess $group | Out-Null
     $u=Start-Process -FilePath "$env:SystemRoot\system32\net.exe" -WindowStyle Hidden -ArgumentList 'user LabSeat /scriptpath:observe.cmd' -PassThru -Wait
     if($u.ExitCode){throw 'script'}
     New-Service -Name BenchGauge -BinaryPathName '"C:\Program Files\ArsoLab\Gauge.exe"' -StartupType Automatic | Out-Null

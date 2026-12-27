@@ -84,7 +84,11 @@ def compile_lab(zig, work, manager=False):
         MANAGED / "common.cs", MANAGED / "state.cs")
     for name in ("Watch", "Entry", "Gauge"):
         source = GUEST if name == "Gauge" else MANAGED
-        extra = [MANAGED / "LabVault.cs"] if name == "Watch" else []
+        extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "LabVault.cs",
+                 MANAGED / "Compatibility.cs", MANAGED / "GuestSetup.cs",
+                 MANAGED / "Recovery.cs"] if name == "Watch" else []
+        if name == "Gauge":
+            extra = ["/platform:x64", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
         run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,
             MANAGED / "state.cs", MANAGED / "common.cs", MANAGED / "Scope.cs")
     if not manager:
@@ -95,7 +99,7 @@ def compile_lab(zig, work, manager=False):
         "/win32manifest:" + str(MANAGED / "Manager.manifest"),
         *(f"/resource:{name},{name}" for name in embedded),
         MANAGED / "Manager.cs", MANAGED / "GuestSetup.cs", MANAGED / "LabVault.cs",
-        MANAGED / "common.cs", MANAGED / "Recovery.cs")
+        MANAGED / "common.cs", MANAGED / "Recovery.cs", MANAGED / "Compatibility.cs")
     return package_manager(work)
 
 

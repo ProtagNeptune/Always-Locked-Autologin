@@ -24,7 +24,8 @@ internal static class GuestSetup
     const string Root = Bench.Root;
     const string Service = "BenchWatch";
     const string Command = "\"" + Root + "Watch.exe\" watch";
-    const string Owner = "HomeLab manager 1";
+    const string Owner = "HomeLab manager 2";
+    const string Legacy = "HomeLab manager 1";
     const string Cls = "{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}";
     const string Com = @"SOFTWARE\Classes\CLSID\" + Cls;
     const string Provider = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\" + Cls;
@@ -54,14 +55,15 @@ internal static class GuestSetup
         return false;
     }
 
-    internal static void CheckGuest()
+    internal static void CheckGuest() { CheckIdentity(false); }
+
+    static void CheckIdentity(bool service)
     {
         using (var id = WindowsIdentity.GetCurrent())
         using (var os = Registry.LocalMachine.OpenSubKey(Windows))
             Require(Environment.MachineName.Equals("HomeLab", StringComparison.OrdinalIgnoreCase) &&
-                    Environment.UserName == "LabUser" && Environment.Is64BitProcess &&
+                    (service ? id.IsSystem : Environment.UserName == "LabUser") && Environment.Is64BitProcess &&
                     new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator) &&
-                    (string)os.GetValue("CurrentBuild") == "26300" && (int)os.GetValue("UBR") == 10251 &&
                     (string)os.GetValue("EditionID") == "Core" &&
                     Recovery.HasLabFirmware() &&
                     (Recovery.SafeMode || Matches("SELECT Model FROM Win32_DiskDrive", "Model", "QEMU")),
@@ -181,13 +183,23 @@ internal static class GuestSetup
     {
         if (!Directory.Exists(Root)) return false;
         Require((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0 &&
-                File.Exists(Root + "owner") && File.ReadAllText(Root + "owner") == Owner,
+                File.Exists(Root + "owner") && (File.ReadAllText(Root + "owner") == Owner ||
+                File.ReadAllText(Root + "owner") == Legacy),
                 "This guest already has another lab installation. Use a clean copy.");
         return true;
     }
 
     internal static bool Marked(string name) { return File.Exists(Root + name); }
     static void Mark(string name) { File.WriteAllText(Root + name, Owner); }
+
+    internal static bool Complete()
+    {
+        return Marked("installed") && Marked("journal") && Marked("TestSid") &&
+               File.ReadAllText(Root + "owner") == Owner && Array.TrueForAll(Modules, Marked) &&
+               HasKey(@"SYSTEM\CurrentControlSet\Services\" + Service);
+    }
+
+    internal static string AccountSid() { return File.ReadAllText(Root + "TestSid", Encoding.Unicode); }
 
     static void Install(GuestAccount account)
     {
@@ -202,6 +214,7 @@ internal static class GuestSetup
         Mark("owner");
         Directory.CreateDirectory(Root + "Store");
         File.WriteAllBytes(Root + "TestSid", Encoding.Unicode.GetBytes(account.Sid));
+        File.WriteAllBytes(Root + "recovery.sid", Encoding.Unicode.GetBytes(account.Sid));
         Mark("case.1");
         foreach (string file in Modules)
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(file))
@@ -231,8 +244,6 @@ internal static class GuestSetup
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(folder, Script), Body, Encoding.ASCII);
         }
-        using (var share = new ManagementClass("Win32_Share"))
-            Invoke(share, "Create", "Name", "NETLOGON", "Path", Folders[3], "Type", "0");
         SetScript(account.Name, Script);
         using (var svc = new ManagementClass("Win32_Service"))
             Invoke(svc, "Create", "Name", Service, "DisplayName", Title, "PathName", Command,
@@ -278,20 +289,26 @@ internal static class GuestSetup
         File.Delete(Root + "rejected");
     }
 
-    internal static void Enable(GuestAccount account, SecureString password)
+    internal static void Enable(GuestAccount account, SecureString password, UpdateMode mode)
     {
         CheckGuest();
         Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
+        var current = Compatibility.Current();
+        Require(current != null && Enum.IsDefined(typeof(UpdateMode), mode),
+                "Cannot verify the Windows version or update setting. Use manual sign-in.");
         Verify(account, password);
         bool fresh = !Installed();
         if (!fresh)
-            Require(Marked("installed") && File.ReadAllText(Root + "TestSid", Encoding.Unicode) == account.Sid &&
+            Require(File.ReadAllText(Root + "owner") == Owner && Marked("installed") &&
+                    File.ReadAllText(Root + "TestSid", Encoding.Unicode) == account.Sid &&
                     ReadScript(account.Name) == Script,
                     "Installation changed. Uninstall before setting up again.");
         try
         {
             if (fresh) Install(account);
             Disarm();
+            Compatibility.Save(current, mode);
+            File.Delete(Root + "paused");
             File.Delete(Root + @"Store\seat.bin.new");
             LabVault.Enrol(password);
             Stop();
@@ -324,28 +341,36 @@ internal static class GuestSetup
         Require(Installed() && Marked("installed"), "No complete installation.");
         Disarm();
         Forget();
+        File.Delete(Root + "paused");
     }
 
-    static void Restore()
+    static void Restore(bool service)
     {
         if (Recovery.SafeMode)
             Recovery.DeleteStoppedService(Service, Command);
-        else
+        else if (!service)
             Disarm();
         Forget();
         Registry.LocalMachine.DeleteSubKeyTree(Provider, false);
         Registry.LocalMachine.DeleteSubKeyTree(Com, false);
-        string sid = File.ReadAllText(Root + "TestSid", Encoding.Unicode);
+        string sid = Marked("recovery.sid") ? File.ReadAllText(Root + "recovery.sid", Encoding.Unicode) : AccountSid();
         string user = Recovery.ResolveLocalUser(sid);
         if (user != null && ReadScript(user) == Script) SetScript(user, "");
-        if (Recovery.SafeMode)
-            Recovery.RemoveShare(Folders[3]);
-        else
+        // Only older installations created a share. Never remove a later,
+        // unrelated share from a manager that installed local scripts only.
+        bool legacy = File.ReadAllText(Root + "owner") == Legacy;
+        if (Recovery.SafeMode && legacy) Recovery.RemoveShare(Folders[3]);
+        if (!Recovery.SafeMode)
         {
             using (var svc = Find("Win32_Service", Service))
-                if (svc != null) Invoke(svc, "Delete");
-            using (var share = Find("Win32_Share", "NETLOGON"))
-                if (share != null && (string)share["Path"] == Folders[3]) Invoke(share, "Delete");
+                if (svc != null)
+                {
+                    Require((string)svc["PathName"] == Command, "Unexpected service path.");
+                    Invoke(svc, "Delete");
+                }
+            if (legacy)
+                using (var share = Find("Win32_Share", "NETLOGON"))
+                    if (share != null && (string)share["Path"] == Folders[3]) Invoke(share, "Delete");
         }
         for (int i = Folders.Length - 1; i >= 0; --i)
         {
@@ -366,17 +391,43 @@ internal static class GuestSetup
         File.Delete(Root + "journal");
     }
 
-    internal static void Remove()
+    internal static void Remove() { Remove(false); }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string from, string to, int flags);
+
+    // An in-use service image or provider can stay mapped until sign-out.
+    // Queue only its unique, retired name so reinstalling is safe.
+    static void DeleteModule(string file)
     {
-        CheckGuest();
+        try { File.Delete(file); return; }
+        catch (IOException) {}
+        catch (UnauthorizedAccessException) {}
+        string retired = Path.Combine(Path.GetDirectoryName(Root.TrimEnd('\\')),
+                                      "ArsoLab-" + Guid.NewGuid().ToString("N") + ".old");
+        File.Move(file, retired);
+        if (!MoveFileEx(retired, null, 4))
+        {
+            File.Move(retired, file);
+            throw new IOException("Restart and retry removal.");
+        }
+    }
+
+    internal static void Remove(bool service)
+    {
+        CheckIdentity(service);
         Require(Installed(), "No managed installation.");
+        UpdateMode mode;
+        if (service)
+            Require(!Recovery.SafeMode && Marked("installed") && Marked("paused") && Marked("journal") &&
+                    Compatibility.Evaluate(out mode) == Decision.Remove, "No automatic uninstall requested.");
         File.Delete(Root + "armed");
         File.Delete(Root + "installed");
-        if (Marked("journal")) Restore();
-        foreach (string name in Modules) File.Delete(Root + name);
+        if (Marked("journal")) Restore(service);
+        foreach (string name in Modules) DeleteModule(Root + name);
         foreach (string name in Policies) File.Delete(Root + name);
         for (int i = 0; i < Folders.Length; ++i) File.Delete(Root + "folder" + i);
-        foreach (string name in new[] { "TestSid", "case.1", "provider.log", "trace.log" })
+        foreach (string name in new[] { "TestSid", "recovery.sid", "case.1", "provider.log", "trace.log", "paused" })
             File.Delete(Root + name);
         if (Directory.Exists(Root + "Store")) Directory.Delete(Root + "Store");
         Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the lab folder.");

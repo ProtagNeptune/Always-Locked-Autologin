@@ -37,6 +37,41 @@ static LONG hybridGrant;
 static DWORD grantedAt;
 static HANDLE inputCancel;
 
+// Keep in sync with Compatibility.cs. Never trust a previous service start
+// (Fast Startup can preserve one). Missing or malformed data always denies.
+static BOOL versionValues(LPCWSTR path, DWORD *build, DWORD *revision)
+{
+    WCHAR number[12];
+    DWORD size = sizeof(number);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"CurrentBuild", RRF_RT_REG_SZ,
+                     NULL, number, &size) || size < 4 || number[0] == L'0')
+        return FALSE;
+    *build = 0;
+    for (DWORD i = 0; i + 1 < size / sizeof(WCHAR); i++)
+    {
+        DWORD digit = number[i] - L'0';
+        if (digit > 9 || *build > (0x7fffffffU - digit) / 10)
+            return FALSE;
+        *build = *build * 10 + digit;
+    }
+    size = sizeof(*revision);
+    return !RegGetValueW(HKEY_LOCAL_MACHINE, path, L"UBR", RRF_RT_REG_DWORD, NULL,
+                         revision, &size) && *revision <= 0x7fffffffU;
+}
+
+static BOOL allowed(void)
+{
+    LPCWSTR config = L"SOFTWARE\\HomeRecoveryLab";
+    DWORD build, revision, saved, previous, mode, size = sizeof(mode);
+    if (!exists(LAB L"armed") ||
+        GetFileAttributesW(LAB L"paused") != INVALID_FILE_ATTRIBUTES ||
+        !versionValues(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", &build, &revision) ||
+        !versionValues(config, &saved, &previous) ||
+        RegGetValueW(HKEY_LOCAL_MACHINE, config, L"UpdateMode", RRF_RT_REG_DWORD, NULL, &mode, &size))
+        return FALSE;
+    return mode == 2 || (mode <= 3 && build == saved && (mode == 1 || revision == previous));
+}
+
 // Fast Startup can keep used.once alive. A fresh request belongs to this
 // console session. Never reuse a previous response or wait on manual unlock.
 static BOOL checkHybrid(void)
@@ -383,7 +418,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     if (icon)
         *icon = CPSI_NONE;
     int c = caseNum();
-    if (!offer || c != 1 || !exists(LAB L"armed"))
+    if (!offer || c != 1 || !allowed())
         return S_OK;
     offer = FALSE;
     DWORD granted = (DWORD)InterlockedExchange(&hybridGrant, 0);
@@ -399,7 +434,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
 
     for (int j = 0; j < 320 && !watchRunning(); j++)
         Sleep(25);
-    if (!watchRunning())
+    if (!watchRunning() || !allowed())
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -430,8 +465,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     // Publish only when ready to submit.
-    if (!ready || !watchRunning() || !startHelpers() || !watchRunning() ||
-        !exists(LAB L"armed") || !beginAttempt())
+    if (!ready || !watchRunning() || !allowed() || !startHelpers() || !watchRunning() ||
+        !allowed() || !beginAttempt())
     {
         cancelAttempt();
         finishInputAttempt(TRUE);
@@ -578,7 +613,7 @@ static HRESULT WINAPI describe(View *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_DESCR
 static HRESULT WINAPI count(View *x, DWORD *n, DWORD *index, BOOL *automatic)
 {
     int c = caseNum();
-    offer = c == 1 && exists(LAB L"armed") &&
+    offer = c == 1 && allowed() &&
             (!exists(LAB L"used.once") || hybridGrant || checkHybrid());
     if (c > 0)
         record("Trial", "offer", offer);

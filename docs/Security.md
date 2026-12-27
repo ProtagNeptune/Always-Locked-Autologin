@@ -9,6 +9,8 @@
 
 The [boot checks](#boot-boundaries) also cover Fast Startup. The prototype leaves the Windows Fast Startup setting unchanged.
 
+The [update preference](Manager.md#windows-updates) is a precaution. An unchanged build number cannot guarantee that Windows will behave the same way. The provider compares Windows with the saved version before offering sign-in, starting helpers and submitting the password. The service checks independently when it starts and before granting a Fast Startup request. A mismatch can leave the encrypted password on disk. Disabling or uninstalling deletes the current copy.
+
 ## What the experiment protects
 
 The prototype requests a lock as soon as the test account signs in. A successful [LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) call means the request started. Windows may take several seconds to lock the session.

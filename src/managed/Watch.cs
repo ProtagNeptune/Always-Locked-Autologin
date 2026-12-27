@@ -4,6 +4,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.ServiceProcess;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 class Watch : ServiceBase
@@ -27,7 +28,48 @@ class Watch : ServiceBase
             }) { IsBackground = true }.Start();
             return;
         }
-        new Thread(Loop) { IsBackground = true }.Start();
+        new Thread(StartWatching) { IsBackground = true }.Start();
+    }
+
+    static volatile string notice;
+
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    static extern bool WTSSendMessage(IntPtr server, int session, string title, int titleBytes,
+                                      string message, int bytes, int style, int timeout, out int result, bool wait);
+
+    void StartWatching()
+    {
+        try
+        {
+            if (Recovery.SafeMode || !Recovery.HasLabFirmware()) return;
+            UpdateMode mode;
+            var decision = Compatibility.Evaluate(out mode);
+            if (GuestSetup.Marked("paused") || decision != Decision.Allow)
+            {
+                if (!GuestSetup.Marked("armed") && !GuestSetup.Marked("paused")) return;
+                notice = (decision == Decision.Unknown ? "Windows version or settings could not be verified."
+                                                       : "Windows version changed.") +
+                         " Automatic sign-in is paused. Open Always Locked Autologin as LabUser to check compatibility, re-enable or uninstall.";
+                if (GuestSetup.Marked("armed"))
+                    File.Move(Bench.Root + "armed", Bench.Root + "paused");
+                Bench.Note("Watch version " + decision + " mode=" + mode);
+                if (decision == Decision.Remove)
+                {
+                    GuestSetup.Remove(true);
+                    notice = null;
+                    Bench.Note("Watch version uninstalled");
+                    Stop();
+                }
+                return;
+            }
+        }
+        catch (Exception e)
+        {
+            notice = "Automatic sign-in needs attention. Open Always Locked Autologin as LabUser to finish removal.";
+            Bench.Note("Watch version error " + e.GetType().Name + " " + e.Message);
+            return;
+        }
+        Loop();
     }
 
     static volatile int locked = -1, logon = -1;
@@ -75,7 +117,8 @@ class Watch : ServiceBase
             if (request == null || request.GetValue("Decision") != null)
                 return;
             long resume = NewHybridBoot(id);
-            if (resume == 0)
+            UpdateMode mode;
+            if (resume == 0 || Compatibility.Evaluate(out mode) != Decision.Allow)
             {
                 request.SetValue("Decision", 0, RegistryValueKind.DWord);
                 return;
@@ -110,6 +153,15 @@ class Watch : ServiceBase
         }
         if (e == 5)
         {
+            string message = notice;
+            if (message != null)
+            {
+                int result;
+                bool sent = WTSSendMessage(IntPtr.Zero, sid, GuestSetup.Title, GuestSetup.Title.Length * 2,
+                                           message, message.Length * 2, 0x30, 0, out result, false);
+                Bench.Note("Watch version notice=" + sent);
+                return;
+            }
             Interlocked.Exchange(ref lastLogonUtc, DateTime.UtcNow.Ticks);
             try
             {

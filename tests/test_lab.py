@@ -33,6 +33,17 @@ TRACE = """12:00:00.000 Gauge ready
 
 
 class BootTests(unittest.TestCase):
+    def test_reset_stops_at_locked_shell(self):
+        boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
+        short = TRACE.split("2026-01")[0]
+        self.assertFalse(analyse_log(boot + short)[0]["pass"])
+        self.assertEqual([r["pass"] for r in analyse_log((boot + short) * 20, reset=True)], [True] * 20)
+        for bad in [short, boot + TRACE, boot + short.replace("released=1", "released=0"),
+                    boot + short.replace("state=0 explorer", "state=1 explorer"),
+                    boot + short.replace(" explorer", " taskmgr=31@12:00:02.201 explorer"),
+                    boot + short + boot]:
+            self.assertFalse(all(r["pass"] for r in analyse_log(bad, reset=True)))
+
     def check(self, text):
         return analyse(next(sessions(text)), require_app=True)
 

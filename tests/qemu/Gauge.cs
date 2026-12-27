@@ -16,6 +16,7 @@ class Gauge : ServiceBase
 
     protected override void OnStart(string[] a)
     {
+        new Thread(Exercises.Run) { IsBackground = true }.Start();
         new Thread(Loop) { IsBackground = true }.Start();
     }
 
@@ -122,7 +123,19 @@ class Gauge : ServiceBase
     }
 
     static int read;
-    static readonly string cutoff = DateTime.Now.AddSeconds(-12).ToString("HH:mm:ss.fff");
+    static readonly DateTime cutoff = DateTime.Now.AddSeconds(-12);
+
+    // Native trace lines contain only a local clock. A comparison of strings
+    // can replay the previous boot's sign-in after midnight.
+    static bool Recent(string line, DateTime now)
+    {
+        TimeSpan time;
+        if (line.Length < 12 || !TimeSpan.TryParseExact(line.Substring(0, 12), @"hh\:mm\:ss\.fff",
+                System.Globalization.CultureInfo.InvariantCulture, out time)) return false;
+        DateTime stamp = now.Date + time;
+        if (stamp > now) stamp = stamp.AddDays(-1);
+        return stamp >= cutoff;
+    }
 
     static void Tail()
     {
@@ -140,8 +153,11 @@ class Gauge : ServiceBase
                             .Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
             }
             if (read == 0)
-                while (read < lines.Length && String.CompareOrdinal(lines[read], 0, cutoff, 0, 12) < 0)
+            {
+                DateTime now = DateTime.Now;
+                while (read < lines.Length && !Recent(lines[read], now))
                     read++;
+            }
             if (lines.Length > read)
             {
                 Bench.Note("Trace\n" + String.Join("\n", lines, read, lines.Length - read));

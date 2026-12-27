@@ -75,7 +75,7 @@ def input_check(events, logon, errors, measures):
     measures["input_to_release_ms"] = offsets[-1]
 
 
-def analyse(events, require_app=False, require_hybrid=False, require_vault=False):
+def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False):
     errors = []
 
     def result():
@@ -126,6 +126,12 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
                 line.startswith((f"Gauge WTS=8 sid={sid} ", f"Gauge WTS=6 sid={sid} ",
                                  f"Watch WTS=8 sid={sid} ", f"Watch WTS=6 sid={sid} "))), len(events))
     window = events[index:end]
+    if reset:
+        if end != len(events) or len(starts) != 1 or hybrid:
+            errors.append("unexpected unlock, logoff, second sign-in or resume during reset test")
+        if any(" taskmgr=" in line or (" explorer=" in line and " state=1 " in line)
+               for _, line in events if line.startswith(f"Gauge n=1 sid={sid} ")):
+            errors.append("observed Task Manager or an unlocked shell during reset test")
     input_check(events[:end], logon, errors, measures)
     if require_vault:
         # Native trace messages can arrive after the session notification.
@@ -147,13 +153,15 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     measures["lock_ms"] = elapsed(logon, lock)
     if measures["lock_ms"] >= 30_000:
         errors.append("late lock or inconsistent clock")
-    for title, pattern in [
+    expected = [
         ("automatic session", rf"^Entry route=automatic sid={sid} "),
         ("lock confirmation", rf"^Watch lock-confirmed sid={sid} state=0"),
         ("script release before shell", r"^Entry released state=0 shell=False"),
-        ("Run probe", rf"^RUN state=0 .* sid={sid} "),
-        ("Startup probe", rf"^STARTUP state=0 .* sid={sid} "),
-    ]:
+    ]
+    if not reset:
+        expected.extend([("Run probe", rf"^RUN state=0 .* sid={sid} "),
+                         ("Startup probe", rf"^STARTUP state=0 .* sid={sid} ")])
+    for title, pattern in expected:
         if not first(pattern):
             errors.append(f"missing {title}")
     for title, process in [("explorer", "explorer"), ("app", r"t3 code \(beta\)")]:
@@ -187,8 +195,14 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     return result()
 
 
-def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False):
-    reports = [analyse(events, require_app, require_hybrid, require_vault) for events in sessions(text)]
+def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False, *, reset=False):
+    reports = [analyse(events, require_app, require_hybrid, require_vault, reset=reset)
+               for events in sessions(text)]
+    if reset:
+        count = sum("BdsDxe: starting Boot" in line and "Windows Boot Manager" in line
+                    for line in text.splitlines())
+        if count != len(reports):
+            return [{"pass": False, "errors": ["expected one firmware start per reset boot"]}]
     # Hybrid resume can keep the service alive. Never silently omit a launch.
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
@@ -202,10 +216,14 @@ def main():
     parser.add_argument("--require-hybrid", action="store_true",
                         help="Require a new Fast Startup record for every boot in these logs")
     parser.add_argument("--boots", type=int, help="Expected number of boots including Fast Startup")
+    parser.add_argument("--reset", action="store_true",
+                        help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
+    if args.reset and (args.require_hybrid or args.require_app or args.require_vault):
+        parser.error("--reset checks only through Explorer startup. Use separate logs for full checks.")
     reports = [item for path in args.logs
                for item in analyse_log(path.read_text(encoding="utf-8", errors="replace"),
-                                       args.require_app, args.require_hybrid, args.require_vault)]
+                                       args.require_app, args.require_hybrid, args.require_vault, reset=args.reset)]
     print(json.dumps(reports, indent=2))
     if not reports or (args.boots is not None and len(reports) != args.boots):
         raise SystemExit("Unexpected boot count")

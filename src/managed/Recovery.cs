@@ -19,12 +19,17 @@ internal static class Recovery
 
     internal static bool HasLabFirmware()
     {
+        return HasFirmwareString("QemuLabEB922571");
+    }
+
+    internal static bool HasFirmwareString(string expected)
+    {
         const uint rawSmbios = 0x52534D42;
         var data = new byte[65536];
         uint size = GetSystemFirmwareTable(rawSmbios, 0, data, (uint)data.Length);
         if (size == 0 || size > data.Length) return false;
         foreach (string value in Encoding.ASCII.GetString(data, 0, (int)size).Split('\0'))
-            if (value == "QemuLabEB922571") return true;
+            if (value == expected) return true;
         return false;
     }
 
