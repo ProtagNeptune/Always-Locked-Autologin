@@ -1,12 +1,14 @@
 """Synthetic event streams and FAT image checks, with no Windows setup."""
 
+import hashlib
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lab import media
+from build_lab import media, package_lab
 from verify_boots import analyse, analyse_log, sessions
 
 
@@ -104,8 +106,43 @@ class BootTests(unittest.TestCase):
         self.assertTrue(analyse(next(sessions(trace)))["pass"])
         self.assertFalse(self.check(trace)["pass"])
 
+    def test_vault_checks(self):
+        protected = TRACE.replace("12:00:00.010", "12:00:00.009 Trial vault_ready=1 pid=401\n12:00:00.010")
+        probe = "12:00:32.100 VAULT sid=1 read=denied write=denied sample=denied\n"
+        verified = protected.replace("12:00:35.000", probe + "12:00:35.000")
+
+        def passes(trace):
+            return analyse_log(trace, require_app=True, require_vault=True)[0]["pass"]
+
+        self.assertTrue(passes(verified))
+        for trace in [TRACE, protected, protected + probe, verified.replace("VAULT sid=1", "VAULT sid=2"),
+                      verified.replace("vault_ready=1", "vault_ready=0"),
+                      verified.replace("vault_ready=1 pid=401", "vault_ready=1 pid=9"),
+                      verified.replace("read=denied", "read=allowed"),
+                      verified.replace("write=denied", "write=allowed"),
+                      verified.replace("sample=denied", "sample=unknown")]:
+            self.assertFalse(passes(trace))
+
 
 class MediaTests(unittest.TestCase):
+    def test_setup_media_excludes_account_data(self):
+        names = ("Helper.exe", "Watch.exe", "Entry.exe", "Check.exe", "Gauge.exe", "LabView.dll")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            for name in names:
+                (path / name).write_bytes(name.encode("ascii"))
+            for extra in ("seat.txt", "seat.h", "seat.bin"):
+                (path / extra).write_bytes(b"UNRELATED-LAB-FIXTURE")
+            disk = package_lab(path)
+        root = disk[129*512:161*512]
+        entries = [root[i:i+11] for i in range(0, len(root), 32) if root[i]]
+        expected = [f"{Path(n).stem:<8}{Path(n).suffix[1:]:<3}".upper().encode("ascii")
+                    for n in (*names, "prep.ps1")]
+        self.assertCountEqual(entries, expected)
+        self.assertNotIn(b"UNRELATED-LAB-FIXTURE", disk)
+        self.assertIn(hashlib.sha256(b"LabView.dll").hexdigest().encode("ascii"), disk)
+        self.assertIn(b"-AsSecureString", disk)
+
     def test_fat_mirrors_and_cluster_chain(self):
         data = b"q" * 1200
         disk = media({"Helper.exe": data, "Check.exe": b"next"})

@@ -24,6 +24,25 @@ try{
     $dir='C:\Program Files\ArsoLab'
     New-Item -ItemType Directory -Path $dir|Out-Null
     foreach($name in 'Watch.exe','Entry.exe','Helper.exe','Check.exe','Gauge.exe'){Copy-Item -LiteralPath "$PSScriptRoot\$name" -Destination $dir}
+    [IO.File]::WriteAllText("$dir\case.1","EveryBoot")
+    New-Item -ItemType Directory -Path "$dir\Store" | Out-Null
+    New-Service -Name BenchWatch -BinaryPathName '"C:\Program Files\ArsoLab\Watch.exe" watch' -StartupType Manual | Out-Null
+    [void][Reflection.Assembly]::LoadFrom("$dir\Watch.exe")
+    Say 'INPUT Use a fresh 18-digit test password for LabSeat. Never use a real credential.'
+    $password=Read-Host 'Disposable LabSeat password (18 random digits)' -AsSecureString
+    try {
+        if($password.Length -ne 18){throw 'Wrong test password length'}
+        $id=New-LocalUser -Name LabSeat -Password $password -PasswordNeverExpires
+        $sid=$id.SID.Value
+        [IO.File]::WriteAllBytes("$dir\TestSid",[Text.Encoding]::Unicode.GetBytes($sid))
+        [LabVault]::Enrol($password)
+    } finally {
+        $password.Dispose()
+    }
+    Stop-Service -Name BenchWatch
+    Set-Service -Name BenchWatch -StartupType Automatic
+    Say 'VAULT SYSTEM DPAPI round trip confirmed'
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $id -ErrorAction SilentlyContinue
     # Optional media supplied by the tester. No application or profile is bundled.
     $zip=@('D:\T3CODE.ZIP','E:\T3CODE.ZIP','F:\T3CODE.ZIP')|Where-Object {Test-Path -LiteralPath $_}|Select-Object -First 1
     if($zip){
@@ -44,10 +63,6 @@ try{
         [IO.Directory]::CreateDirectory($defaultStartup)|Out-Null
         Copy-Item -LiteralPath $menu -Destination "$defaultStartup\T3 Code.lnk"
     }else{Say 'No app media. Testing the two startup probes only.'}
-    [IO.File]::WriteAllText("$dir\case.1","EveryBoot")
-    $id=New-LocalUser -Name LabSeat -Password (ConvertTo-SecureString ([IO.File]::ReadAllText("$PSScriptRoot\seat.txt")) -AsPlainText -Force) -PasswordNeverExpires
-    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $id -ErrorAction SilentlyContinue
-    $sid=$id.SID.Value
     $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     New-Item -Path 'HKLM:\SOFTWARE\HomeRecoveryLab' | Out-Null
     foreach($name in 'RunLogonScriptSync','DisableAutomaticRestartSignOn'){New-ItemProperty -LiteralPath $policy -Name $name -PropertyType DWord -Value 1 -Force | Out-Null}
@@ -65,7 +80,6 @@ try{
     New-SmbShare -Name NETLOGON -Path $source -ReadAccess $group | Out-Null
     $u=Start-Process -FilePath "$env:SystemRoot\system32\net.exe" -WindowStyle Hidden -ArgumentList 'user LabSeat /scriptpath:observe.cmd' -PassThru -Wait
     if($u.ExitCode){throw 'script'}
-    New-Service -Name BenchWatch -BinaryPathName '"C:\Program Files\ArsoLab\Watch.exe" watch' -StartupType Automatic | Out-Null
     New-Service -Name BenchGauge -BinaryPathName '"C:\Program Files\ArsoLab\Gauge.exe"' -StartupType Automatic | Out-Null
     $cfg=New-Object System.Diagnostics.Eventing.Reader.EventLogConfiguration('Microsoft-Windows-LSA/Operational')
     if(!$cfg.IsEnabled){$cfg.IsEnabled=$true;$cfg.SaveChanges()};$cfg.Dispose()
@@ -73,7 +87,6 @@ try{
     $module="$dir\LabView.dll"
     Copy-Item -LiteralPath "$PSScriptRoot\LabView.dll" -Destination $module
     if((Get-FileHash $module).Hash -ne $expected){throw 'LabView checksum'}
-    [IO.File]::WriteAllBytes("$dir\TestSid",[Text.Encoding]::Unicode.GetBytes($sid))
     $com="HKLM:\SOFTWARE\Classes\CLSID\$cls\InprocServer32"
     $provider="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$cls"
     if((Test-Path -LiteralPath $com) -or (Test-Path -LiteralPath $provider)){throw 'duplicate'}
@@ -85,4 +98,4 @@ try{
     Say 'READY Guest only. Standard account, script, service, once-per-boot provider. Full shutdown.'
     Start-Sleep 2
     Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -WindowStyle Hidden -ArgumentList '/s /t 2'
-}catch{Say "FAILED line=$($_.InvocationInfo.ScriptLineNumber) error=$($_.Exception.Message)"}
+}catch{Say "FAILED line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name)";throw 'Guest setup stopped'}

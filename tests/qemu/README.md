@@ -10,7 +10,7 @@ Use 64-bit Windows, PowerShell 7, Python 3.10 or later, the .NET Framework 4.x c
 .\scripts\lab.ps1 build --zig $Zig --output $Image
 ```
 
-The build uses `pythonw.exe` from `PATH` and produces a 16 MiB FAT16 image. The build directory is temporary. Keep the image private. It contains credentials for the disposable account. The build does not download tools, Windows or T3 Code.
+The build uses `pythonw.exe` from `PATH` and produces a 16 MiB FAT16 image. The build directory is temporary. The image contains five executables, the provider DLL and the setup script. The build needs no account password. It does not download tools, Windows or T3 Code.
 
 To run the local checks, use a test runner with standard output captured. These tests use synthetic data.
 
@@ -24,11 +24,12 @@ To run the local checks, use a test runner with standard output captured. These 
 2. Use a Q35 machine with UEFI, a disk that identifies as QEMU and a serial port for the guest log. Set the SMBIOS serial with `-smbios type=1,serial=QemuLabEB922571`. Use `-nic none`. Do not share host folders or devices.
 3. Attach the generated image as a read-only USB drive. For an app test, attach a second read-only drive containing `T3CODE.ZIP`. Use trusted application files from a clean installation you have permission to use. The archive must contain `program/T3 Code (Beta).exe`, its dependencies under `program/` and a matching Start menu shortcut named `menu.lnk`. Exclude user profiles and account data. Skip that drive to run the startup probes alone.
 4. Sign in as `LabUser`. From an elevated Windows PowerShell prompt **inside the guest**, use `Get-Volume` to identify the 16 MiB USB drive. Drive letters can change. Run the generated copy of `prep.ps1` from that drive. The source template has a checksum placeholder. The build fills it with the hash of the test DLL.
-5. Check the serial log for `SETUP READY` and wait for Windows to power off. Detach both drives. Keep the same writable disk, firmware variables and virtual hardware for every test.
+5. At the masked prompt, enter a fresh disposable password of 18 random digits. Keep it available for manual unlocks during the run. Never use a real password or put it in a command, script, log or disk image.
+6. Check the serial log for `SETUP VAULT SYSTEM DPAPI round trip confirmed` and then `SETUP READY`. If setup fails, discard the writable copy and start again from the clean base. Wait for Windows to power off and detach both drives. Keep the same writable disk, firmware variables and virtual hardware for the tests.
 
 ## Run the sequence
 
-Record COM1 to a new file for each QEMU launch. A single file can contain several Windows boots. Wait for the lock and both startup probes before typing the password. For app tests, also wait for `T3-WINDOW state=0`. Use the disposable account password from the private media when a test requires manual unlock.
+Record COM1 to a new file for each QEMU launch. A single file can contain several Windows boots. Wait for the lock, both startup probes and the `VAULT` result before typing the password. For app tests, also wait for `T3-WINDOW state=0`. Use the password you entered during setup for manual unlocks.
 
 | Test | Action in the guest | Evidence |
 | --- | --- | --- |
@@ -39,6 +40,7 @@ Record COM1 to a new file for each QEMU launch. A single file can contain severa
 | Sign-out | Unlock and run `shutdown /l` | No automatic sign-in until the next boot |
 | Menu shutdown | With Fast Startup on, sign out, select Shut down on the sign-in screen and power on | New type 1 boot event, one automatic sign-in and a lock |
 | Hybrid shutdown | From the signed-in desktop, run `shutdown /s /hybrid /t 0` and power on | Another type 1 event and a fresh input block |
+| PIN unlock | In the guest, set up a separate disposable Windows Hello PIN under Settings → Accounts → Sign-in options. Repeat the hybrid shutdown and reset tests. Wait for the startup probes before using the PIN. | The provider loads the protected password. Windows offers PIN unlock and reports an unlock in the same session after PIN entry. |
 
 [Microsoft describes the shutdown options](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). A request for a hybrid shutdown does not establish that Fast Startup ran.
 
@@ -47,17 +49,25 @@ Record COM1 to a new file for each QEMU launch. A single file can contain severa
 Set `$Log` to the path of a captured serial log. Set `$Count` to the number of boots it should contain.
 
 ```powershell
-.\scripts\lab.ps1 verify --boots $Count --require-app $Log
+.\scripts\lab.ps1 verify --boots $Count --require-vault --require-app $Log
 ```
 
 For a log from one Fast Startup test, require evidence of a hybrid boot. A full boot cannot pass this check.
 
 ```powershell
-.\scripts\lab.ps1 verify --boots 1 --require-hybrid --require-app $Log
+.\scripts\lab.ps1 verify --boots 1 --require-hybrid --require-vault --require-app $Log
 ```
 
 Omit `--require-app` for the two startup probes alone. The checker returns a non-zero status if evidence is missing. It checks for a new monitor start or a new type 1 boot event. It matches the Fast Startup record and session to the watchdog report. It also checks that the same helper reported an input block before submission and a release after it detected the lock.
 
-The checker looks for app startup before the first unlock or sign-out. Verify the password prompt and manual lock separately. Serial writes can arrive late or go missing. Keep raw logs, images and screenshots outside Git.
+The checker looks for app startup before the first unlock or sign-out. With `--require-vault`, the provider that submitted the password must report `vault_ready=1`. The standard account must report `read=denied write=denied sample=denied` in the same session. The sample is a separate test byte. See [security limits](../../docs/Security.md). Omit this flag only for older builds.
+
+Verify the password prompt and manual lock separately. Serial writes can arrive late or go missing. Keep raw logs, images and screenshots outside Git.
+
+## Test recovery with no stored password
+
+Run this last on the disposable guest. Save the successful boot logs first. Sign out of `LabSeat`, sign in as the guest administrator and rename the prototype’s `Store` folder to `Missing` under its installation directory. Leave the Windows accounts and the credential provider in place. Restart the guest.
+
+Check the new boot separately. Look for `Trial vault_ready=0` and `Trial cancelled=1` from the same provider process. Wait at least 30 seconds. The console should stay empty with no input block, no credential submission and no automatic session. Then sign in manually as `LabSeat` and check for `Entry route=manual`. The usual log checker expects automatic sign-in, so this control needs a separate check.
 
 After testing, stop the guest and discard the writable disk, firmware copy and private test media.

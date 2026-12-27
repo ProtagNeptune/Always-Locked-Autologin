@@ -17,6 +17,16 @@ class Watch : ServiceBase
 
     protected override void OnStart(string[] a)
     {
+        if (a.Length == 1)
+        {
+            // Only the one-time setup passes an argument through the SCM.
+            new Thread(() =>
+            {
+                try { LabVault.Seal(a[0]); }
+                catch (Exception e) { Bench.Note("Seal failed " + e.GetType().Name); }
+            }) { IsBackground = true }.Start();
+            return;
+        }
         new Thread(Loop) { IsBackground = true }.Start();
     }
 

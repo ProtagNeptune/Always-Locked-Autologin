@@ -74,7 +74,7 @@ def input_check(events, logon, errors, measures):
     measures["input_to_release_ms"] = offsets[-1]
 
 
-def analyse(events, require_app=False, require_hybrid=False):
+def analyse(events, require_app=False, require_hybrid=False, require_vault=False):
     errors = []
 
     def result():
@@ -126,6 +126,15 @@ def analyse(events, require_app=False, require_hybrid=False):
                                  f"Watch WTS=8 sid={sid} ", f"Watch WTS=6 sid={sid} "))), len(events))
     window = events[index:end]
     input_check(events[:end], logon, errors, measures)
+    if require_vault:
+        # Native trace messages can arrive after the session notification.
+        markers = [m for _, m in events[:end] if m.startswith("Trial vault_ready=")]
+        submission = next((m for _, m in events[:end] if m.startswith("Trial submitted=1 pid=")), "")
+        if not submission or markers != [submission.replace("submitted", "vault_ready")]:
+            errors.append("missing matching protected credential load")
+        probes = [m for _, m in window if m.startswith("VAULT ")]
+        if probes != [f"VAULT sid={sid} read=denied write=denied sample=denied"]:
+            errors.append("missing or unsuccessful standard user storage checks")
 
     def first(pattern):
         return next((t for t, m in window if re.search(pattern, m)), None)
@@ -177,8 +186,8 @@ def analyse(events, require_app=False, require_hybrid=False):
     return result()
 
 
-def analyse_log(text, require_app=False, require_hybrid=False):
-    reports = [analyse(events, require_app, require_hybrid) for events in sessions(text)]
+def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False):
+    reports = [analyse(events, require_app, require_hybrid, require_vault) for events in sessions(text)]
     # Hybrid resume can keep the service alive. Never silently omit a launch.
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
@@ -187,13 +196,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--require-app", action="store_true")
+    parser.add_argument("--require-vault", action="store_true",
+                        help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
                         help="Require a new Fast Startup record for every boot in these logs")
     parser.add_argument("--boots", type=int, help="Expected number of boots including Fast Startup")
     args = parser.parse_args()
     reports = [item for path in args.logs
                for item in analyse_log(path.read_text(encoding="utf-8", errors="replace"),
-                                       args.require_app, args.require_hybrid)]
+                                       args.require_app, args.require_hybrid, args.require_vault)]
     print(json.dumps(reports, indent=2))
     if not reports or (args.boots is not None and len(reports) != args.boots):
         raise SystemExit("Unexpected boot count")

@@ -18,8 +18,7 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 #include <ntsecapi.h>
 #include "shared.h"
 #include "Scope.h"
-#include "seat.h" // Generated outside the checkout for this disposable VM only.
-_Static_assert(sizeof(TEST_DATA) == 19 * sizeof(WCHAR), "Unexpected lab fixture size");
+#include <wincrypt.h>
 typedef ICredentialProviderCredential2 Tile;
 typedef ICredentialProvider View;
 typedef ICredentialProviderSetUserArray Users;
@@ -250,6 +249,66 @@ static void testValue(UNICODE_STRING *u, BYTE *buf, ULONG *at, LPCWSTR value)
     *at += u->Length;
 }
 
+// Read the fixed lab slot before blocking input. Never prompt for DPAPI UI.
+static BOOL packLabPassword(UNICODE_STRING *password, BYTE *buf, ULONG *at)
+{
+    HANDLE file = CreateFileW(LAB L"Store\\seat.bin", GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return FALSE;
+    BYTE data[2048];
+    DWORD got = 0;
+    BOOL ok = ReadFile(file, data, sizeof(data), &got, NULL);
+    CloseHandle(file);
+    if (!ok || !got || got == sizeof(data))
+        return FALSE;
+    DATA_BLOB input = {got, data}, output = {0};
+    DATA_BLOB sid = {(DWORD)lstrlenW(labSid) * sizeof(WCHAR), (BYTE *)labSid};
+    if (!CryptUnprotectData(&input, NULL, &sid, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &output))
+        return FALSE;
+    ok = output.cbData == 18 * sizeof(WCHAR);
+    for (DWORD i = 0; ok && i < output.cbData; i += 2)
+        ok = output.pbData[i] >= '0' && output.pbData[i] <= '9' && output.pbData[i + 1] == 0;
+    if (ok)
+    {
+        password->Length = password->MaximumLength = (USHORT)output.cbData;
+        password->Buffer = (PWSTR)(ULONG_PTR)(*at);
+        for (DWORD i = 0; i < output.cbData; i++)
+            buf[(*at)++] = output.pbData[i];
+    }
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    return ok;
+}
+
+static BOOL startHelpers(void)
+{
+    for (int j = 0; j < 4; j++)
+    {
+        WCHAR cmd[] = L"Helper.exe 1";
+        cmd[lstrlenW(cmd) - 1] += j;
+        STARTUPINFOW si = {0};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {0};
+        if (!CreateProcessW(LAB L"Helper.exe", cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si,
+                            &pi))
+        {
+            record("Trial", "creation_error", GetLastError());
+            return FALSE;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    for (int i = 0; i < 250; i++)
+    {
+        if (exists(LAB L"a.ok") && exists(LAB L"b.ok") && exists(LAB L"c.ok") && exists(LAB L"input.ok"))
+            return TRUE;
+        Sleep(20);
+    }
+    record("Trial", "helper_timeout", 1);
+    return FALSE;
+}
+
 static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
                                          CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out, LPWSTR *msg,
                                          CREDENTIAL_PROVIDER_STATUS_ICON *icon)
@@ -284,34 +343,6 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         record("Trial", "service_timeout", 1);
         return S_OK;
     }
-    for (int j = 0; j < 4; j++)
-    {
-        WCHAR cmd[] = L"Helper.exe 1";
-        cmd[lstrlenW(cmd) - 1] += j;
-        STARTUPINFOW si = {0};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi = {0};
-        if (!CreateProcessW(LAB L"Helper.exe", cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si,
-                            &pi))
-        {
-            record("Trial", "creation_error", GetLastError());
-            return S_OK;
-        }
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    int i;
-    for (i = 0; i < 250; i++)
-    {
-        if (exists(LAB L"a.ok") && exists(LAB L"b.ok") && exists(LAB L"c.ok") && exists(LAB L"input.ok"))
-            break;
-        Sleep(20);
-    }
-    if (i == 250)
-    {
-        record("Trial", "helper_timeout", 1);
-        return S_OK;
-    }
     HANDLE lsa = 0;
     LSA_STRING package = {9, 10, "Negotiate"};
     ULONG id = 0;
@@ -334,9 +365,10 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     k->Logon.MessageType = KerbInteractiveLogon;
     testValue(&k->Logon.LogonDomainName, buf, &at, L"HomeLab");
     testValue(&k->Logon.UserName, buf, &at, L"LabSeat");
-    testValue(&k->Logon.Password, buf, &at, TEST_DATA);
+    BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
+    record("Trial", "vault_ready", ready);
     // Publish only when ready to submit.
-    if (!beginAttempt())
+    if (!ready || !startHelpers() || !beginAttempt())
     {
         cancelAttempt();
         SecureZeroMemory(buf, at);

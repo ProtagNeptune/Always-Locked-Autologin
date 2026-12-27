@@ -14,9 +14,23 @@ Windows can release the block earlier. [Microsoft documents two cases](https://l
 
 Two helpers can request a lock. The sign-in script can also request one. The service requests sign-out if the automatic session remains unlocked for 10 seconds after it detects sign-in. The script separately requests sign-out after 20 seconds without confirmation. These safeguards depend on the helpers, service and script running. Actual timings can vary.
 
-## Test account and media
+## How the guest stores the password
 
-The build generates a password for the disposable local account. The test image contains the password and the provider embeds it. Anyone with the image, the provider or the guest disk could recover it. Do not reuse the account, use a real password or distribute the binaries. Keep the guest offline and discard the test media and disk after testing.
+The build produces the provider and setup media before the test password exists. During guest setup, the tester enters 18 random digits at a masked prompt. These digits form a local account password. [Windows Hello PINs](https://support.microsoft.com/en-us/windows/security/change-or-reset-your-pin-in-windows) are a separate sign-in method.
+
+Setup creates the local account and passes the password to the [watchdog service](../src/managed/LabVault.cs) through a one-time named pipe. The pipe allows local SYSTEM clients and denies network access. The service takes a random pipe identifier as its sole argument.
+
+The service uses the Windows Data Protection API (DPAPI) under its own LocalSystem identity. It uses the [current user scope](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Machine scope would let other users on the computer decrypt a copy. The account identifier supplies additional input to DPAPI. It is public. The encrypted file grants access only to SYSTEM. Setup reads it back and verifies the password before it registers the provider.
+
+The provider [decrypts the file](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata) before starting the input helper. If it cannot load a valid test value, it cancels automatic sign-in and leaves the Windows password prompt available. A stale but readable password can still fail authentication. Change the password only by starting a fresh lab run.
+
+The standard account checks whether it can open the file for reading or writing. It also tries to decrypt a separate public test byte that SYSTEM protected and verified. This lets us test the DPAPI scope without giving the user a copy of the encrypted password.
+
+## What remains exposed
+
+Automatic sign-in needs a recoverable password. LocalSystem can recover it. An administrator, a process with SYSTEM privileges or someone with the guest disk and its system keys could also recover it. Setup and the provider clear temporary buffers they control. The password still passes through memory during setup and Windows authentication. Paging, hibernation, snapshots and crash dumps may retain copies.
+
+Keep the guest offline. Use a fresh disposable password and discard the writable disk and media after testing. Older builds included the password on the setup drive and in the provider. Rebuild from source and start with a clean guest to avoid carrying those copies forward.
 
 The provider checks the guest name and a QEMU firmware identifier. These checks reduce accidental use on another computer. They do not authenticate the computer.
 
@@ -32,4 +46,4 @@ The watchdog clears the helper flags and resets its lock checks. It checks the s
 
 ## Before use on a personal device
 
-The prototype needs a way to handle real credentials, an independent recovery path and tests with the intended Windows account type. A working password prompt in a VM cannot establish that the screen stayed protected throughout sign-in.
+The prototype needs a way to update and remove credentials, an independent recovery path and tests with the intended Windows account type. We tested a local account with a password and a separate Windows Hello PIN for unlock. The provider does not store or submit a PIN. We have not tested Microsoft accounts, a device that requires Hello sign-in, or TPM-backed credentials. A working unlock prompt in a VM cannot establish that the screen stayed protected throughout sign-in.

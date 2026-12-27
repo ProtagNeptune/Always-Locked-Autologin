@@ -4,10 +4,40 @@ using System.IO.Ports;
 using System.Diagnostics;
 using System.Threading;
 using System.Text;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 
 class InputTest
 {
+    const string LabPath = @"C:\Program Files\ArsoLab\";
+
+    static string Access(FileAccess access)
+    {
+        try
+        {
+            using (File.Open(LabPath + @"Store\seat.bin", FileMode.Open, access, FileShare.Read))
+                return "allowed";
+        }
+        catch (UnauthorizedAccessException) { return "denied"; }
+        catch (Exception) { return "unknown"; }
+    }
+
+    static string ScopeProbe()
+    {
+        try
+        {
+            // Check a public one-byte fixture, never the credential.
+            byte[] sample = File.ReadAllBytes(LabPath + "scope.bin");
+            try
+            {
+                ProtectedData.Unprotect(sample, null, DataProtectionScope.CurrentUser);
+                return "allowed";
+            }
+            catch (CryptographicException) { return "denied"; }
+        }
+        catch (Exception) { return "unknown"; }
+    }
+
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
     static extern bool WTSQuerySessionInformation(IntPtr server, int session, int cls, out IntPtr data,
                                                   out int len);
@@ -135,11 +165,15 @@ class InputTest
             return;
         int state = State();
         string label = mode.ToUpperInvariant();
-        string identity = " app=" + label + " sid=" + Process.GetCurrentProcess().SessionId +
+        int sid = Process.GetCurrentProcess().SessionId;
+        string identity = " app=" + label + " sid=" + sid +
                           " born=" + Process.GetCurrentProcess().StartTime.Ticks;
         int pid = Process.GetCurrentProcess().Id;
         Report(mode, Now() + " " + label + " state=" + state + " pid=" + pid + identity + Inspect() +
                          " explorer=" + (Process.GetProcessesByName("explorer").Length > 0));
+        if (mode == "startup")
+            Report(mode, Now() + " VAULT sid=" + sid + " read=" + Access(FileAccess.Read) +
+                         " write=" + Access(FileAccess.Write) + " sample=" + ScopeProbe());
         if (mode == "probe")
             return;
         bool found = false;

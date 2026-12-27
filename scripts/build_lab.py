@@ -5,7 +5,6 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
-import secrets
 import struct
 import subprocess
 import tempfile
@@ -72,24 +71,25 @@ def compile_lab(zig, work):
         subprocess.run(cmd, check=True, cwd=work, env=env, startupinfo=si,
                        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.IDLE_PRIORITY_CLASS)
 
-    # This random password belongs to a synthetic standard account in the guest.
-    # Do not accept passwords from callers. The image and DLL contain the fixture.
-    value = "".join(secrets.choice("0123456789") for _ in range(18))
-    (work / "seat.h").write_text(f'#define TEST_DATA L"{value}"\n', encoding="ascii")
-    cc = [zig, "cc", "-isystem", lib / "libc/include/any-windows-any", "-I", work,
+    cc = [zig, "cc", "-isystem", lib / "libc/include/any-windows-any",
           "-target", "x86_64-windows-gnu", "-O1", "-fno-stack-protector",
           "-fno-builtin", "-nostdlib", "-Wl,--subsystem,windows", "-fno-stack-check"]
     libs = ["-lkernel32", "-luser32", "-ladvapi32"]
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
         *libs, "-lwtsapi32", "-ldwmapi")
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
-        "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32")
-    cs = [csc, "/nologo", "/target:winexe"]
+        "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32")
+    cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
     run(*cs, "/out:Check.exe", GUEST / "check.cs")
     for name in ("Watch", "Entry", "Gauge"):
         source = GUEST if name == "Gauge" else MANAGED
-        run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs",
+        extra = [MANAGED / "LabVault.cs"] if name == "Watch" else []
+        run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,
             MANAGED / "state.cs", MANAGED / "common.cs", MANAGED / "Scope.cs")
+    return package_lab(work)
+
+
+def package_lab(work):
     files = {f: (work / f).read_bytes() for f in
              ("Helper.exe", "Watch.exe", "Entry.exe", "Check.exe", "Gauge.exe", "LabView.dll")}
     digest = hashlib.sha256(files["LabView.dll"]).hexdigest()
@@ -97,7 +97,6 @@ def compile_lab(zig, work):
     if setup.count("__LAB_DLL_SHA256__") != 1:
         raise ValueError("Missing or repeated lab checksum placeholder")
     files["prep.ps1"] = setup.replace("__LAB_DLL_SHA256__", digest).replace("\n", "\r\n").encode("ascii")
-    files["seat.txt"] = value.encode("ascii")
     return media(files)
 
 
@@ -125,7 +124,7 @@ def main():
         disk = compile_lab(args.zig.resolve(), Path(folder))
     with output.open("xb") as stream:
         stream.write(disk)
-    print("Created test media. Protect and discard it with the guest disk.")
+    print("Created test media. Enrol a disposable account inside the offline guest.")
 
 
 if __name__ == "__main__":
