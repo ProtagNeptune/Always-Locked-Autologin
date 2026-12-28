@@ -20,7 +20,15 @@ class Watch : ServiceBase
     {
         if (a.Length == 1)
         {
-            // Only enrolment passes an argument through the SCM.
+#if OWNER_TRIAL
+            // Finish the fixed-path upgrade before SCM reports Running.
+            if (a[0] == "move-store")
+            {
+                GuestSetup.MoveStore();
+                return;
+            }
+#endif
+            // Enrolment passes a one-time pipe identifier through the SCM.
             new Thread(() =>
             {
                 try { LabVault.Seal(a[0]); }
@@ -42,9 +50,7 @@ class Watch : ServiceBase
         try
         {
             if (Recovery.SafeMode) return;
-#if OWNER_TRIAL
-            GuestSetup.CheckRestart(Compatibility.LastBoot(), false);
-#else
+#if !OWNER_TRIAL
             if (!Recovery.HasLabFirmware()) return;
 #endif
             UpdateMode mode;
@@ -67,6 +73,9 @@ class Watch : ServiceBase
                 }
                 return;
             }
+#if OWNER_TRIAL
+            GuestSetup.CheckRestart(Compatibility.LastBoot(), false);
+#endif
         }
         catch (Exception e)
         {
@@ -288,7 +297,11 @@ class Watch : ServiceBase
                 }
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {
-                    if (locked == id && state == 0)
+                    // A settings change can restart the watchdog after the
+                    // owner already unlocked a confirmed session.
+                    if (Scope.Confirmed(id))
+                        verified = true;
+                    else if (locked == id && state == 0)
                     {
                         Scope.Confirm(id);
                         verified = true;

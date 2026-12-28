@@ -6,6 +6,9 @@
 #include <windows.h>
 #include <initguid.h>
 #include <credentialprovider.h>
+#ifdef OWNER_TRIAL
+#include <shlobj.h>
+#endif
 #undef DllGetClassObject
 #undef DllCanUnloadNow
 DWORD _tls_index;
@@ -88,11 +91,7 @@ static BOOL allowed(int expected)
         !versionValues(config, &saved, &previous) ||
         RegGetValueW(HKEY_LOCAL_MACHINE, config, L"UpdateMode", RRF_RT_REG_DWORD, NULL, &mode, &size))
         return FALSE;
-#ifdef OWNER_TRIAL
-    return mode == 0 && build == saved && revision == previous;
-#else
     return mode == 2 || (mode <= 3 && build == saved && (mode == 1 || revision == previous));
-#endif
 }
 
 static BOOL canOffer(void)
@@ -409,10 +408,34 @@ static void testValue(UNICODE_STRING *u, BYTE *buf, ULONG *at, LPCWSTR value)
     *at += u->Length;
 }
 
-// Read the fixed lab slot before blocking input. Never prompt for DPAPI UI.
+static LPCWSTR passwordFile(WCHAR *path)
+{
+#ifdef OWNER_TRIAL
+    // Resolve the same machine folder as SpecialFolder.CommonApplicationData.
+    static const WCHAR folder[] = L"\\Always Locked Autologin";
+    static const WCHAR leaf[] = L"\\seat.bin";
+    if (SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, SHGFP_TYPE_CURRENT, path) != S_OK ||
+        !path[0] || path[0] == L'\\' ||
+        lstrlenW(path) + ARRAYSIZE(folder) + ARRAYSIZE(leaf) > MAX_PATH ||
+        (GetFileAttributesW(path) & FILE_ATTRIBUTE_REPARSE_POINT))
+        return NULL;
+    lstrcatW(path, folder);
+    if (GetFileAttributesW(path) & FILE_ATTRIBUTE_REPARSE_POINT)
+        return NULL;
+    return lstrcatW(path, leaf);
+#else
+    return moduleFile(path, L"Store\\seat.bin");
+#endif
+}
+
+// Read the encrypted password before blocking input. Never prompt for DPAPI UI.
 static BOOL packLabPassword(UNICODE_STRING *password, BYTE *buf, ULONG *at)
 {
-    HANDLE file = CreateFileW(FILE_AT(L"Store\\seat.bin"), GENERIC_READ, FILE_SHARE_READ, NULL,
+    WCHAR path[MAX_PATH];
+    LPCWSTR name = passwordFile(path);
+    if (!name)
+        return FALSE;
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE)
         return FALSE;
@@ -597,7 +620,9 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, response, out);
     if (trialAttempt)
     {
-        BOOL removed = DeleteFileW(FILE_AT(L"Store\\seat.bin")) || GetLastError() == ERROR_FILE_NOT_FOUND;
+        WCHAR path[MAX_PATH];
+        LPCWSTR name = passwordFile(path);
+        BOOL removed = name && (DeleteFileW(name) || GetLastError() == ERROR_FILE_NOT_FOUND);
         record("Trial", "forgotten", removed);
     }
     return hr;

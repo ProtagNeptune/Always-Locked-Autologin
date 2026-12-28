@@ -12,7 +12,68 @@ using System.ServiceProcess;
 public static class LabVault
 {
     const string PipePrefix = "HomeLab.Seal.";
-    static readonly string Store = Bench.Root + @"Store\seat.bin";
+#if OWNER_TRIAL
+    internal static string Folder
+    {
+        get
+        {
+            string parent = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            if (String.IsNullOrEmpty(parent) || !Path.IsPathRooted(parent) || parent.StartsWith(@"\\") ||
+                (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Cannot locate a local ProgramData folder.");
+            string path = Path.Combine(parent, GuestSetup.Title);
+            if (path.Length + @"\seat.bin.new".Length >= 260)
+                throw new IOException("The ProgramData path is too long.");
+            return path;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes
+    {
+        internal int Size;
+        internal IntPtr Descriptor;
+        internal int Inherit;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    static extern bool CreateDirectoryW(string path, ref SecurityAttributes attributes);
+
+    // Ordinary users can create names under ProgramData. Create exclusively
+    // with the final ACL in one operation. Never adopt an existing directory.
+    internal static void CreateFolder()
+    {
+        var acl = new DirectorySecurity();
+        acl.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)");
+        var bytes = GCHandle.Alloc(acl.GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
+        try
+        {
+            var attributes = new SecurityAttributes {
+                Size = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = bytes.AddrOfPinnedObject()
+            };
+            if (!CreateDirectoryW(Folder, ref attributes))
+                throw new IOException("Cannot create the private ProgramData folder. Check for an existing folder or file.");
+        }
+        finally { bytes.Free(); }
+    }
+
+    internal static void CheckFolder(string folder)
+    {
+        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("The password folder is redirected.");
+        var acl = Directory.GetAccessControl(folder);
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        if (!acl.AreAccessRulesProtected || !administrators.Equals(acl.GetOwner(typeof(SecurityIdentifier))))
+            throw new IOException("The password folder permissions changed.");
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            if (!SystemSid.Equals(rule.IdentityReference) && !administrators.Equals(rule.IdentityReference))
+                throw new IOException("Unexpected access to the password folder.");
+    }
+
+    internal static string Store { get { return Path.Combine(Folder, "seat.bin"); } }
+#else
+    internal static readonly string Store = Bench.Root + @"Store\seat.bin";
+#endif
     public const int Limit = 256;
     static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
@@ -82,6 +143,9 @@ public static class LabVault
             int length = low | (high << 8);
             if (length <= 0 || length > Limit * 2 || length % 2 != 0)
                 throw new InvalidDataException();
+#if OWNER_TRIAL
+            CheckFolder(Folder);
+#endif
             byte[] password = new byte[length], check = null;
             string staged = Store + ".new";
             try

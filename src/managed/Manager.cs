@@ -18,6 +18,10 @@ internal sealed class Manager : Form
     readonly TextBox password = new TextBox();
     readonly Button primary = new Button(), secondary = new Button(), uninstall = new Button();
     bool busy, confirming, installed, canTest;
+#if OWNER_TRIAL
+    readonly Button disable = new Button();
+    bool keepPassword;
+#endif
 
     [STAThread]
     static void Main()
@@ -77,8 +81,8 @@ internal sealed class Manager : Form
         Place(password, "password", 28, 248, 496, 29, "");
         Place(new Label(), "updateLabel", 26, 285, 500, 24, "After a Windows &update");
         updates.DropDownStyle = ComboBoxStyle.DropDownList;
-        updates.Items.AddRange(new[] { "Disable on any version change (recommended)",
-            "Disable on major build changes", "Continue automatically", "Uninstall on version change" });
+        updates.Items.AddRange(new[] { "Pause on any version change (recommended)",
+            "Pause on major build changes", "Continue automatically", "Uninstall on version change" });
         Place(updates, "updates", 28, 311, 496, 29, "");
         Place(feedback, "feedback", 26, 353, 500, 48, "");
         Place(new Label { BackColor = Color.FromArgb(255, 245, 220), ForeColor = warning,
@@ -87,7 +91,19 @@ internal sealed class Manager : Form
         Place(uninstall, "remove", 28, 486, 114, 39, "Uninstall");
         Place(secondary, "secondary", 177, 486, 150, 39, "");
         Place(primary, "primary", 336, 486, 188, 39, "");
+#if OWNER_TRIAL
+        uninstall.Width = 98;
+        Place(disable, "disable", 133, 486, 81, 39, "Disable");
+        disable.Visible = false;
+        disable.Click += delegate {
+            if (!Recovery.SafeMode && installed && !confirming)
+                Run("Disabling automatic sign-in...", GuestSetup.Disable,
+                    "Saved password removed. Windows restart sign-in is off. The app stays installed.");
+        };
+        foreach (var b in new[] { primary, secondary, uninstall, disable })
+#else
         foreach (var b in new[] { primary, secondary, uninstall })
+#endif
         {
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderColor = Color.FromArgb(181, 194, 212);
@@ -104,10 +120,14 @@ internal sealed class Manager : Form
         uninstall.Click += delegate { Confirm(); };
         accounts.SelectedIndexChanged += delegate { password.Clear(); };
         updates.SelectedIndexChanged += delegate {
+#if OWNER_TRIAL
+            ShowUpdateChoice();
+#else
             feedback.ForeColor = warning;
             feedback.Text = updates.SelectedIndex == (int)UpdateMode.Uninstall ?
                 "Any version change will remove the app and saved password without asking." :
                 "Enter the account password and use the blue button to save this choice.";
+#endif
         };
         FormClosing += (s, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         RefreshState();
@@ -121,6 +141,8 @@ internal sealed class Manager : Form
         installed = GuestSetup.Installed();
 #if OWNER_TRIAL
         Controls["lab"].Text = "WINDOWS   /   Sign-in options";
+        disable.Visible = keepPassword = false;
+        canTest = false;
 #else
         Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home";
 #endif
@@ -226,12 +248,33 @@ internal sealed class Manager : Form
     }
 
 #if OWNER_TRIAL
-    // Display removal before querying the account. Recovery must not depend
-    // on a functioning sign-in service, a matching version or a password.
+    void ShowUpdateChoice()
+    {
+        feedback.ForeColor = ink;
+        switch ((UpdateMode)updates.SelectedIndex)
+        {
+            case UpdateMode.PauseBuild:
+                feedback.Text = "Only a change before the dot pauses the app. A revision after the dot keeps automatic sign-in on.";
+                break;
+            case UpdateMode.Continue:
+                feedback.ForeColor = warning;
+                feedback.Text = "The app will keep trying after Windows updates, even on untested builds.";
+                break;
+            case UpdateMode.Uninstall:
+                feedback.ForeColor = warning;
+                feedback.Text = "Any build or revision change will remove the app and saved password without asking.";
+                break;
+            default:
+                feedback.Text = "A change to the Windows build or revision pauses the app until you re-enable it.";
+                break;
+        }
+    }
+
+    // Always leave removal available, including for a different recovery
+    // administrator, an earlier incompatible install or a damaged backup.
     void RefreshOwnerTrial()
     {
         AcceptButton = null;
-        canTest = false;
         primary.Visible = secondary.Visible = false;
         uninstall.Visible = installed;
         Controls["updateLabel"].Visible = updates.Visible = false;
@@ -239,89 +282,95 @@ internal sealed class Manager : Form
         accounts.Items.Clear();
         accounts.Enabled = false;
         state.ForeColor = ink;
-        if (installed)
-        {
-            state.Text = "Removal available";
-            help.Text = "Uninstall to restore your previous settings. You can also uninstall in Safe Mode.";
-            try
-            {
-                if (!GuestSetup.Complete()) state.Text = "Removal needed";
-                else if (GuestSetup.SignInMode() == 0)
-                {
-                    UpdateMode policy;
-                    bool ready = GuestSetup.Marked("armed") && GuestSetup.Marked(@"Store\seat.bin") &&
-                                 !GuestSetup.Marked("paused") && !GuestSetup.Marked("rejected") &&
-                                 Compatibility.Evaluate(out policy) == Decision.Allow;
-                    using (var svc = new ServiceController("BenchWatch"))
-                        ready = ready && svc.Status == ServiceControllerStatus.Running;
-                    state.Text = ready ? "Enabled on every boot" : "Automatic sign-in paused";
-                    state.ForeColor = ready ? Color.FromArgb(15, 113, 75) : warning;
-                    help.Text = ready
-                        ? "Windows handles prepared restarts. On other boots the app can sign in and lock, even if you turn off Windows restart sign-in."
-                        : "Sign in manually. Uninstall and set up again to use your current Windows version and password.";
-                    Controls["updateLabel"].Height = 58;
-                    Controls["updateLabel"].Text = "Uninstall to remove the saved password and turn off Windows restart sign-in for this account.";
-                    Controls["updateLabel"].Visible = true;
-                    return;
-                }
-                else if (GuestSetup.SignInMode() == 2)
-                {
-                    state.Text = "Trial ended";
-                    int preparation = GuestSetup.RestartEvent();
-                    if (preparation == 320)
-                        help.Text = "Windows prepared automatic sign-in (ARSO). The app left sign-in to Windows. Uninstall to finish cleanup.";
-                    else if (preparation == 322)
-                        help.Text = "Windows could not prepare automatic sign-in. The app left sign-in to Windows. Uninstall to finish cleanup.";
-                    else if (preparation < 0)
-                        help.Text = "The app could not verify Windows restart history. It skipped sign-in. Uninstall to finish cleanup.";
-                }
-                else if (GuestSetup.SignInMode() == 1 && GuestSetup.Marked("armed") &&
-                         !GuestSetup.Marked("paused") && Compatibility.ValidPendingTrial())
-                {
-                    state.Text = "One-boot trial ready";
-                    help.Text = "Windows handles prepared restarts. On other boots the app can try once. Uninstall to cancel.";
-                }
-                else state.Text = "Trial inactive";
-            }
-            catch { state.Text = "Removal needed"; }
-            if (state.Text != "One-boot trial ready" && GuestSetup.Marked(@"Store\seat.bin"))
-            {
-                feedback.ForeColor = warning;
-                feedback.Text = "A saved password file remains. Uninstall to remove it.";
-            }
-            return;
-        }
+        UpdateMode policy = UpdateMode.PauseAny;
+        bool active = false;
         try
         {
             var user = OwnerTrial.Current();
-            GuestSetup.CheckConflicts(user);
-            Compatibility.LastBoot();
-            bool logging = RestartSignOn.HistoryEnabled();
-            if (logging) RestartSignOn.Checkpoint();
-            help.Text = logging
-                ? "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall."
-                : "Setup enables restart sign-in (ARSO) and the LSA event log. It saves your encrypted password.";
+            if (installed)
+            {
+                if (!GuestSetup.Complete() || GuestSetup.AccountSid() != user.Sid)
+                    throw new InvalidOperationException("Only a complete installation for the signed-in account can be edited. Uninstall is still available.");
+                int launch = GuestSetup.SignInMode();
+                var decision = Compatibility.Evaluate(out policy);
+                bool armed = GuestSetup.Marked("armed");
+                bool saved = GuestSetup.HasPassword();
+                bool paused = GuestSetup.Marked("paused") || GuestSetup.Marked("rejected") ||
+                              (armed && decision != Decision.Allow);
+                bool pending = launch == 1 && armed && saved && !paused && Compatibility.ValidPendingTrial();
+                bool running;
+                using (var svc = new ServiceController("BenchWatch"))
+                    running = svc.Status == ServiceControllerStatus.Running;
+                active = running && GuestSetup.CanKeepPassword();
+                if (active)
+                {
+                    state.Text = "Enabled on every boot";
+                    state.ForeColor = Color.FromArgb(15, 113, 75);
+                    help.Text = "Leave the password blank to save the update setting. Disable removes the saved password and turns off Windows restart sign-in.";
+                }
+                else if (pending && running)
+                {
+                    state.Text = "One-boot trial ready";
+                    help.Text = "Windows handles prepared restarts. On other boots the app can try once. Disable cancels the trial.";
+                }
+                else if (launch == 2 && !paused)
+                {
+                    state.Text = "Trial ended";
+                    int preparation = GuestSetup.RestartEvent();
+                    help.Text = preparation == 320 ? "Windows prepared automatic sign-in (ARSO). The app skipped its password." :
+                                preparation == 322 ? "Windows could not prepare automatic sign-in. The app left sign-in to Windows." :
+                                preparation < 0 ? "The app could not verify Windows restart history. It skipped sign-in." :
+                                "The app used its one attempt. Enter your password to test again or enable every boot.";
+                }
+                else if (!armed && !saved && !paused)
+                {
+                    state.Text = "Disabled";
+                    help.Text = "The service stays installed. Enter your current Windows password to enable automatic sign-in.";
+                }
+                else
+                {
+                    state.Text = "Automatic sign-in paused";
+                    state.ForeColor = warning;
+                    help.Text = GuestSetup.Marked("rejected") ? "Windows rejected the saved password. Enter the current password to enable sign-in again." :
+                        "Check Windows compatibility. Enter your password to resume on this version, or choose Disable to remove the saved password.";
+                }
+                disable.Visible = armed || saved || paused;
+                keepPassword = active;
+            }
+            else
+            {
+                GuestSetup.CheckConflicts(user);
+                Compatibility.LastBoot();
+                bool logging = RestartSignOn.HistoryEnabled();
+                if (logging) RestartSignOn.Checkpoint();
+                state.Text = "Set up automatic sign-in";
+                help.Text = logging
+                    ? "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall."
+                    : "Setup enables restart sign-in (ARSO) and the LSA event log. It saves your encrypted password.";
+            }
             accounts.Items.Add(user);
             accounts.SelectedIndex = 0;
         }
         catch (Exception e)
         {
             state.ForeColor = warning;
-            state.Text = "Setup unavailable";
+            state.Text = installed ? "Removal available" : "Setup unavailable";
             help.Text = e.Message;
             return;
         }
-        state.Text = "Set up automatic sign-in";
         Controls["accountLabel"].Text = "Signed-in Windows account";
-        field.Text = "&Windows password  (never enter a Windows Hello PIN)";
+        field.Text = active ? "&Windows password  (optional for Save changes, never a PIN)" :
+                              "&Windows password  (never enter a Windows Hello PIN)";
         Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;
-        Controls["updateLabel"].Visible = true;
-        Controls["updateLabel"].Height = 58;
-        Controls["updateLabel"].Text = "The app can sign in even when ARSO is off. A Windows version change pauses the app. Keep this EXE to uninstall, including in Safe Mode.";
+        Controls["updateLabel"].Visible = updates.Visible = true;
+        updates.SelectedIndex = (int)policy;
+        ShowUpdateChoice();
+        secondary.SetBounds(221, 486, 141, 39);
+        primary.SetBounds(369, 486, 155, 39);
         secondary.Text = "Test on next boot";
-        secondary.Visible = canTest = true;
+        secondary.Visible = secondary.Enabled = canTest = true;
         primary.BackColor = blue;
-        primary.Text = "Enable every boot";
+        primary.Text = active ? "Save changes" : "Enable every boot";
         primary.Visible = primary.Enabled = true;
     }
 #endif
@@ -335,13 +384,16 @@ internal sealed class Manager : Form
         state.Text = "Remove Always Locked Autologin?";
         state.ForeColor = warning;
 #if OWNER_TRIAL
+        disable.Visible = false;
+        Controls["accountLabel"].Visible = accounts.Visible = false;
         help.Text = "Remove the app and saved password. Turn off Windows restart sign-in for the original account, even if it was on before setup.";
 #else
         help.Text = "Remove the saved password, service and sign-in components. Restore the settings changed during setup.";
 #endif
         feedback.ForeColor = ink;
         feedback.Text = "Keep your account, files, Startup apps and shortcuts.";
-        secondary.Left = 177;
+        secondary.SetBounds(177, 486, 150, 39);
+        primary.SetBounds(336, 486, 188, 39);
         secondary.BackColor = Color.White;
         secondary.ForeColor = ink;
         secondary.Text = "Cancel";
@@ -382,11 +434,16 @@ internal sealed class Manager : Form
         if (confirming) { Run("Restoring Windows settings...", GuestSetup.Remove); return; }
         if (Recovery.SafeMode) return;
         var account = (GuestAccount)accounts.SelectedItem;
-#if OWNER_TRIAL
-        if (!canTest || installed) return;
-        var mode = UpdateMode.PauseAny;
-#else
         var mode = (UpdateMode)updates.SelectedIndex;
+#if OWNER_TRIAL
+        if (!canTest || account == null) return;
+        if (!once && keepPassword && password.TextLength == 0)
+        {
+            Run("Saving the update setting...", delegate {
+                GuestSetup.Enable(account, null, mode, false);
+            }, "Update setting saved. Your saved password is unchanged.");
+            return;
+        }
 #endif
         var secret = TakePassword();
         if (secret == null)
@@ -401,7 +458,7 @@ internal sealed class Manager : Form
         });
     }
 
-    void Run(string progress, Action action)
+    void Run(string progress, Action action, string success = null)
     {
         busy = true;
         Enabled = false;
@@ -423,7 +480,7 @@ internal sealed class Manager : Form
 #else
                 const string removed = "Uninstalled. Windows controls sign-in again.";
 #endif
-                feedback.Text = error ?? (removing ? removed :
+                feedback.Text = error ?? success ?? (removing ? removed :
                     GuestSetup.Marked("armed") ? "Password verified and saved. Ready for the next boot." :
                     "Saved password removed. The service remains installed.");
             });

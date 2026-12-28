@@ -8,7 +8,7 @@ Both Windows setup options give [Windows Automatic Restart Sign-On](https://lear
 
 At setup, [RestartSignOn](../src/managed/RestartSignOn.cs) records the most recent event 320 or 322 from the Windows LSA Operational log. It saves the event number, record ID and UTC timestamp, or an empty-history marker. This lets the service distinguish an earlier restart from a new preparation.
 
-The installer changes the account's `Winlogon\UserARSO\<SID>\OptOut` preference. Setup writes 0 at the end of installation. Explicit removal writes 1 for the original account, even if a different administrator runs the uninstaller. A rejected password or setup rollback leaves the preference alone. This is a Windows implementation detail. Group Policy and Windows eligibility checks still apply. The app does not force the preference back on if the user later changes it.
+The installer changes the account's `Winlogon\UserARSO\<SID>\OptOut` preference. Installation and enabling after **Disable** write 0. Disabling or uninstalling writes 1 for the original account, even if a different administrator runs the uninstaller. A rejected password or initial setup rollback leaves the preference alone. Saving an update setting on an active installation preserves the current preference. Group Policy and Windows eligibility checks still apply.
 
 On the next boot the service checks for a change. Preparation (320), failed preparation (322), missing history or a session that already has a user cause the service to spend the pending trial and try to delete the saved password. A failed history check also prevents the service from approving the provider's requests before password access and submission. An unreadable boot record or a stopped service can leave the file in place. Uninstall to remove it.
 
@@ -27,7 +27,7 @@ This is a precaution based on the machine's event history. It cannot prove succe
 
 The [boot checks](#boot-boundaries) also cover Fast Startup. The prototype leaves the Windows Fast Startup setting unchanged.
 
-The [update preference](Manager.md#windows-updates) is a precaution. An unchanged build number cannot guarantee that Windows will behave the same way. The provider compares Windows with the saved version before offering sign-in, starting helpers and submitting the password. The service checks independently when it starts and before granting a Fast Startup request. A mismatch can leave the encrypted password on disk. Disabling or uninstalling deletes the current copy.
+The [update preference](WindowsTrial.md#change-your-settings) is a precaution. An unchanged build number cannot guarantee that Windows will behave the same way. The provider compares Windows with the saved version before offering sign-in, starting helpers and submitting the password. The service checks independently when it starts and before granting a Fast Startup request. A mismatch can leave the encrypted password on disk. Disabling or uninstalling deletes the current copy.
 
 ## What the experiment protects
 
@@ -57,6 +57,14 @@ The provider first claims the ordinary per-boot attempt. It then changes the tri
 
 The provider requests deletion of the encrypted password file before returning to Windows. A crash or error can leave the file on disk. A boot that never reaches the provider can also leave a pending marker. Choose **Disable** to remove a remaining password or **Uninstall** for full removal. Neither action removes old snapshots.
 
+## Where the Windows app saves the password
+
+The Windows app stores the encrypted password in `%ProgramData%\Always Locked Autologin\seat.bin`. The service and sign-in components stay in Program Files. Explorer usually hides ProgramData. Anyone who knows the path can still try to open it.
+
+Setup creates the directory with a private access list for SYSTEM and local administrators. It refuses to use a directory someone else already created. The password file has its own access list that grants only SYSTEM access. The service encrypts it with [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) under its LocalSystem identity. An administrator or software running as SYSTEM can still recover the password. Windows Hello handles your PIN separately.
+
+**Disable** deletes the password and leaves the private folder for re-enabling. **Uninstall** removes the empty folder too. Neither action can erase copies in backups or VM snapshots.
+
 ## How the guest stores the password
 
 The [manager](Manager.md) takes a password for an existing local test account. It checks the password with Windows and compares the returned account identifier with the selected one. Failed checks can count towards Windows account lockout. The older setup script creates a test account with an 18-digit password. [Windows Hello PINs](https://support.microsoft.com/en-us/windows/security/change-or-reset-your-pin-in-windows) are a separate sign-in method.
@@ -77,7 +85,7 @@ Keep the guest offline. Use a fresh disposable password and discard the writable
 
 The lab provider checks the guest name and a QEMU firmware identifier. These checks reduce accidental use of the lab tools on another computer. They do not authenticate the computer.
 
-The [Windows installer](WindowsTrial.md) checks the active console user against the elevated administrator and the identifier Windows returns when it verifies the password. It resolves that identifier against the local computer at sign-in. Both modes require the same Windows build and revision as at setup. The Windows components never write to the serial port. Only the separate QEMU test probes send observations over that port.
+The [Windows installer](WindowsTrial.md) checks the active console user against the elevated administrator and the identifier Windows returns when it verifies the password. It resolves that identifier against the local computer at sign-in. The service and provider both check the selected [Windows update setting](WindowsTrial.md#change-your-settings). The Windows components never write to the serial port. Only the separate QEMU test probes send observations over that port.
 
 ## Boot boundaries
 

@@ -15,7 +15,13 @@ class InputTest
     {
         try
         {
-            using (File.Open(LabPath + @"Store\seat.bin", FileMode.Open, access, FileShare.Read))
+#if OWNER_TRIAL
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                                       @"Always Locked Autologin\seat.bin");
+#else
+            string path = LabPath + @"Store\seat.bin";
+#endif
+            using (File.Open(path, FileMode.Open, access, FileShare.Read))
                 return "allowed";
         }
         catch (UnauthorizedAccessException) { return "denied"; }

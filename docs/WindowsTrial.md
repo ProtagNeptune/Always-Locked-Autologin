@@ -36,14 +36,35 @@ The test drive contains the same EXE as `$Manager` and separate probes. The mana
 
 ## Choose how often to sign in
 
-1. Uninstall any earlier version. Open the Windows EXE as the signed-in administrator. Check the account under **Set up automatic sign-in**. Setup checks for conflicting services, sign-in settings, scripts and installation files before showing the password field.
+1. Open the Windows EXE as the signed-in administrator. Check the account under **Set up automatic sign-in**. If you already see **Enabled on every boot**, [change your settings](#change-your-settings) instead.
 2. Enter the Windows account password. Never enter a Windows Hello PIN. Choose **Test on next boot** or **Enable every boot**. Windows checks the password before the installer changes settings.
 3. Wait for **One-boot trial ready** or **Enabled on every boot**. Successful setup turns on Windows restart sign-in for your account. The app does not restart the PC. Choose **Uninstall** to cancel, or restart when ready.
 4. Unlock normally when you return. If Windows waits for you to sign in, use its usual sign-in options.
 
 **Test on next boot** gives the app one boot to try. If the app handles sign-in, it spends the trial before reading the password and tries to delete the file after submitting it. Open the EXE again to check the status. **Trial ended** means the attempt was spent. It does not confirm that Windows authenticated or locked successfully. Choose **Uninstall** to finish cleanup.
 
-**Enable every boot** keeps the encrypted password for later boots, including after a Windows-managed restart. The app can try once per boot. Locking, unlocking and signing out do not start a new boot. A rejected password or a Windows build or revision change pauses the app. Uninstall and set up again to change modes, update the password or resume after a Windows update.
+**Enable every boot** keeps the encrypted password for later boots, including after a Windows-managed restart. The app can try once per boot. Locking, unlocking and signing out do not start a new boot.
+
+## Change your settings
+
+Open the latest EXE from the account that set up automatic sign-in. Under **After a Windows update**, choose what the app should do.
+
+| Choice | What the app does |
+| --- | --- |
+| Pause on any version change (recommended) | Pauses when the build or revision changes. This is the default. |
+| Pause on major build changes | Pauses when the number before the dot changes. It accepts a new revision after the dot. |
+| Continue automatically | Keeps trying on new Windows versions, including untested builds. |
+| Uninstall on version change | Removes the app and saved password without another prompt when the service starts after a build or revision change. |
+
+These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause keeps your saved password and leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
+
+With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Opening the EXE alone leaves the installation unchanged.
+
+The first save on the previous every-boot release updates the service and sign-in provider. It moves the encrypted file from the old installation folder to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). This move requires both locations to be on the same volume. Keep the new EXE for removal. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
+
+To switch modes, enter the current Windows password and choose **Test on next boot** or **Enable every boot**. After a pause, check compatibility before enabling the app again. Enabling records the current Windows version for future comparisons.
+
+**Disable** removes the saved password, stops the service and turns off ARSO for the account. The components stay installed. Enabling again turns ARSO on. Changing the update setting on an active installation preserves your ARSO preference. Safe Mode still offers removal only.
 
 ## Planned restarts
 
@@ -80,6 +101,26 @@ In Safe Mode the manager only offers removal. The uninstaller does not ask for a
 ## Tested configuration
 
 The Windows installer tests use an offline Windows 11 Home x64 guest on build `26300.10251`. We renamed the computer and its local administrator before installation. No personal account, physical laptop, Windows Hello PIN or Microsoft sign-in was used for these tests.
+
+### Editing an existing installation
+
+We installed the previous every-boot release and opened the new EXE. Windows rejected an incorrect replacement password. The original password file and update choice stayed in place. We then selected **Pause on major build changes**, left the password blank and clicked **Save changes**. The service moved the encrypted file to ProgramData. Its modification time stayed the same and the original file was gone. Only SYSTEM and administrators had access to the new directory.
+
+To simulate updates, we changed the version numbers in the app's saved settings. Windows itself stayed on `26300.10251`.
+
+With only the revision changed, the app signed in after a full shutdown. It reported blocking input 159 ms before submission. Windows confirmed the lock 2.38 seconds after sign-in. Explorer started 4.59 seconds after the lock. Both startup probes ran while locked. Windows denied the unelevated probe both read and write access to the encrypted file.
+
+When we changed the saved build number and powered on without ARSO, the app made no sign-in attempt and never requested an input block. We signed in manually and saw the pause warning. The manager still showed **Pause on major build changes**.
+
+We also tested disabling, switching between both sign-in modes and replacing a password. We selected **Uninstall on version change** and restarted the service with a different saved revision. Automatic removal deleted the private folder and restored the settings in the snapshot. Setup left an unrelated folder with the same name untouched. After removing that test folder, we verified fresh setup and confirmed that manual uninstall also removed the private folder.
+
+### When Windows prepared ARSO and the app paused
+
+On a fresh installation we chose **Pause on major build changes** and **Enable every boot**. We changed only the app's saved build number and requested a Windows restart with `shutdown /g`. The update was simulated. Windows performed a real [Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-).
+
+Windows recorded a new LSA event 320. The first session check found Explorer running behind the lock. The app made no password submission and requested no input block. The pause warning appeared on the lock screen. Both the Run and Startup folder probes launched while locked, before anyone acknowledged the message.
+
+The warning also appeared over the password prompt. Pressing Enter there submitted a blank password to Windows. Clicking **OK** on the warning dismissed it. After clearing the password error, we unlocked the same session with the correct password.
 
 ### Tests with the LSA log off and on
 

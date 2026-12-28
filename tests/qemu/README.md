@@ -12,6 +12,18 @@ Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#b
 4. **Safe Mode.** Boot the second overlay, unlock and run `trial.ps1 ownersafe`. It removes a helper and the main account identifier, then requests one Safe Mode boot. Detach the drive. In Safe Mode, sign in with the administrator password and open the saved `Manager.exe` on the guest system drive. Check that only **Uninstall** is offered. Confirm removal and shut down. Reattach the test drive and start Windows normally. Sign in and run `trial.ps1 ownerverify` to compare with the saved settings.
 5. Discard the writable test disks and their firmware copies. The disk saved after setup contains an encrypted disposable password.
 
+### Upgrade an existing every-boot installation
+
+For a prepared restart, use a fresh overlay from `ownerprep`. Run `trial.ps1 ownerarsopause`, enter the disposable guest password and choose **Enable every boot**. The fixture selects **Pause on major build changes**, changes only the saved build number and requests a restart with `shutdown /g`. Compare the LSA 320 record with the baseline, check the lock state and startup probes and look for the pause notification after unlocking. Discard the overlay afterwards.
+
+For the upgrade tests, use another overlay from `ownerprep`. Include the previous Windows every-boot EXE from `fa6086a` as `Prior.exe` on a separate copy of the test drive alongside `Manager.exe`. The two installers stay separate. Use the same overlay and read-only drive for all three cases.
+
+1. Run `trial.ps1 ownerupgrade`. In the earlier installer, enter the disposable guest password and choose **Enable every boot**. The fixture opens the new manager. It checks password rejection, then saves **Pause on major build changes** with a blank password field. It checks that the encrypted file moved to ProgramData with the same modification time, that the old copy is gone and that the folder permissions are restricted. It changes the saved revision in the app and shuts down.
+2. Power on. Wait for the lock and both startup probes before unlocking. Run `trial.ps1 ownerrevision`. It checks that sign-in stayed active, saves the other pause and continue settings, then selects the major build option again. It changes the saved build number and shuts down.
+3. Power on. Confirm the guest waits at manual sign-in with no password submission from the app. Sign in and run `trial.ps1 ownermajor`. It checks the pause and disables the app. It changes the disposable administrator password, tests both sign-in modes and replaces the saved password. It checks automatic removal by restarting the service with a different saved revision. It then checks a conflicting ProgramData folder, a fresh installation and manual removal. Discard the overlay afterwards.
+
+The version tests change the app's comparison values. They leave the Windows version alone.
+
 ### Automatic Restart Sign-On
 
 Start each case on a fresh copy of the renamed guest after `ownerprep`. Keep the serial log running from the boot before setup until removal. In the guest run `trial.ps1` with the case name. Enter the disposable password after the test checks rejection. Wait for the ARSO baseline in the log.

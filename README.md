@@ -11,14 +11,16 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\windows\Always Locked Autologin.exe`. You can keep the same desktop shortcut when you rebuild.
 
-Open the EXE as the signed-in administrator. Enter your Windows password and choose how long the app should keep it.
+Open the EXE as the signed-in administrator. Enter your Windows password, choose what happens after a Windows update and select a sign-in mode.
 
-- **Enable every boot** keeps the encrypted password until you uninstall. The app can sign you in once each time Windows starts.
+- **Enable every boot** keeps the encrypted password until you disable or uninstall the app. The app can sign you in once each time Windows starts.
 - **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.
+- **Save changes** lets you change the update setting without entering your password again. To replace the saved password, enter your current Windows password before saving.
+- **Disable** removes the saved password and turns off Windows restart sign-in for your account. The app stays installed.
 
 The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
 
-Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone. If you have an earlier version installed, uninstall it before setting up the new one.
+Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone.
 
 | What happens next? | Who signs you in? | Who locks the screen? |
 | --- | --- | --- |
@@ -31,7 +33,21 @@ Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It lea
 
 **Uninstall turns off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator.
 
-If the Windows build or revision changes, the app pauses. Uninstall and set up again to use the new version. Windows can still use ARSO on its own.
+## How do I keep automatic sign-in after minor updates?
+
+Under **After a Windows update**, choose **Pause on major build changes**. During setup, enter your Windows password and click **Enable every boot**. If the screen already says **Enabled on every boot**, leave the password blank and click **Save changes**.
+
+The app compares the number before the dot. For example, it keeps working from `26300.9457` to `26300.10251`. It pauses if `26300` changes.
+
+**What if the update uses ARSO?** Windows can still sign you in and lock the session. The pause warning applies to the app's fallback. In [our QEMU test](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused), both startup apps ran before we dismissed the warning. Click **OK** with the mouse before unlocking. On a later boot without ARSO, you sign in manually until you re-enable the app.
+
+The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
+
+## Where is my password saved?
+
+Windows encrypts the password and saves it in `%ProgramData%\Always Locked Autologin\seat.bin`. Explorer normally hides ProgramData. Windows file permissions restrict access to the encrypted file to SYSTEM. A local administrator can still recover the password.
+
+**Disable** deletes the password. **Uninstall** also removes the app's data folder. [How password storage works](docs/Security.md#where-the-windows-app-saves-the-password)
 
 ## Does a planned restart use Windows' own automatic sign-in?
 
@@ -81,7 +97,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
 
-- **Password.** An administrator could recover the encrypted password. If Windows rejects the saved password, sign in manually. Uninstall and set up again with the current password.
+- **Password.** If Windows rejects the saved password, sign in manually. Enter your current password in the app and choose **Enable every boot**.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)

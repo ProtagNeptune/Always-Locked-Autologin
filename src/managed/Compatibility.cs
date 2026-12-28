@@ -47,7 +47,7 @@ internal static class Compatibility
         UpdateMode mode;
         using (var key = Registry.LocalMachine.OpenSubKey(Lab))
             return key != null && (key.GetValue("TrialBoot") as long?) == LastBoot() &&
-                   Evaluate(out mode) == Decision.Allow && mode == UpdateMode.PauseAny;
+                   Evaluate(out mode) == Decision.Allow;
     }
 
     // A boot without a provider must not defer the trial until a later boot.
@@ -118,9 +118,6 @@ internal static class Compatibility
                 if (!choice.HasValue || !Enum.IsDefined(typeof(UpdateMode), choice.Value))
                     return Decision.Unknown;
                 mode = (UpdateMode)choice.Value;
-#if OWNER_TRIAL
-                if (mode != UpdateMode.PauseAny) return Decision.Unknown;
-#endif
                 if (previous == null || current == null) return Decision.Unknown;
                 if (previous.Equals(current) || mode == UpdateMode.Continue ||
                     (mode == UpdateMode.PauseBuild && previous.Major == current.Major))

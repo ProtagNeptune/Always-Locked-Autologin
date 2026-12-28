@@ -84,13 +84,14 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
         *libs, "-lwtsapi32", "-ldwmapi")
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
-        "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32")
+        "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32", "-lshell32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
     profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs", MANAGED / "RestartSignOn.cs"]
                if owner_trial else [])
     components = ["Watch", "Entry"]
     if test_media:
-        run(*cs, "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
+        run(*cs, *(["/define:OWNER_TRIAL"] if owner_trial else []),
+            "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
             MANAGED / "common.cs", MANAGED / "state.cs")
         components.append("Gauge")
     for name in components:

@@ -70,12 +70,13 @@ internal static class OwnerTrial
         }
     }
 
-    internal static void RequireTarget(GuestAccount chosen, UpdateMode mode)
+    internal static void RequireTarget(GuestAccount chosen, bool installed)
     {
-        if (mode != UpdateMode.PauseAny || GuestSetup.Installed())
-            throw new InvalidOperationException("Uninstall the previous version before setting up automatic sign-in.");
         var current = Current();
         if (chosen == null || chosen.Sid != current.Sid || chosen.Name != current.Name)
             throw new InvalidOperationException("The selected account changed. Reopen the manager.");
+        if (GuestSetup.Installed() != installed || (installed &&
+            (!GuestSetup.Complete() || GuestSetup.AccountSid() != current.Sid)))
+            throw new InvalidOperationException("The installation or account changed. Reopen the manager.");
     }
 }

@@ -5,7 +5,8 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
                     'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy',
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend',
-                    'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend')][string]$Case='full',
+                    'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
+                    'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
       [switch]$Restart)
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
@@ -20,6 +21,9 @@ Add-Type -AssemblyName System.Windows.Forms
 $assembly=[Reflection.Assembly]::LoadFrom("$PSScriptRoot\Manager.exe")
 $assembly.GetType('GuestSetup').GetMethod('CheckGuest',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,$null)
 $dir='C:\Program Files\ArsoLab'
+$data=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Always Locked Autologin'
+$legacyVault="$dir\Store\seat.bin"
+$vault=if ($renamed) { "$data\seat.bin" } else { $legacyVault }
 $probe='C:\Program Files\HomeLabProbes'
 $startup=[Environment]::GetFolderPath('CommonStartup')
 $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -27,7 +31,7 @@ $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
 $enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways',
-                     'ownerlogoff','ownerlogon'
+                     'ownerlogoff','ownerlogon','ownerarsopause'
 $historyLog='Microsoft-Windows-LSA/Operational'
 $preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
             [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -96,9 +100,16 @@ function Change-TestPassword {
     try { Set-LocalUser -Name $testName -Password $secure } finally { $secure.Dispose() }
     return $secret
 }
-function Check-Enabled {
+function Check-Enabled([string]$path=$vault) {
     Require ((Get-Service BenchWatch).Status -eq 'Running' -and (Test-Path "$dir\armed") -and
-             (Test-Path "$dir\Store\seat.bin")) 'Expected active installation'
+             (Test-Path $path)) 'Expected active installation'
+    if ($renamed -and $path -eq $vault) {
+        $acl=Get-Acl -LiteralPath $data
+        $allowed=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
+            ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
+        Require ($acl.AreAccessRulesProtected -and ($allowed -join ',') -eq 'S-1-5-18,S-1-5-32-544' -and
+                 !(Test-Path $legacyVault) -and !(Test-Path "$vault.new")) 'Unexpected ProgramData storage'
+    }
 }
 function Remove-Manager {
     $logging=(Get-WinEvent -ListLog $historyLog).IsEnabled
@@ -109,6 +120,7 @@ function Remove-Manager {
     Press remove
     Press primary
     Require (!(Test-Path $dir) -and !(Get-Service BenchWatch -ErrorAction SilentlyContinue)) 'Uninstall failed'
+    if ($renamed) { Require (!(Test-Path $data)) 'Password folder left after uninstall' }
 }
 function Install-Probes {
     New-Item -ItemType Directory -Path $probe | Out-Null
@@ -265,7 +277,7 @@ try {
     }
     if ($Case -like 'owner*') {
         Require ($null -ne $assembly.GetType('OwnerTrial')) 'Use the current-account test drive'
-        if ($enrolling) {
+        if ($enrolling -or ($Case -eq 'ownerupgrade' -and !(Test-Path $dir))) {
             Require (!(Test-Path $dir) -and !(Test-Path $probe)) 'Need fresh guest'
             if ($Case -in 'ownerlogoff','ownerlogon') {
                 $enabled=$Case -eq 'ownerlogon'
@@ -334,35 +346,160 @@ try {
         Report 'Existing account and Startup probes ready'
     }
     [Windows.Forms.Application]::EnableVisualStyles()
+    if ($Case -eq 'ownerupgrade') {
+        # Separate copy of the preceding Windows EXE, never linked into the product.
+        $previous=[Reflection.Assembly]::LoadFile("$PSScriptRoot\Prior.exe")
+        $form=[Activator]::CreateInstance($previous.GetType('Manager'),$true)
+        $form.Show()
+        $form.Activate()
+        Pump 2000
+        Require (!$form.Controls['updates'].Visible) 'Expected previous Windows build'
+        if (!(Test-Path $dir)) {
+            Require ($form.Controls['primary'].Text -eq 'Enable every boot') 'Cannot install previous version'
+            Report 'PASS prior controls ready'
+            $wait=[Diagnostics.Stopwatch]::StartNew()
+            while ($form.Visible -and !(Test-Path "$dir\armed") -and $wait.Elapsed.TotalMinutes -lt 5) { Pump 500 }
+            Pump 1500
+        }
+        Check-Enabled $legacyVault
+        Require ($form.Controls['status'].Text -eq 'Enabled on every boot') 'Previous installation failed'
+        $form.Dispose()
+        Report 'PASS previous every-boot installation'
+    }
     $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
     $form.Show()
     $form.Activate()
     Pump 2500
     $ui=$form.Controls
     Report "opened $($ui['status'].Text)"
-    if ($enrolling) {
+    if ($Case -in 'ownerupgrade','ownerrevision','ownermajor') {
+        Require ($ui['updates'].Visible -and $ui['updates'].Items.Count -eq 4 -and
+                 $ui['password'].Visible -and $ui['password'].UseSystemPasswordChar -and
+                 $ui['disable'].Visible -and $ui['remove'].Visible -and
+                 $ui['secondary'].Visible -and $ui['primary'].Visible -and
+                 !$ui['account'].Enabled -and $ui['account'].Text -eq $testName) 'Missing settings'
+        $settings=Get-ItemProperty $config
+        $os=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        if ($Case -eq 'ownermajor') {
+            Require ($ui['status'].Text -eq 'Automatic sign-in paused' -and
+                     $ui['updates'].SelectedIndex -eq 1 -and $settings.CurrentBuild -ne $os.CurrentBuild -and
+                     (Test-Path "$dir\paused") -and !(Test-Path "$dir\armed")) 'Expected major build pause'
+            Report 'PASS major build paused'
+            Pump 8000
+            Press disable
+            Require ($ui['status'].Text -eq 'Disabled' -and !(Test-Path $vault) -and
+                     (Read-OptOut) -eq 1 -and (Get-Service BenchWatch).Status -eq 'Stopped') 'Disable failed'
+            $password=Change-TestPassword
+            Press secondary $password
+            Require ($ui['status'].Text -eq 'One-boot trial ready' -and
+                     $ui['updates'].SelectedIndex -eq 1 -and (Read-OptOut) -eq 0) 'Could not start trial'
+            Press primary $password
+            Check-Enabled
+            Require ($ui['primary'].Text -eq 'Save changes') 'Could not enable every boot'
+            $old=(Get-Item $vault).LastWriteTimeUtc
+            $password=Change-TestPassword
+            Press primary $password
+            Check-Enabled
+            Require ((Get-Item $vault).LastWriteTimeUtc -gt $old) 'Password was not replaced'
+            Report 'PASS disable, trial, every boot and password replacement'
+            $ui['updates'].SelectedIndex=3
+            Press primary
+            Require ((Get-ItemProperty $config).UpdateMode -eq 3) 'Uninstall choice not saved'
+            # Simulate a revision change at service startup without editing Windows.
+            Stop-Service BenchWatch
+            Set-ItemProperty $config UBR ([int]$os.UBR - 1)
+            Start-Service BenchWatch
+            Pump 14000
+            Require (!(Test-Path $dir) -and !(Test-Path $data) -and (Read-OptOut) -eq 1 -and
+                     (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Automatic removal failed'
+            Report 'PASS automatic removal restored settings'
+            $form.Dispose()
+            New-Item -ItemType Directory -Path $data | Out-Null
+            [IO.File]::WriteAllText($vault,'unrelated')
+            $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+            $form.Show()
+            Pump 1500
+            Require ($form.Controls['status'].Text -eq 'Setup unavailable' -and
+                     !$form.Controls['primary'].Visible -and [IO.File]::ReadAllText($vault) -eq 'unrelated' -and
+                     !(Test-Path $dir)) 'Setup took over an existing directory'
+            $form.Dispose()
+            [IO.File]::Delete($vault)
+            [IO.Directory]::Delete($data)
+            Report 'PASS existing ProgramData directory left alone'
+            $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+            $form.Show()
+            Pump 1500
+            $form.Controls['updates'].SelectedIndex=1
+            Press primary $password
+            Check-Enabled
+            Require ((Get-ItemProperty $config).UpdateMode -eq 1) 'Fresh installation lost preference'
+            Remove-Manager
+            Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Uninstall changed settings'
+            Report 'PASS fresh ProgramData setup and manual uninstall'
+        } else {
+            $beforeVault=if ($Case -eq 'ownerupgrade') { $legacyVault } else { $vault }
+            Check-Enabled $beforeVault
+            Require ($ui['primary'].Text -eq 'Save changes' -and
+                     $ui['status'].Text -eq 'Enabled on every boot') 'Missing active controls'
+            # Only SYSTEM can read the contents. Check metadata and exercise
+            # the saved password on the following cold boot.
+            $old=(Get-Item $beforeVault).LastWriteTimeUtc
+            if ($Case -eq 'ownerupgrade') {
+                Require ($ui['updates'].SelectedIndex -eq 0) 'Expected original policy'
+                $ui['updates'].SelectedIndex=1
+                Press primary (New-TestPassword)
+                Require ($ui['feedback'].Text -like 'Windows rejected*' -and
+                         (Get-ItemProperty $config).UpdateMode -eq 0 -and
+                         (Get-Item $legacyVault).LastWriteTimeUtc -eq $old -and
+                         !(Test-Path $data)) 'Wrong password changed installation'
+                $choices=@(1)
+            } else {
+                Require ($settings.UpdateMode -eq 1 -and $settings.UBR -ne $os.UBR -and
+                         $settings.CurrentBuild -eq $os.CurrentBuild -and
+                         $settings.RecurringBoot[2] -eq '0') 'Unexpected revision result'
+                Report 'PASS revision kept sign-in enabled'
+                $choices=@(2,0,1)
+            }
+            foreach ($choice in $choices) {
+                $ui['updates'].SelectedIndex=$choice
+                Press primary
+                Check-Enabled
+                Require ($ui['updates'].SelectedIndex -eq $choice -and (Get-ItemProperty $config).UpdateMode -eq $choice -and
+                         (Get-Item $vault).LastWriteTimeUtc -eq $old -and (Read-OptOut) -eq 0) 'Save changed password or preference'
+            }
+            Report 'PASS saved major build preference without password'
+            Pump 11000
+            if ($Case -eq 'ownerupgrade') {
+                Set-ItemProperty $config UBR ([int]$os.UBR - 1)
+            } else {
+                Set-ItemProperty $config CurrentBuild ([string]([int]$os.CurrentBuild - 1))
+            }
+        }
+    } elseif ($enrolling) {
         Require ($ui['account'].Text -eq $testName -and !$ui['account'].Enabled -and
                  $ui['account'].Items.Count -eq 1 -and $ui['password'].UseSystemPasswordChar -and
-                 !$ui['updates'].Visible -and $ui['primary'].Visible -and $ui['primary'].Text -eq 'Enable every boot' -and
+                 $ui['updates'].Visible -and $ui['updates'].SelectedIndex -eq 0 -and
+                 $ui['primary'].Visible -and $ui['primary'].Text -eq 'Enable every boot' -and
                  $ui['secondary'].Visible -and $ui['secondary'].Text -eq 'Test on next boot') 'Setup controls'
         $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
         Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $original.lsa) 'Opening setup changed the log'
         if (!$original.lsa) { Require ($ui['help'].Text -like '*LSA event log*') 'Missing log notice' }
-        $every=$Case -in 'owneralways','ownerlogoff'
+        $every=$Case -in 'owneralways','ownerlogoff','ownerarsopause'
         if ($every) { Press primary (New-TestPassword) } else { Press secondary (New-TestPassword) }
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
                  $originalOptOut -eq (Read-OptOut) -and
                  (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Wrong password changed settings'
         Report 'PASS wrong password left the original settings intact'
+        if ($Case -eq 'ownerarsopause') { $ui['updates'].SelectedIndex=1 }
         Report 'PASS owner controls. Enter the disposable guest password in the manager.'
         $wait=[Diagnostics.Stopwatch]::StartNew()
         while ($form.Visible -and !(Test-Path "$dir\armed") -and $wait.Elapsed.TotalMinutes -lt 5) { Pump 500 }
         Pump 1200
         Check-Enabled
         $title=if ($every) { 'Enabled on every boot' } else { 'One-boot trial ready' }
-        Require ($ui['status'].Text -eq $title -and !$ui['password'].Visible -and
-                 !$ui['password'].TextLength -and $ui['remove'].Visible -and !$ui['primary'].Visible -and
-                 !$ui['secondary'].Visible -and (Get-ItemProperty $config).SignInMode -eq [int](!$every) -and
+        Require ($ui['status'].Text -eq $title -and $ui['password'].Visible -and
+                 !$ui['password'].TextLength -and $ui['remove'].Visible -and $ui['primary'].Visible -and
+                 $ui['disable'].Visible -and (Get-ItemProperty $config).SignInMode -eq [int](!$every) -and
                  [IO.File]::ReadAllText("$dir\TestSid",[Text.Encoding]::Unicode) -eq
                  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'Unexpected trial state'
         Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -and
@@ -373,7 +510,13 @@ try {
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
-        if ($Case -in 'ownerplan','owneralways','ownerlogoff','ownerlogon') {
+        if ($Case -eq 'ownerarsopause') {
+            Require ((Get-ItemProperty $config).UpdateMode -eq 1) 'Expected major build setting'
+            $os=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+            Set-ItemProperty $config CurrentBuild ([string]([int]$os.CurrentBuild - 1))
+            Report 'PASS simulated major build change before prepared restart'
+        }
+        if ($Case -in 'ownerplan','owneralways','ownerlogoff','ownerlogon','ownerarsopause') {
             Report "PASS $Case ready"
             $Restart=$true
         }
@@ -406,7 +549,7 @@ try {
         $settings=Get-ItemProperty $config
         $boot=$settings.RecurringBoot
         Require ($ui['status'].Text -eq 'Enabled on every boot' -and $ui['remove'].Visible -and
-                 !$ui['password'].Visible -and !$ui['primary'].Visible -and !$ui['secondary'].Visible -and
+                 $ui['password'].Visible -and !$ui['password'].TextLength -and $ui['disable'].Visible -and
                  $settings.SignInMode -eq 0 -and $null -eq $settings.TrialBoot -and
                  $boot.Count -eq 4 -and [long]$boot[3] -gt 0) 'Recurring state missing'
         if ($Case -eq 'owneroff') {
@@ -429,8 +572,8 @@ try {
         }
     } elseif ($Case -in 'ownerremove','ownersafe') {
         Require ($ui['status'].Text -eq 'Trial ended' -and $ui['remove'].Visible -and
-                 !$ui['password'].Visible -and !$ui['primary'].Visible -and !$ui['secondary'].Visible -and
-                 !(Test-Path "$dir\armed") -and !(Test-Path "$dir\Store\seat.bin") -and
+                 $ui['password'].Visible -and !$ui['password'].TextLength -and $ui['primary'].Visible -and
+                 !(Test-Path "$dir\armed") -and !(Test-Path $vault) -and
                  (Get-ItemProperty $config).SignInMode -eq 2) 'Expected a spent trial'
         Report 'PASS spent trial disarmed and password absent'
         if ((Get-ItemProperty $config).ArsoEvent -eq 320) {

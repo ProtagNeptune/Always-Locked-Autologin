@@ -26,7 +26,8 @@ internal static class GuestSetup
     const string Service = "BenchWatch";
     static readonly string Command = "\"" + Root + "Watch.exe\" watch";
 #if OWNER_TRIAL
-    const string Owner = "Windows manager 3";
+    const string Owner = "Windows manager 4";
+    const string Previous = "Windows manager 3";
     const string OldOwner = "One-boot owner trial 1";
 #else
     const string Owner = "HomeLab manager 3";
@@ -78,8 +79,13 @@ internal static class GuestSetup
     static void CheckIdentity(bool service)
     {
 #if OWNER_TRIAL
-        Require(!service, "Only an administrator can uninstall the app.");
-        OwnerTrial.RequireAdministrator();
+        if (!service) OwnerTrial.RequireAdministrator();
+        else
+            using (var user = WindowsIdentity.GetCurrent())
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+                Require(user.IsSystem && process.SessionId == 0 &&
+                        String.Equals(process.MainModule.FileName, Root + "Watch.exe", StringComparison.OrdinalIgnoreCase),
+                        "Only the installed service may perform automatic removal.");
 #else
         using (var id = WindowsIdentity.GetCurrent())
         using (var os = Registry.LocalMachine.OpenSubKey(Windows))
@@ -214,7 +220,7 @@ internal static class GuestSetup
         string marker = File.ReadAllText(Root + "owner");
         bool ours = marker == Owner;
 #if OWNER_TRIAL
-        ours |= marker == OldOwner || marker == "One-boot owner trial 2";
+        ours |= marker == Previous || marker == OldOwner || marker == "One-boot owner trial 2";
 #else
         ours |= marker == "HomeLab manager 2" || marker == Legacy;
 #endif
@@ -229,8 +235,13 @@ internal static class GuestSetup
     {
         try
         {
-            return Marked("installed") && Marked("journal") && Marked("TestSid") &&
-                   File.ReadAllText(Root + "owner") == Owner && Array.TrueForAll(Modules, Marked) &&
+            string marker = File.ReadAllText(Root + "owner");
+            bool editable = marker == Owner;
+#if OWNER_TRIAL
+            editable |= marker == Previous;
+#endif
+            return editable && Marked("installed") && Marked("journal") && Marked("TestSid") &&
+                   Array.TrueForAll(Modules, Marked) &&
                    HasKey(@"SYSTEM\CurrentControlSet\Services\" + Service) && BackupReady();
         }
         catch (Exception) { return false; } // Leave removal available after damage.
@@ -274,6 +285,9 @@ internal static class GuestSetup
 
     internal static void CheckConflicts(GuestAccount account)
     {
+#if OWNER_TRIAL
+        CheckDataPathFree();
+#endif
         foreach (string folder in Folders)
             Require(!File.Exists(folder) && (!Directory.Exists(folder) ||
                     (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0),
@@ -292,8 +306,13 @@ internal static class GuestSetup
     {
         CheckConflicts(account);
         Directory.CreateDirectory(Root);
-        Mark("owner");
+#if OWNER_TRIAL
+        try { LabVault.CreateFolder(); }
+        catch { Directory.Delete(Root); throw; }
+#else
         Directory.CreateDirectory(Root + "Store");
+#endif
+        Mark("owner");
         File.WriteAllBytes(Root + "TestSid", Encoding.Unicode.GetBytes(account.Sid));
         File.WriteAllBytes(Root + "recovery.sid", Encoding.Unicode.GetBytes(account.Sid));
         Mark("case.1");
@@ -364,13 +383,81 @@ internal static class GuestSetup
 
     static void Forget()
     {
-        File.Delete(Root + @"Store\seat.bin.new");
-        File.Delete(Root + @"Store\seat.bin");
+#if OWNER_TRIAL
+        if (UsesProgramData() && Directory.Exists(LabVault.Folder))
+        {
+            LabVault.CheckFolder(LabVault.Folder);
+            File.Delete(LabVault.Store + ".new");
+            File.Delete(LabVault.Store);
+        }
+#endif
+        if (Directory.Exists(Root + "Store"))
+        {
+            Require((File.GetAttributes(Root + "Store") & FileAttributes.ReparsePoint) == 0,
+                    "The original password folder is redirected.");
+            File.Delete(Root + @"Store\seat.bin.new");
+            File.Delete(Root + @"Store\seat.bin");
+        }
         File.Delete(Root + "scope.bin");
         File.Delete(Root + "rejected");
     }
 
 #if OWNER_TRIAL
+    static bool UsesProgramData() { return File.ReadAllText(Root + "owner") == Owner; }
+
+    static void CheckDataPathFree()
+    {
+        Require(!File.Exists(LabVault.Folder) && !Directory.Exists(LabVault.Folder),
+                "The Always Locked Autologin folder in ProgramData is already in use. Nothing changed.");
+    }
+
+    internal static bool HasPassword()
+    {
+        return UsesProgramData() ? File.Exists(LabVault.Store) : Marked(@"Store\seat.bin");
+    }
+
+    // Replace the owner marker first so even interrupted upgrades can
+    // remove both locations. A rename keeps the SYSTEM-only file ACL.
+    static void UpgradeStore(bool keep)
+    {
+        string old = Root + @"Store\seat.bin";
+        Require((File.GetAttributes(Root + "Store") & FileAttributes.ReparsePoint) == 0 &&
+                (!File.Exists(old) || (File.GetAttributes(old) & FileAttributes.ReparsePoint) == 0),
+                "The original password path changed. Uninstall before continuing.");
+        Mark("owner.new");
+        LabVault.CreateFolder();
+        try { File.Replace(Root + "owner.new", Root + "owner", null); }
+        catch { Directory.Delete(LabVault.Folder); throw; }
+        if (keep)
+        {
+            // Only SYSTEM has access to the original file. Never grant the
+            // manager read permission, even temporarily.
+            using (var service = new ServiceController(Service))
+            {
+                service.Start(new[] { "move-store" });
+                service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+            }
+            Stop();
+            Require(!File.Exists(old) && File.Exists(LabVault.Store), "Could not move the saved password.");
+        }
+        else File.Delete(old);
+        File.Delete(old + ".new");
+        Directory.Delete(Root + "Store");
+    }
+
+    internal static void MoveStore()
+    {
+        CheckIdentity(true);
+        string old = Root + @"Store\seat.bin";
+        Require(!Recovery.SafeMode && Installed() && UsesProgramData() && Marked("installed") &&
+                !Marked("armed") && SignInMode() == 0 &&
+                (File.GetAttributes(Root + "Store") & FileAttributes.ReparsePoint) == 0 &&
+                (File.GetAttributes(old) & FileAttributes.ReparsePoint) == 0,
+                "Unexpected password location or installation state.");
+        LabVault.CheckFolder(LabVault.Folder);
+        Require(MoveFileEx(old, LabVault.Store, 0), "Could not move the saved password.");
+    }
+
     [DllImport("advapi32.dll")]
     static extern int RegFlushKey(Microsoft.Win32.SafeHandles.SafeRegistryHandle key);
 
@@ -387,6 +474,37 @@ internal static class GuestSetup
     {
         using (var key = Registry.LocalMachine.OpenSubKey(Lab))
             return key == null ? 0 : (key.GetValue("ArsoEvent") as int? ?? 0);
+    }
+
+    // Upgrade the service and provider together while disarmed.
+    static void RefreshModule(string name)
+    {
+        string target = Root + name;
+        using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+        using (var hash = SHA256.Create())
+        {
+            Require((File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0,
+                    "The installation path changed. Uninstall before continuing.");
+            using (var file = File.OpenRead(target))
+                if (Convert.ToBase64String(hash.ComputeHash(file)) ==
+                    Convert.ToBase64String(hash.ComputeHash(source))) return;
+            source.Position = 0;
+            string staged = target + ".new";
+            using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))
+            {
+                source.CopyTo(file);
+                file.Flush(true);
+            }
+            try { File.Replace(staged, target, null); }
+            finally { File.Delete(staged); }
+        }
+    }
+
+    internal static bool CanKeepPassword()
+    {
+        UpdateMode policy;
+        return SignInMode() == 0 && Marked("armed") && HasPassword() &&
+               !Marked("paused") && !Marked("rejected") && Compatibility.Evaluate(out policy) == Decision.Allow;
     }
 
     // A native sign-in skips the provider entirely. Consume this trial on
@@ -422,15 +540,20 @@ internal static class GuestSetup
         var current = Compatibility.Current();
         Require(current != null && Enum.IsDefined(typeof(UpdateMode), mode),
                 "Cannot verify the Windows version or update setting. Use manual sign-in.");
-#if OWNER_TRIAL
-        OwnerTrial.RequireTarget(account, mode);
-        CheckConflicts(account);
-#endif
-        Verify(account, password);
         bool fresh = !Installed();
 #if OWNER_TRIAL
-        Require(fresh, "An installation already exists.");
-        OwnerTrial.RequireTarget(account, mode);
+        OwnerTrial.RequireTarget(account, !fresh);
+        if (fresh) CheckConflicts(account);
+        else if (!UsesProgramData()) CheckDataPathFree();
+        else LabVault.CheckFolder(LabVault.Folder);
+        bool keep = password == null;
+        if (keep)
+            Require(!fresh && !once && CanKeepPassword(), "Enter the Windows password to enable automatic sign-in.");
+        else Verify(account, password);
+        OwnerTrial.RequireTarget(account, !fresh);
+        bool enableArso = fresh || SignInMode() < 0;
+#else
+        Verify(account, password);
 #endif
         if (!fresh)
             Require(Complete() && AccountSid() == account.Sid,
@@ -439,6 +562,14 @@ internal static class GuestSetup
         {
             if (fresh) Install(account);
             Disarm();
+#if OWNER_TRIAL
+            if (!fresh)
+            {
+                RefreshModule("Watch.exe");
+                RefreshModule("LabView.dll");
+                if (!UsesProgramData()) UpgradeStore(keep);
+            }
+#endif
             using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
             {
                 if (fresh) lab.SetValue("EntryHash", EntryHash());
@@ -452,6 +583,7 @@ internal static class GuestSetup
                 }
                 if (once) lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
                 else RestartSignOn.Initialise(lab);
+                lab.DeleteValue("ArsoEvent", false);
 #endif
                 if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
                 else lab.DeleteValue("TrialBoot", false);
@@ -463,9 +595,12 @@ internal static class GuestSetup
             }
             Compatibility.Save(current, mode);
             File.Delete(Root + "paused");
-            File.Delete(Root + @"Store\seat.bin.new");
-            LabVault.Enrol(password);
-            Stop();
+            File.Delete(LabVault.Store + ".new");
+            if (password != null)
+            {
+                LabVault.Enrol(password);
+                Stop();
+            }
             using (var svc = Find("Win32_Service", Service))
                 Invoke(svc, "ChangeStartMode", "StartMode", "Automatic");
             using (var service = new ServiceController(Service))
@@ -481,7 +616,7 @@ internal static class GuestSetup
 #if OWNER_TRIAL
             // Last setup action. Password rejection and earlier failures
             // must leave the account's Windows preference unchanged.
-            RestartSignOn.SetEnabled(account.Sid, true);
+            if (enableArso) RestartSignOn.SetEnabled(account.Sid, true);
 #endif
         }
         catch (Exception error)
@@ -491,7 +626,11 @@ internal static class GuestSetup
                 Remove(false, true);
                 throw new InvalidOperationException("Setup failed and was rolled back. " + error.Message, error);
             }
-            if (!fresh) Disable();
+            if (!fresh)
+            {
+                Disable();
+                throw new InvalidOperationException("Changes failed. Automatic sign-in is disabled. " + error.Message, error);
+            }
             throw;
         }
     }
@@ -501,14 +640,21 @@ internal static class GuestSetup
         CheckGuest();
         Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
         Require(Installed() && Marked("installed"), "No complete installation.");
+#if OWNER_TRIAL
+        OwnerTrial.RequireTarget(OwnerTrial.Current(), true);
+#endif
         Disarm();
         Forget();
         using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
         {
             lab.DeleteValue("TrialBoot", false);
             lab.DeleteValue("SignInMode", false);
+            lab.Flush();
         }
         File.Delete(Root + "paused");
+#if OWNER_TRIAL
+        RestartSignOn.SetEnabled(AccountSid(), false);
+#endif
     }
 
     static string Restore(bool service)
@@ -605,6 +751,12 @@ internal static class GuestSetup
         File.Delete(Root + "installed");
         string sid = Marked("journal") ? Restore(service) : null;
 #if OWNER_TRIAL
+        if (UsesProgramData() && Directory.Exists(LabVault.Folder))
+        {
+            LabVault.CheckFolder(LabVault.Folder);
+            Directory.Delete(LabVault.Folder);
+        }
+        File.Delete(Root + "owner.new");
         // Failure to change a Windows preference must never block removal.
         bool preferenceFailed = false, logFailed = false;
         if (!rollback && sid != null)
@@ -620,6 +772,10 @@ internal static class GuestSetup
         }
 #endif
         foreach (string name in Modules) DeleteModule(Root + name);
+#if OWNER_TRIAL
+        File.Delete(Root + "Watch.exe.new");
+        File.Delete(Root + "LabView.dll.new");
+#endif
         foreach (string name in UndoPolicies) File.Delete(Root + name);
         for (int i = 0; i < Folders.Length; ++i) File.Delete(Root + "folder" + i);
         foreach (string name in new[] { "TestSid", "recovery.sid", "case.1", "provider.log", "trace.log", "paused" })
