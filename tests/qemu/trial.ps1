@@ -4,7 +4,8 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
                     'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy',
-                    'owneralways','owneroff','ownerpower','ownerhybrid','ownerend')][string]$Case='full',
+                    'owneralways','owneroff','ownerpower','ownerhybrid','ownerend',
+                    'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend')][string]$Case='full',
       [switch]$Restart)
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
@@ -25,7 +26,9 @@ $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
-$enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways'
+$enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways',
+                     'ownerlogoff','ownerlogon'
+$historyLog='Microsoft-Windows-LSA/Operational'
 $preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
             [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Read-OptOut {
@@ -45,6 +48,7 @@ function Require([bool]$ok,[string]$reason) { if (!$ok) { throw $reason } }
 function Snapshot {
     $p=Get-ItemProperty $policy
     [ordered]@{
+        lsa=(Get-WinEvent -ListLog $historyLog).IsEnabled
         sync=$p.RunLogonScriptSync
         arso=$p.DisableAutomaticRestartSignOn
         service=[bool](Get-Service BenchWatch -ErrorAction SilentlyContinue)
@@ -97,9 +101,11 @@ function Check-Enabled {
              (Test-Path "$dir\Store\seat.bin")) 'Expected active installation'
 }
 function Remove-Manager {
+    $logging=(Get-WinEvent -ListLog $historyLog).IsEnabled
     Press remove
     Press secondary
     Require (Test-Path $dir) 'Cancel removed installation'
+    Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $logging) 'Cancel changed the log'
     Press remove
     Press primary
     Require (!(Test-Path $dir) -and !(Get-Service BenchWatch -ErrorAction SilentlyContinue)) 'Uninstall failed'
@@ -261,6 +267,16 @@ try {
         Require ($null -ne $assembly.GetType('OwnerTrial')) 'Use the current-account test drive'
         if ($enrolling) {
             Require (!(Test-Path $dir) -and !(Test-Path $probe)) 'Need fresh guest'
+            if ($Case -in 'ownerlogoff','ownerlogon') {
+                $enabled=$Case -eq 'ownerlogon'
+                $log=Get-WinEvent -ListLog $historyLog
+                try {
+                    $log.IsEnabled=$enabled
+                    $log.SaveChanges()
+                } finally { $log.Dispose() }
+                Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $enabled) 'Wrong initial log state'
+                Report "LSA initial enabled=$enabled"
+            }
             if ($Case -eq 'ownerpolicy') {
                 New-ItemProperty $policy DisableAutomaticRestartSignOn -PropertyType DWord -Value 1 -Force | Out-Null
             }
@@ -329,7 +345,10 @@ try {
                  $ui['account'].Items.Count -eq 1 -and $ui['password'].UseSystemPasswordChar -and
                  !$ui['updates'].Visible -and $ui['primary'].Visible -and $ui['primary'].Text -eq 'Enable every boot' -and
                  $ui['secondary'].Visible -and $ui['secondary'].Text -eq 'Test on next boot') 'Setup controls'
-        $every=$Case -eq 'owneralways'
+        $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
+        Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $original.lsa) 'Opening setup changed the log'
+        if (!$original.lsa) { Require ($ui['help'].Text -like '*LSA event log*') 'Missing log notice' }
+        $every=$Case -in 'owneralways','ownerlogoff'
         if ($every) { Press primary (New-TestPassword) } else { Press secondary (New-TestPassword) }
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
                  $originalOptOut -eq (Read-OptOut) -and
@@ -346,13 +365,15 @@ try {
                  !$ui['secondary'].Visible -and (Get-ItemProperty $config).SignInMode -eq [int](!$every) -and
                  [IO.File]::ReadAllText("$dir\TestSid",[Text.Encoding]::Unicode) -eq
                  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'Unexpected trial state'
-        $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
+        Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -and
+                 (Test-Path "$dir\restore-lsa-off") -eq (!$original.lsa)) 'Unexpected LSA log or undo record'
+        Report "PASS LSA log on after setup, originally enabled=$($original.lsa)"
         Require ($original.arso -eq (Get-ItemProperty $policy).DisableAutomaticRestartSignOn -and
                  (Read-OptOut) -eq 0) 'Account ARSO not enabled or policy changed'
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
-        if ($Case -in 'ownerplan','owneralways') {
+        if ($Case -in 'ownerplan','owneralways','ownerlogoff','ownerlogon') {
             Report "PASS $Case ready"
             $Restart=$true
         }
@@ -364,6 +385,21 @@ try {
         if ($Case -eq 'ownermenu') {
             Report 'PASS ownermenu ready'
             return
+        }
+    } elseif ($Case -in 'ownerlogcold','ownerlogend') {
+        Check-Enabled
+        $decision=(Get-ItemProperty $config).RecurringBoot[2]
+        Require ($ui['status'].Text -eq 'Enabled on every boot' -and (Read-OptOut) -eq 0 -and
+                 (Get-WinEvent -ListLog $historyLog).IsEnabled) 'Expected recurring setup and active logging'
+        if ($Case -eq 'ownerlogcold') {
+            Require ($decision -eq '320') 'Expected a Windows restart'
+            Report 'PASS Windows prepared sign-in with the newly enabled log'
+        } else {
+            Require ($decision -eq '0') 'Expected a fallback boot'
+            Remove-Manager
+            Require ((Read-OptOut) -eq 1 -and !(Get-WinEvent -ListLog $historyLog).IsEnabled -and
+                     (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Log or settings not restored'
+            Report 'PASS fallback and removal restored disabled log'
         }
     } elseif ($Case -in 'owneroff','ownerpower','ownerhybrid','ownerend') {
         Check-Enabled

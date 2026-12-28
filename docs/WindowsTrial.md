@@ -53,6 +53,18 @@ If you turn ARSO off in **Settings → Accounts → Sign-in options** after setu
 
 The app steps aside when Windows prepares sign-in, reports a preparation failure or the app cannot verify the boot. You may need to sign in manually. With **Enable every boot**, the app checks again at the next boot. With **Test on next boot**, a Windows preparation or reported failure spends the trial. A missed boot prevents a later trial attempt. [How detection works](Security.md#how-the-app-detects-a-prepared-restart)
 
+## The Windows sign-in log
+
+The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. This log covers the whole PC.
+
+- If the log is off, setup tells you it will turn it on. Opening the EXE or entering a wrong password leaves the log unchanged.
+- After Windows accepts your password, setup turns the log on if needed. Both setup options use the same check.
+- Uninstall and setup rollback turn the log back off if setup turned it on. They leave a previously enabled log alone. The app never clears the log.
+
+If Windows cannot save the change or read the log, setup cannot finish. If the log becomes unavailable later, the app skips sign-in. It does not turn the log back on during startup.
+
+The [ARSO account setting](#planned-restarts) works differently. Uninstall always requests that Windows turn it off for the original account.
+
 ## Removal and recovery
 
 Setup installs the service and sign-in components, assigns a local logon script and sets the machine policy to run logon scripts synchronously. It records the previous settings and attempts to roll back a failed installation. It enables ARSO for the selected account. It leaves the machine's ARSO policy and other accounts alone.
@@ -68,6 +80,20 @@ In Safe Mode the manager only offers removal. The uninstaller does not ask for a
 ## Tested configuration
 
 The Windows installer tests use an offline Windows 11 Home x64 guest on build `26300.10251`. We renamed the computer and its local administrator before installation. No personal account, physical laptop, Windows Hello PIN or Microsoft sign-in was used for these tests.
+
+### Tests with the LSA log off and on
+
+We switched the log off in a disposable guest. Opening setup and submitting a wrong password both left it off. **Enable every boot** turned it on after Windows accepted the password.
+
+Windows recorded a new event 320 on the planned restart. The app did not submit its password. The first session sample showed a lock.
+
+We then shut Windows down fully and powered the guest back on. The last event 320 had the same record number. The app handled sign-in. Its helper reported blocking input 252 ms before submission. Windows reported a lock 1.077 seconds after sign-in. The helper reported releasing input after it detected the lock. Both startup probes ran while locked on both boots.
+
+Cancelling removal left the log on. Confirming removal turned it back off. The settings matched their original snapshot.
+
+On a second copy, we started with the log on. **Test on next boot** left it on. Windows prepared the restart. Both probes ran while locked. The trial ended and the app deleted its password file. Uninstall left the log on and restored the settings in the snapshot.
+
+These runs covered normal removal. We did not force a failure during installation or repeat Safe Mode removal with this change. [Repeat the log checks in QEMU](../tests/qemu/README.md#lsa-operational-log)
 
 ### Every boot and manual ARSO opt-out
 

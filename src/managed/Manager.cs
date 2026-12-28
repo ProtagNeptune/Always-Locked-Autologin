@@ -296,7 +296,11 @@ internal sealed class Manager : Form
             var user = OwnerTrial.Current();
             GuestSetup.CheckConflicts(user);
             Compatibility.LastBoot();
-            RestartSignOn.Checkpoint();
+            bool logging = RestartSignOn.HistoryEnabled();
+            if (logging) RestartSignOn.Checkpoint();
+            help.Text = logging
+                ? "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall."
+                : "Setup enables restart sign-in (ARSO) and the LSA event log. It saves your encrypted password.";
             accounts.Items.Add(user);
             accounts.SelectedIndex = 0;
         }
@@ -308,7 +312,6 @@ internal sealed class Manager : Form
             return;
         }
         state.Text = "Set up automatic sign-in";
-        help.Text = "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall.";
         Controls["accountLabel"].Text = "Signed-in Windows account";
         field.Text = "&Windows password  (never enter a Windows Hello PIN)";
         Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;

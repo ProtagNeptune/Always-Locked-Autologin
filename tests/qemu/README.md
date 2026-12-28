@@ -30,6 +30,15 @@ For an extra restart after removal, use `trial.ps1 ownerremove -Restart` instead
 
 For a boot without preparation, check the log with `.\scripts\lab.ps1 verify --fallback $Log`. It checks for unchanged ARSO evidence, one provider submission, input blocking, lock, input release and startup. To test an older ARSO event, perform a Windows restart with `shutdown /g /t 0` inside the guest before running `ownerreset`. Check that the nonzero baseline record stays the same after the reset. Discard the writable disk and firmware after each case.
 
+### LSA Operational log
+
+Use two fresh overlays from the powered-off `ownerprep` guest. Attach the same test drive to both. The tests check the log before setup, after a wrong password, after setup and during removal.
+
+1. Run `trial.ps1 ownerlogoff`. The guest switches the log off. Enter the disposable password and choose **Enable every boot**. Wait for the planned restart and both locked startup probes.
+2. Unlock and run `trial.ps1 ownerlogcold`. It checks that Windows prepared sign-in and shuts the guest down. Power on the same overlay. Wait for both probes again.
+3. Unlock and run `trial.ps1 ownerlogend`. It checks the fallback decision, cancels removal once, then confirms removal. The log must be off and the settings must match the initial snapshot.
+4. On the second overlay, run `trial.ps1 ownerlogon`. The guest switches the log on. Choose **Test on next boot** with the guest password. After the planned restart, unlock and run `trial.ps1 ownerremove`. The log must stay on.
+
 ### Every boot with and without Windows restart sign-in
 
 Use one fresh copy of the renamed guest after `ownerprep`. Keep a continuous serial log from setup through removal. If QEMU starts a new log at power-on, combine both logs in boot order. Wait for the Run and Startup probes to report `state=0` and the LSA record to appear on each boot before proceeding.

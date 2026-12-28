@@ -16,6 +16,8 @@ Open the EXE as the signed-in administrator. Enter your Windows password and cho
 - **Enable every boot** keeps the encrypted password until you uninstall. The app can sign you in once each time Windows starts.
 - **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.
 
+The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
+
 Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone. If you have an earlier version installed, uninstall it before setting up the new one.
 
 | What happens next? | Who signs you in? | Who locks the screen? |

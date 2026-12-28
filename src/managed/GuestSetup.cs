@@ -42,6 +42,7 @@ internal static class GuestSetup
     static readonly string Body = "@echo off\r\nstart \"\" /wait \"" + Root + "Entry.exe\"\r\n";
     static readonly string[] LabPolicies = { "RunLogonScriptSync", "DisableAutomaticRestartSignOn" };
 #if OWNER_TRIAL
+    const string RestoreLog = "restore-lsa-off";
     // Older managers did change ARSO. Keep their undo journal usable.
     static readonly string[] Policies = { "RunLogonScriptSync" };
     static string[] UndoPolicies
@@ -442,6 +443,13 @@ internal static class GuestSetup
             {
                 if (fresh) lab.SetValue("EntryHash", EntryHash());
 #if OWNER_TRIAL
+                // Verify the password first. Record ownership before changing
+                // the computer-wide log so rollback can undo a partial setup.
+                if (!RestartSignOn.HistoryEnabled())
+                {
+                    Mark(RestoreLog);
+                    RestartSignOn.SetHistoryEnabled(true);
+                }
                 if (once) lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
                 else RestartSignOn.Initialise(lab);
 #endif
@@ -598,11 +606,17 @@ internal static class GuestSetup
         string sid = Marked("journal") ? Restore(service) : null;
 #if OWNER_TRIAL
         // Failure to change a Windows preference must never block removal.
-        bool preferenceFailed = false;
+        bool preferenceFailed = false, logFailed = false;
         if (!rollback && sid != null)
         {
             try { RestartSignOn.SetEnabled(sid, false); }
             catch (Exception) { preferenceFailed = true; }
+        }
+        if (Marked(RestoreLog))
+        {
+            try { RestartSignOn.SetHistoryEnabled(false); }
+            catch (Exception) { logFailed = true; }
+            File.Delete(Root + RestoreLog);
         }
 #endif
         foreach (string name in Modules) DeleteModule(Root + name);
@@ -615,6 +629,10 @@ internal static class GuestSetup
         File.Delete(Root + "owner");
         Directory.Delete(Root);
 #if OWNER_TRIAL
+        if (logFailed)
+            throw new InvalidOperationException(preferenceFailed
+                ? "Removed. Check restart sign-in and the LSA Operational log. Windows could not restore both settings."
+                : "Removed. Windows could not turn the LSA Operational log back off. Check Event Viewer.");
         if (preferenceFailed)
             throw new InvalidOperationException("Uninstalled. Turn off restart sign-in in Windows Settings for the original account.");
 #endif

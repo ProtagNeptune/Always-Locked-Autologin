@@ -26,14 +26,33 @@ internal static class RestartSignOn
         }
     }
 
+    internal static bool HistoryEnabled()
+    {
+        using (var config = new EventLogConfiguration(Log))
+            return config.IsEnabled;
+    }
+
+    // Setup and removal only. Boot-time checks must never turn logging back
+    // on and mistake a gap in the history for an unprepared restart.
+    internal static void SetHistoryEnabled(bool enabled)
+    {
+        using (var config = new EventLogConfiguration(Log))
+        {
+            if (config.IsEnabled == enabled) return;
+            config.IsEnabled = enabled;
+            config.SaveChanges();
+        }
+        if (HistoryEnabled() != enabled)
+            throw new InvalidOperationException("Windows could not change the LSA Operational log setting.");
+    }
+
     // Compare the last relevant record with the one at setup. A past ARSO
     // restart must not veto an unrelated later trial. Success (320) and
     // failed preparation (322) both rule out a second attempt by this app.
     internal static string Checkpoint()
     {
-        using (var config = new EventLogConfiguration(Log))
-            if (!config.IsEnabled)
-                throw new InvalidOperationException("Windows restart sign-in history is unavailable.");
+        if (!HistoryEnabled())
+            throw new InvalidOperationException("Windows restart sign-in history is unavailable.");
         var q = new EventLogQuery(Log, PathType.LogName, "*[System[EventID=320 or EventID=322]]")
             { ReverseDirection = true };
         using (var reader = new EventLogReader(q))
