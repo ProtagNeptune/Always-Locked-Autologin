@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.Eventing.Reader;
+using System.Globalization;
 using System.IO;
 using System.Security.Principal;
 using Microsoft.Win32;
@@ -55,9 +56,67 @@ internal static class RestartSignOn
         string current;
         try { current = Checkpoint(); }
         catch (Exception) { return -1; }
+        return Compare(saved, current);
+    }
+
+    static int Compare(string saved, string current)
+    {
         if (current == saved) return 0;
         if (current.StartsWith("320/", StringComparison.Ordinal)) return 320;
         if (current.StartsWith("322/", StringComparison.Ordinal)) return 322;
         return -1;
+    }
+
+    // A hard reset can roll the System log back past the last flushed
+    // registry write. Record IDs can repeat or decrease. Pair the ID with
+    // the boot event's UTC time and persist the decision with that pair.
+    const string History = "RecurringBoot";
+
+    internal static void Initialise(RegistryKey key)
+    {
+        long boot = Compatibility.LastBoot();
+        Save(key, boot, Compatibility.BootTime(boot), Checkpoint(), -1);
+    }
+
+    static void Save(RegistryKey key, long boot, long ticks, string checkpoint, int decision)
+    {
+        key.SetValue(History, new[] { boot.ToString(CultureInfo.InvariantCulture), checkpoint,
+            decision.ToString(CultureInfo.InvariantCulture), ticks.ToString(CultureInfo.InvariantCulture) },
+            RegistryValueKind.MultiString);
+        key.Flush();
+    }
+
+    internal static void BeginBoot(RegistryKey key, long boot, bool occupied)
+    {
+        var saved = key.GetValue(History) as string[];
+        long ticks = Compatibility.BootTime(boot);
+        long previous, previousTicks;
+        if (saved == null || saved.Length != 4 || !Int64.TryParse(saved[0], out previous) ||
+            previous <= 0 || String.IsNullOrEmpty(saved[1]) || !Int64.TryParse(saved[3], out previousTicks) ||
+            previousTicks <= 0 || ticks < previousTicks || (ticks == previousTicks && boot != previous))
+            throw new InvalidDataException("Cannot verify the previous boot.");
+        if (ticks > previousTicks)
+        {
+            string current = Checkpoint();
+            int decision = Compare(saved[1], current);
+            if (occupied && decision == 0) decision = -1;
+            Save(key, boot, ticks, current, decision);
+            if (!occupied && decision == 0) return;
+        }
+        else if (!occupied && saved[2] == "0") return;
+
+        // Native or manual sign-in can bypass the provider. A later sign-out
+        // or unlock in the same boot must never start another attempt.
+        using (key.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                                RegistryOptions.Volatile)) {}
+    }
+
+    internal static bool AllowRecurring(RegistryKey key, long boot, long ticks)
+    {
+        var saved = key.GetValue(History) as string[];
+        return key.GetValue("TrialBoot") == null && saved != null && saved.Length == 4 &&
+               saved[0] == boot.ToString(CultureInfo.InvariantCulture) &&
+               saved[3] == ticks.ToString(CultureInfo.InvariantCulture) &&
+               saved[2] == "0" && saved[1] == Checkpoint();
     }
 }

@@ -9,50 +9,49 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 ## What can I do with the app?
 
-Open the [Windows EXE](docs/WindowsTrial.md) as the administrator using the PC. Enter your Windows password and choose **Test on next boot**. Setup turns on Windows restart sign-in for your account and installs a one-boot fallback. It leaves your Startup folder alone.
+Open the [Windows EXE](docs/WindowsTrial.md) as the signed-in administrator. Enter your Windows password and choose how long the app should keep it.
+
+- **Enable every boot** keeps the encrypted password until you uninstall. The app can sign you in once each time Windows starts.
+- **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.
+
+Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone. If you have an earlier version installed, uninstall it before setting up the new one.
 
 | What happens next? | Who signs you in? | Who locks the screen? |
 | --- | --- | --- |
-| Windows prepares a planned restart | Windows uses Automatic Restart Sign-On (ARSO) | Windows handles the lock |
-| No Windows preparation and the trial is ready | The app tries once | The app asks Windows to block input before sign-in and lock afterwards |
-| Windows reports a preparation failure | The app steps aside. You may need to sign in | Windows controls sign-in |
-| Later boots while installed | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |
+| Windows prepares a planned restart | Windows uses ARSO | Windows handles the lock |
+| Crash, power-on or restart without ARSO preparation | The app tries once if enabled | The app asks Windows to block input before sign-in and lock afterwards |
+| You turn off ARSO in Windows Settings | The app can still sign you in on every boot | The app uses the same input block and lock |
+| Windows reports a preparation failure or the app cannot verify the boot | The app steps aside. You may need to sign in | Windows controls sign-in |
+| After the one-boot trial ends | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |
 | After uninstall | The app turns off ARSO for your account. You sign in manually | Windows controls sign-in |
 
 **Uninstall turns off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator.
 
-If the Windows build or revision changes, the trial stops. An encrypted password file can remain until you uninstall.
+If the Windows build or revision changes, the app pauses. Uninstall and set up again to use the new version. Windows can still use ARSO on its own.
 
 ## Does a planned restart use Windows' own automatic sign-in?
 
 **Yes, when Windows prepares it.** Use **Start → Power → Restart** as usual. The app checks for ARSO at startup. Windows decides whether to prepare sign-in under the PC's existing policies. A crash gives Windows no time to prepare it.
 
-**An ARSO restart uses up the one-boot fallback.** The app tries to delete its saved password on that boot. Open the EXE again to see whether the service detected ARSO. [See the restart tests and limitations](docs/WindowsTrial.md#planned-restarts). Uninstall an older trial before trying this version.
-
-## What about every boot?
-
-Automatic sign-in on every boot is the goal. The [separate lab manager](docs/Manager.md) already supports **Install and enable**, password changes, **Disable** and [four Windows update options](docs/Manager.md#windows-updates). The current Windows build offers the one-boot trial only.
+**Turning off ARSO does not turn off Always Locked Autologin.** The app leaves the switch off. When Windows has no new preparation, the app can use its saved password. An ARSO restart uses up the one-boot trial. With **Enable every boot**, the app checks again on each boot. [See the restart tests and limitations](docs/WindowsTrial.md#planned-restarts).
 
 The [Windows update and recovery tests](docs/UpdateTests.md) cover an actual update from `26300.9457` to `26300.10251`. If Windows starts Automatic Repair after repeated crashes, sign-in and Startup apps must wait until Windows boots normally.
 
 ## What happens when Windows starts?
 
-In [two planned restart tests](docs/WindowsTrial.md#windows-trial-with-arso), we tried the Start menu and `shutdown /g`. Windows prepared sign-in both times. The app stepped aside. Explorer was already running behind the lock at the first check. The Run and Startup folder test apps each started once while Windows was locked.
+We tested [**Enable every boot** on Windows 11 Home 26300.10251 in QEMU](docs/WindowsTrial.md#every-boot-and-manual-arso-opt-out). Windows handled the first restart. Then we turned off ARSO in Windows Settings and kept the same installation for the rest of the test.
 
-After a **simulated crash with the trial ready**, the app signed in once. Windows reported a lock **0.857 seconds after sign-in**. Both test apps started while locked. After uninstall, a planned restart waited for manual sign-in.
-
-The table below shows [earlier tests of the lab manager](docs/Manager.md#safe-mode-recovery) with automatic sign-in enabled on every boot and ARSO disabled. Both builds used local accounts in an offline Windows 11 Home virtual machine on build 26300.10251.
-
-| How Windows started | Automatic sign-in? | Input block reported? | Result |
+| How Windows started | Who handled sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
-| Restart into normal Windows | Yes | Yes | Locked after 2.15 s |
-| Restart after a simulated crash | Yes | Yes | Locked after 0.94 s |
-| Power on after a full shutdown | Yes | Yes | Locked after 1.95 s |
-| Power on with Fast Startup | Yes | Yes | Locked after 2.71 s |
+| Planned restart with ARSO | Windows | Windows handled the lock | Already locked at first check |
+| Same restart with ARSO switched off | The app | Yes | Locked after 1.06 s |
+| Restart after a simulated crash | The app | Yes | Locked after 0.96 s |
+| Power on after a full shutdown | The app | Yes | Locked after 1.18 s |
+| Power on with Fast Startup | The app | Yes | Locked after 2.00 s |
 
-**Startup apps ran while Windows was locked on all four boots.** Each time measures one run from sign-in to lock.
+**Both startup probes ran while Windows was locked on all five boots.** Each time measures one run from sign-in to lock. The app left the Windows switch off. Uninstall removed the saved password.
 
-- In the [earlier one-boot trial](docs/TrialTests.md), Windows signed in and locked once. A simulated crash **after the trial ended** led to manual sign-in.
+- In the [one-boot tests](docs/WindowsTrial.md#windows-trial-with-arso), Windows handled both the Start menu restart and `shutdown /g`. A simulated crash with the trial ready used the fallback. A crash [after the trial ended](docs/TrialTests.md) led to manual sign-in.
 - In a [separate test with automatic sign-in on every boot](docs/TrialTests.md#t3-code-and-windows-hello), T3 Code opened once from the user's Startup folder while Windows was locked. A Windows Hello PIN unlocked the same session.
 - [15 simulated crashes](docs/UpdateTests.md#repeated-crashes) with time for startup between resets all reached a locked desktop. Two rapid resets led to Automatic Repair.
 - [Hibernation](docs/UpdateTests.md#power-states) returned to the same locked session. We could not verify wake from ordinary sleep.
@@ -76,9 +75,9 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 ## Can I use it on my PC?
 
-The [Windows trial](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
+The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
 
-- **Password.** The app stores an encrypted copy. An administrator could still recover it. The trial tries to delete that copy after one attempt. On recurring sign-in, a rejected password pauses automatic sign-in until you update it.
+- **Password.** An administrator could recover the encrypted password. If Windows rejects the saved password, sign in manually. Uninstall and set up again with the current password.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)

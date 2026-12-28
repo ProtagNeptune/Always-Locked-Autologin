@@ -45,7 +45,7 @@ internal static class OwnerTrial
         ushort machine, native;
         if (version == null || version.Major < 10586 ||
             !IsWow64Process2(new IntPtr(-1), out machine, out native) || native != 0x8664 || machine != 0)
-            throw new InvalidOperationException("This trial needs native x64 Windows 10 (1511 or later) or Windows 11.");
+            throw new InvalidOperationException("Setup needs native x64 Windows 10 (1511 or later) or Windows 11.");
         // The backup logon script passes the quoted path to cmd.exe.
         if (Bench.Root.Length > 210 || Array.Exists(Bench.Root.ToCharArray(),
                 c => c > 127 || c == '%' || c == '!'))
@@ -65,15 +65,15 @@ internal static class OwnerTrial
             if (String.IsNullOrEmpty(name) || String.IsNullOrEmpty(interactive) ||
                 String.IsNullOrEmpty(authority) || !user.User.IsAccountSid() ||
                 !new NTAccount(authority, interactive).Translate(typeof(SecurityIdentifier)).Equals(user.User))
-                throw new InvalidOperationException("Only the signed-in administrator can start this trial.");
+                throw new InvalidOperationException("Only the signed-in administrator can set up automatic sign-in.");
             return new GuestAccount { Name = name, Sid = sid };
         }
     }
 
-    internal static void RequireTarget(GuestAccount chosen, bool once, UpdateMode mode)
+    internal static void RequireTarget(GuestAccount chosen, UpdateMode mode)
     {
-        if (!once || mode != UpdateMode.PauseAny || GuestSetup.Installed())
-            throw new InvalidOperationException("Only a new one-boot trial is available. Uninstall any previous trial first.");
+        if (mode != UpdateMode.PauseAny || GuestSetup.Installed())
+            throw new InvalidOperationException("Uninstall the previous version before setting up automatic sign-in.");
         var current = Current();
         if (chosen == null || chosen.Sid != current.Sid || chosen.Name != current.Name)
             throw new InvalidOperationException("The selected account changed. Reopen the manager.");

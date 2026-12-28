@@ -2,17 +2,21 @@
 
 ## How automatic sign-in works
 
-The Windows trial gives [Windows Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) priority. Windows controls authentication and locking on that path. The app does not read the credentials Windows prepares. Its input helper protects only the app's own sign-in attempt.
+Both Windows setup options give [Windows Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) priority. Windows controls authentication and locking on that path. The app does not read the credentials Windows prepares. Its input helper protects only the app's own sign-in attempt.
 
-### How the trial detects a prepared restart
+### How the app detects a prepared restart
 
 At setup, [RestartSignOn](../src/managed/RestartSignOn.cs) records the most recent event 320 or 322 from the Windows LSA Operational log. It saves the event number, record ID and UTC timestamp, or an empty-history marker. This lets the service distinguish an earlier restart from a new preparation.
 
-The Windows trial changes the account's `Winlogon\UserARSO\<SID>\OptOut` preference. Setup writes 0 at the end of installation. Explicit removal writes 1 for the original account, even if a different administrator runs the uninstaller. A rejected password or setup rollback leaves the preference alone. This is a Windows implementation detail. Group Policy and Windows eligibility checks still apply. The app does not force the preference back on if the user later changes it.
+The installer changes the account's `Winlogon\UserARSO\<SID>\OptOut` preference. Setup writes 0 at the end of installation. Explicit removal writes 1 for the original account, even if a different administrator runs the uninstaller. A rejected password or setup rollback leaves the preference alone. This is a Windows implementation detail. Group Policy and Windows eligibility checks still apply. The app does not force the preference back on if the user later changes it.
 
 On the next boot the service checks for a change. Preparation (320), failed preparation (322), missing history or a session that already has a user cause the service to spend the pending trial and try to delete the saved password. A failed history check also prevents the service from approving the provider's requests before password access and submission. An unreadable boot record or a stopped service can leave the file in place. Uninstall to remove it.
 
-This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the trial. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
+With **Enable every boot**, the service saves the latest Kernel-Boot record number and UTC timestamp, LSA event and decision together. A hard reset can lose System log records. In one QEMU run the new record number fell from 901 to 894. The service accepts a later timestamp even if the record number repeats or drops. An older timestamp or a changed record number at the same timestamp prevents approval. A clock change can therefore require manual sign-in.
+
+A fresh preparation or reported failure makes the service skip that boot. Restarting the service keeps the same decision. The app keeps the encrypted password for later boots. The next boot can use the fallback if the LSA record has stayed the same. The service checks the records again before the provider reads the password and before it submits the password.
+
+This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the app's attempt. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
 
 ### What the app does when Windows has not prepared sign-in
 
@@ -73,7 +77,7 @@ Keep the guest offline. Use a fresh disposable password and discard the writable
 
 The lab provider checks the guest name and a QEMU firmware identifier. These checks reduce accidental use of the lab tools on another computer. They do not authenticate the computer.
 
-The [Windows trial](WindowsTrial.md) checks the active console user against the elevated administrator and the identifier Windows returns when it verifies the password. It resolves that identifier against the local computer at sign-in. It rejects recurring mode and changed Windows versions. Its components never write to the serial port. Only the separate QEMU test probes send observations over that port.
+The [Windows installer](WindowsTrial.md) checks the active console user against the elevated administrator and the identifier Windows returns when it verifies the password. It resolves that identifier against the local computer at sign-in. Both modes require the same Windows build and revision as at setup. The Windows components never write to the serial port. Only the separate QEMU test probes send observations over that port.
 
 ## Boot boundaries
 

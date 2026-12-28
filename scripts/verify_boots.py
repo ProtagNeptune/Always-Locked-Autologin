@@ -228,26 +228,30 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def trial_attempt(first, *, owner):
+def provider_attempt(first, *, owner, recurring=False):
     """Verify one provider attempt, including both watchdog approvals."""
     result = analyse(first, owner=owner)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
-        errors.append("expected exactly one sign-in on the trial boot")
+        errors.append("expected exactly one sign-in on the provider boot")
     steps = ["spent", "watch_ok", "vault_ready", "watch_ok", "submitted", "forgotten", "status"]
     pattern = re.compile(r"Trial (" + "|".join(steps) + r")=(\d+) pid=(\d+)")
+    if recurring:
+        steps = ["watch_ok", "vault_ready", "watch_ok", "submitted", "status"]
     trace = [(t, match.groups()) for t, m in first if (match := pattern.fullmatch(m))]
     if ([key for _, (key, _, _) in trace] != steps or
             len({pid for _, (_, _, pid) in trace}) != 1 or
             any(value != ("0" if key == "status" else "1") for _, (key, value, _) in trace)):
-        errors.append("missing, reordered or mismatched trial events")
+        errors.append("missing, reordered or mismatched provider events")
     else:
-        result["spent_before_submission_ms"] = elapsed(trace[0][0], trace[4][0])
         times = [elapsed(trace[0][0], stamp) for stamp, _ in trace]
-        if times != sorted(times) or result["spent_before_submission_ms"] >= 30_000:
-            errors.append("inconsistent trial consumption time")
+        if not recurring:
+            result["spent_before_submission_ms"] = times[4]
+        if times != sorted(times) or times[steps.index("submitted")] >= 30_000:
+            errors.append("inconsistent provider event times")
+        vault = steps.index("vault_ready")
         for stamp, message in first:
-            if message.startswith("Input held=1 ") and not times[2] <= elapsed(trace[0][0], stamp) <= times[3]:
+            if message.startswith("Input held=1 ") and not times[vault] <= elapsed(trace[0][0], stamp) <= times[vault+1]:
                 errors.append("input block outside the two service checks")
     result["pass"] = not errors
     return result
@@ -260,7 +264,7 @@ def analyse_trial(text, *, owner=False):
     if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
         return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
     first, second = groups
-    result = trial_attempt(first, owner=owner)
+    result = provider_attempt(first, owner=owner)
     errors = result["errors"]
     if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready=",
                          "Trial spent=", "Trial once=")) for _, m in second):
@@ -288,7 +292,7 @@ def analyse_fallback(text):
     groups = list(sessions(restart))
     if len(groups) != 1:
         return {"pass": False, "errors": ["expected one fallback boot"]}
-    result = trial_attempt(groups[0], owner=True)
+    result = provider_attempt(groups[0], owner=True)
     errors = result["errors"]
     before = re.findall(r"QA ARSO baseline=(\d+) policy=\[([01]?)\]", setup)
     after = re.findall(r"Gauge LSA320 (?:record=(\d+) |absent)", restart)
@@ -325,6 +329,23 @@ def analyse_arso(text):
         errors.append("missing initial opt-out")
     if "QA PASS ownerplan ready" in setup and "QA ARSO initial opt-out=[0]" not in setup:
         errors.append("missing initial opt-in")
+    check_native_boot(restart, errors)
+    for token in ("QA PASS Windows prepared sign-in and the service skipped the app password",
+                  "QA PASS account ARSO off after removal",
+                  "QA PASS spent trial disarmed and password absent", "QA PASS ownerremove"):
+        if token not in restart:
+            errors.append("missing recovery evidence: " + token)
+    if len(boots) == 4:
+        removed = boots[3]
+        if (re.findall(r"Gauge LSA320 record=(\d+) ", removed) != after or
+                not re.search(r"Gauge n=0 sid=\d+ user=empty ", removed) or
+                re.search(r"Gauge WTS=(?:5|8) |Gauge n=\d+ sid=\d+ user=(?!empty )|"
+                          r" (?:RUN|STARTUP) state=|Trial submitted=|Input held=", removed)):
+            errors.append("expected manual sign-in after removal")
+    return {"pass": not errors, "errors": errors}
+
+
+def check_native_boot(restart, errors):
     if re.search(r"Trial (?:offer=1|once=|submitted=|vault_ready=|armed_sid=)|Input held=| helper=\d+", restart):
         errors.append("the app tried to handle the Windows restart")
     if "Gauge ready" not in restart or not re.search(r"Boot event=27 record=\d+", restart):
@@ -347,19 +368,72 @@ def analyse_arso(text):
             probes = re.findall(rf" {app} state=(\d+) pid=\d+ app={app} sid=(\d+) ", window)
             if probes != [("0", sid)]:
                 errors.append(f"expected exactly one locked {app} launch in the console session")
-    for token in ("QA PASS Windows prepared sign-in and the service skipped the app password",
-                  "QA PASS account ARSO off after removal",
-                  "QA PASS spent trial disarmed and password absent", "QA PASS ownerremove"):
-        if token not in restart:
-            errors.append("missing recovery evidence: " + token)
-    if len(boots) == 4:
-        removed = boots[3]
-        if (re.findall(r"Gauge LSA320 record=(\d+) ", removed) != after or
-                not re.search(r"Gauge n=0 sid=\d+ user=empty ", removed) or
-                re.search(r"Gauge WTS=(?:5|8) |Gauge n=\d+ sid=\d+ user=(?!empty )|"
-                          r" (?:RUN|STARTUP) state=|Trial submitted=|Input held=", removed)):
-            errors.append("expected manual sign-in after removal")
-    return {"pass": not errors, "errors": errors}
+
+
+def analyse_every_boot(text):
+    """One installation, Windows first, then fallback boots with the account opted out."""
+    boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
+    if len(boots) not in (6, 7):
+        return {"pass": False, "errors": ["expected setup, ARSO, opt-out, reset and power-on"]}
+    _, setup, native, off, reset, power = boots[:6]
+    hybrid = boots[6] if len(boots) == 7 else None
+    errors = []
+    before = re.findall(r"QA ARSO baseline=(\d+) policy=\[(?:0)?\]", setup)
+    after = re.findall(r"Gauge LSA320 record=(\d+) ", native)
+    if len(before) != 1 or len(after) != 1 or int(after[0]) <= int(before[0]):
+        errors.append("missing fresh Windows restart preparation")
+    if ("QA FAIL" in text or "QA PASS owneralways ready" not in setup or
+            "QA PASS account ARSO on, machine policy unchanged" not in setup):
+        errors.append("incomplete recurring setup")
+    check_native_boot(native, errors)
+    last_time = ""
+    timings = {}
+    for label, boot, case in (("native", native, "owneroff"), ("off", off, None),
+                              ("reset", reset, "ownerpower"),
+                              ("power", power, "ownerhybrid" if hybrid is not None else "ownerend")):
+        records = re.findall(r"Boot event=27 record=(\d+) when=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) type=0", boot)
+        if len(records) != 1 or records[0][1] <= last_time:
+            errors.append(f"{label}: missing or repeated boot record")
+            continue
+        record, last_time = records[0]
+        if case:
+            decision = 320 if label == "native" else 0
+            if (f"QA every decision={decision} boot={record} opt-out=1 armed" not in boot or
+                    f"QA PASS {case}" not in boot):
+                errors.append(f"{label}: expected recurring state and account opt-out")
+        if label == "native":
+            continue
+        if re.findall(r"Gauge LSA320 record=(\d+) ", boot) != after:
+            errors.append(f"{label}: changed or missing Windows preparation history")
+        groups = list(sessions(boot))
+        if len(groups) != 1:
+            errors.append(f"{label}: expected one provider boot")
+            continue
+        result = provider_attempt(groups[0], owner=True, recurring=True)
+        errors.extend(f"{label}: {error}" for error in result["errors"])
+        if result["pass"]:
+            timings[label] = result["lock_ms"]
+    if (not re.search(r"Boot event=41 record=\d+", reset) or
+            re.findall(r"Boot event=41 record=(\d+)", reset) == re.findall(r"Boot event=41 record=(\d+)", off)):
+        errors.append("missing unexpected shutdown evidence")
+    if hybrid is not None:
+        # A resumed observer has no second "Gauge ready" message. The guest
+        # fixture compares both the record and UTC time with Kernel-Boot.
+        markers = re.findall(r"QA verified boot=(\d+) type=1\b", hybrid)
+        if (len(markers) != 1 or f"QA every decision=0 boot={markers[0]} opt-out=1 armed" not in hybrid or
+                "QA PASS ownerend" not in hybrid):
+            errors.append("missing verified Fast Startup or account opt-out")
+        events = [m.groups() for line in hybrid.splitlines() if (m := EVENT.match(line))]
+        result = provider_attempt(events, owner=True, recurring=True)
+        errors.extend(f"hybrid: {error}" for error in result["errors"])
+        if result["pass"]:
+            timings["hybrid"] = result["lock_ms"]
+        waits = re.findall(r"Trial hybrid_wait_ms=\d+ pid=(\d+)", hybrid)
+        if not waits or waits[0:1] != re.findall(r"Trial submitted=1 pid=(\d+)", hybrid):
+            errors.append("missing Fast Startup request by the submitting provider")
+    if "QA PASS every removed and account ARSO off" not in boots[-1]:
+        errors.append("missing uninstall evidence")
+    return {"pass": not errors, "errors": errors, "fallback_lock_ms": timings}
 
 
 def main():
@@ -375,6 +449,8 @@ def main():
                         help="Check a planned Windows restart from setup through removal")
     trials.add_argument("--fallback", action="store_true",
                         help="Check an unprepared Windows boot from setup through startup")
+    trials.add_argument("--every-boot", action="store_true",
+                        help="Check Windows restart, opt-out, reset and power-on on one installation")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
@@ -383,13 +459,15 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
-    if args.trial or args.owner_trial or args.arso or args.fallback:
+    if args.trial or args.owner_trial or args.arso or args.fallback or args.every_boot:
         if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
             parser.error("Trial verification takes boot logs without other options")
         reports = []
         for path in args.logs:
             text = path.read_text(encoding="utf-8", errors="replace")
-            if args.fallback:
+            if args.every_boot:
+                reports.append(analyse_every_boot(text))
+            elif args.fallback:
                 reports.append(analyse_fallback(text))
             elif args.arso:
                 reports.append(analyse_arso(text))

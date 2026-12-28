@@ -74,9 +74,6 @@ static int signInMode(void)
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"SignInMode",
                      RRF_RT_REG_DWORD, NULL, &mode, &size) || mode > 2)
         return -1;
-#ifdef OWNER_TRIAL
-    if (mode == 0) return -1;
-#endif
     return (int)mode;
 }
 

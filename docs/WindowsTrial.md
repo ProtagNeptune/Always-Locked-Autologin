@@ -1,6 +1,6 @@
-# Windows one-boot trial
+# Windows setup and removal
 
-The Windows build uses the administrator sitting at the PC. You can try automatic sign-in once and remove it using the same account. Setup never creates a user. It does not require a separate administrator.
+Choose between a one-boot trial and automatic sign-in on every boot. Both use the administrator sitting at the PC. Setup never creates a user. It does not require a separate administrator.
 
 The project targets Windows PCs. We run the tests in [disposable QEMU guests](../tests/qemu/README.md#windows-installer). The [lab manager](Manager.md) is a separate build for experiments with recurring sign-in and recovery.
 
@@ -22,19 +22,24 @@ Use the [Windows build tools](../tests/qemu/README.md#build-the-media-for-the-or
 
 The EXE contains the service, sign-in provider, input and lock helpers and backup script launcher. To also build the test drive, add `--output $Image` with a new IMG path outside the checkout. The drive contains an identical EXE and separate probes. The manager never installs probes or provisioning scripts. The [lab build](Manager.md) requires an output image and omits `--owner-trial`. The two versions refuse to manage one another's installations.
 
-## Try once
+## Choose how often to sign in
 
-1. Open the Windows EXE as the signed-in administrator. Check the account shown under **Try one automatic sign-in**. Setup checks for conflicting services, sign-in settings, scripts and installation files before showing the password field.
-2. Enter the Windows account password. Never enter a Windows Hello PIN. Choose **Test on next boot**. Windows checks the password before the installer changes settings. Successful setup turns on Windows restart sign-in for your account.
-3. Wait for **One-boot trial ready**. The app does not restart the PC. Choose **Uninstall** to cancel, or restart when ready.
-4. On the next boot the app checks whether Windows prepared automatic sign-in. If it did, the app leaves sign-in and locking to Windows. Otherwise the app can use its own provider. The provider spends the trial before reading the password and tries to delete the file after submitting it. Use the usual sign-in options if Windows waits for you.
-5. Open the same EXE after signing in. **Trial ended** means the attempt was spent. It does not confirm that Windows authenticated or locked successfully. Choose **Uninstall** to finish cleanup.
+1. Uninstall any earlier version. Open the Windows EXE as the signed-in administrator. Check the account under **Set up automatic sign-in**. Setup checks for conflicting services, sign-in settings, scripts and installation files before showing the password field.
+2. Enter the Windows account password. Never enter a Windows Hello PIN. Choose **Test on next boot** or **Enable every boot**. Windows checks the password before the installer changes settings.
+3. Wait for **One-boot trial ready** or **Enabled on every boot**. Successful setup turns on Windows restart sign-in for your account. The app does not restart the PC. Choose **Uninstall** to cancel, or restart when ready.
+4. Unlock normally when you return. If Windows waits for you to sign in, use its usual sign-in options.
+
+**Test on next boot** gives the app one boot to try. If the app handles sign-in, it spends the trial before reading the password and tries to delete the file after submitting it. Open the EXE again to check the status. **Trial ended** means the attempt was spent. It does not confirm that Windows authenticated or locked successfully. Choose **Uninstall** to finish cleanup.
+
+**Enable every boot** keeps the encrypted password for later boots, including after a Windows-managed restart. The app can try once per boot. Locking, unlocking and signing out do not start a new boot. A rejected password or a Windows build or revision change pauses the app. Uninstall and set up again to change modes, update the password or resume after a Windows update.
 
 ## Planned restarts
 
 Use **Start → Power → Restart**. The app checks for [Automatic Restart Sign-On (ARSO)](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) on the next boot. It needs no special restart button. The Windows setting allows ARSO. Whether Windows actually prepares sign-in depends on the restart and the account.
 
-Open the EXE after unlocking. **Windows prepared automatic sign-in (ARSO)** means the service detected a new preparation and stepped aside. If Windows reported a preparation failure, the app also skips its attempt. Either outcome spends the trial. A new boot without preparation, such as a crash, can use the app's fallback if the trial is still ready. A missed boot, an unreadable boot record or a change to the Windows version prevents a later attempt by the app. [How detection works](Security.md#how-the-trial-detects-a-prepared-restart)
+If you turn ARSO off in **Settings → Accounts → Sign-in options** after setup, the app leaves the switch off. It can still sign you in when Windows has no new preparation. Uninstall to stop both paths.
+
+The app steps aside when Windows prepares sign-in, reports a preparation failure or the app cannot verify the boot. You may need to sign in manually. With **Enable every boot**, the app checks again at the next boot. With **Test on next boot**, a Windows preparation or reported failure spends the trial. A missed boot prevents a later trial attempt. [How detection works](Security.md#how-the-app-detects-a-prepared-restart)
 
 ## Removal and recovery
 
@@ -51,6 +56,26 @@ In Safe Mode the manager only offers removal. The uninstaller does not ask for a
 ## Tested configuration
 
 The Windows installer tests use an offline Windows 11 Home x64 guest on build `26300.10251`. We renamed the computer and its local administrator before installation. No personal account, physical laptop, Windows Hello PIN or Microsoft sign-in was used for these tests.
+
+### Every boot and manual ARSO opt-out
+
+We tested **Enable every boot** on a single installation. The exported EXE and the copy on the test media matched byte for byte. The wrong-password check left the original settings intact. With the correct password, setup enabled ARSO for the account and left the machine policy unset.
+
+| Boot | What handled sign-in? | Time from sign-in to confirmed lock |
+| --- | --- | --- |
+| Planned restart with `shutdown /g` | Windows prepared ARSO. The app did not submit a password. | Already locked at the first observation |
+| Same restart after we turned off **Use my sign-in info** in Windows Settings | The app | 1.063 s |
+| QEMU reset while locked | The app | 0.960 s |
+| Power-on after a full shutdown | The app | 1.181 s |
+| Power-on after a hybrid shutdown | The app | 1.997 s |
+
+On all five boots, Explorer and both startup probes ran behind the lock before manual unlock. On each fallback boot the service approved password access, the input helper reported blocking input before submission, the service checked again, and the provider submitted once. The helper reported a lock before releasing input. These observations cannot establish continuous protection.
+
+Windows recorded one new LSA 320 event on the first restart. We switched ARSO off through Settings in the guest. The full boots that followed still showed the same old event. The service kept the fallback enabled and left the account switch off. The last boot was a verified type 1 Fast Startup. Cancelling removal kept the installation. Confirming removal cleared the saved password, restored the settings covered by the snapshot and left ARSO off.
+
+The first implementation missed a simulated crash because the new System event number was lower. The revised service [checks the boot time as well](Security.md#how-the-app-detects-a-prepared-restart). In the repeat test the record dropped from 900 to 893, Windows logged an unexpected shutdown and the fallback ran. See the [QEMU procedure](../tests/qemu/README.md#every-boot-with-and-without-windows-restart-sign-in) and [log verifier](../scripts/verify_boots.py).
+
+On a fresh guest copy, we used **Test on next boot** with the same EXE. Windows prepared the restart. The app skipped its password, the trial ended and the encrypted password file was absent. Both probes ran while locked. The same administrator uninstalled the app and the account's ARSO switch was off.
 
 ### Windows trial with ARSO
 

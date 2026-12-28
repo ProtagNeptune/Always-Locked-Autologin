@@ -26,7 +26,7 @@ static int caseNum(void)
     if (GetFileAttributesW(FILE_AT(L"installed")) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(FILE_AT(L"journal")) == INVALID_FILE_ATTRIBUTES ||
         RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"SignInMode",
-                     RRF_RT_REG_DWORD, NULL, &mode, &size) || (mode != 1 && mode != 2))
+                     RRF_RT_REG_DWORD, NULL, &mode, &size) || mode > 2)
         return -1;
     return 1;
 #else

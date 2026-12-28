@@ -4,10 +4,10 @@ Use one offline, disposable Windows guest. Keep a separate clean base disk and w
 
 ## Windows installer
 
-Build the [Windows trial and matching test drive](../../docs/WindowsTrial.md#build). Start from the clean HomeLab guest with its original firmware identifier, serial log and QEMU disk. Attach the drive read-only. Use elevated Windows PowerShell inside the guest for each script command. Keep personal credentials and Microsoft accounts out of the guest.
+Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#build). Start from the clean HomeLab guest with its original firmware identifier, serial log and QEMU disk. Attach the drive read-only. Use elevated Windows PowerShell inside the guest for each script command. Keep personal credentials and Microsoft accounts out of the guest.
 
 1. Run `trial.ps1 ownerprep` once. The fixture renames the guest and its administrator, then shuts down. This tests that the Windows EXE works independently of the lab computer and account names. The provisioning script and the probes remain separate from the EXE.
-2. Boot the same disk. Sign in with the disposable administrator password and run `trial.ps1 owner`. The test checks that the installer offers only the current account and **Test on next boot**. It tries an incorrect password once and compares the settings with their original values. When prompted, use the disposable administrator password. Wait for the test to check setup and shut down. Keep this disk offline and use a separate overlay and firmware copy for each recovery test.
+2. Boot the same disk. Sign in with the disposable administrator password and run `trial.ps1 owner`. The test checks for both buttons and a single, fixed account. It tries an incorrect password once and compares the settings with their original values. When prompted, use the disposable administrator password and choose **Test on next boot**. Wait for the test to check setup and shut down. Keep this disk offline and use a separate overlay and firmware copy for each recovery test.
 3. **Normal removal.** Start a fresh serial log, boot the first overlay and wait for both `RUN state=0` and `STARTUP state=0`. Reset QEMU and continue recording. Confirm the guest waits for a password. Sign in as the same administrator and run `trial.ps1 ownerremove`. Verify the combined log with `.\scripts\lab.ps1 verify --owner-trial $Log`. The independent probes report the target as `LabSeat` even after a rename. The Windows build does not use a serial port.
 4. **Safe Mode.** Boot the second overlay, unlock and run `trial.ps1 ownersafe`. It removes a helper and the main account identifier, then requests one Safe Mode boot. Detach the drive. In Safe Mode, sign in with the administrator password and open the saved `Manager.exe` on the guest system drive. Check that only **Uninstall** is offered. Confirm removal and shut down. Reattach the test drive and start Windows normally. Sign in and run `trial.ps1 ownerverify` to compare with the saved settings.
 5. Discard the writable test disks and their firmware copies. The disk saved after setup contains an encrypted disposable password.
@@ -29,6 +29,17 @@ Wait for both startup probes before unlocking. For a prepared restart, look for 
 For an extra restart after removal, use `trial.ps1 ownerremove -Restart` instead. Keep recording until the third boot reports the LSA record. Leave the guest at the password prompt. The verifier checks for the same record as before removal, an empty console and no startup probes. Setup and removal check the original machine policy and the new account preference separately.
 
 For a boot without preparation, check the log with `.\scripts\lab.ps1 verify --fallback $Log`. It checks for unchanged ARSO evidence, one provider submission, input blocking, lock, input release and startup. To test an older ARSO event, perform a Windows restart with `shutdown /g /t 0` inside the guest before running `ownerreset`. Check that the nonzero baseline record stays the same after the reset. Discard the writable disk and firmware after each case.
+
+### Every boot with and without Windows restart sign-in
+
+Use one fresh copy of the renamed guest after `ownerprep`. Keep a continuous serial log from setup through removal. If QEMU starts a new log at power-on, combine both logs in boot order. Wait for the Run and Startup probes to report `state=0` and the LSA record to appear on each boot before proceeding.
+
+1. Run `trial.ps1 owneralways`. After the wrong-password check, enter the disposable password and choose **Enable every boot**. The fixture requests a restart with `shutdown /g`.
+2. After Windows handles the restart, unlock and turn off **Use my sign-in info** under **Settings → Accounts → Sign-in options**. Run `trial.ps1 owneroff`. It checks the opt-out and the service decision, then requests the same restart again.
+3. After the fallback signs in and locks, reset QEMU while the session is still locked. On the next boot look for a fresh Kernel-Power event 41. Unlock and run `trial.ps1 ownerpower` to check the installation and shut Windows down fully.
+4. Power on the same disk. After the probes run, unlock. To include Fast Startup, run `trial.ps1 ownerhybrid` to request a hybrid shutdown, power on, wait for the probes and unlock again. A resumed observer may skip the LSA report. The test requires a type 1 boot and a new request from the provider.
+5. Run `trial.ps1 ownerend`. It verifies the boot and opt-out, tests cancellation and removal, compares the settings and shuts Windows down.
+6. Run `.\scripts\lab.ps1 verify --every-boot $Log`. The check requires a fresh Windows preparation on the first restart and the same LSA record on the three full fallback boots. Discard the writable disk and firmware.
 
 ## Manager exercises
 

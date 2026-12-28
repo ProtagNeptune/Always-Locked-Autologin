@@ -113,7 +113,7 @@ class Watch : ServiceBase
         }
     }
 
-    static void CheckRequest(int id, ref bool verified, ref bool signedout)
+    static void CheckRequest(int id, bool empty, ref bool verified, ref bool signedout)
     {
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
         using (var lab = root.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
@@ -121,7 +121,17 @@ class Watch : ServiceBase
         {
             if (request == null || request.GetValue("Decision") != null)
                 return;
-            long resume = NewHybridBoot(id);
+            // Return a denial promptly at a Windows-managed lock screen.
+            // Only a vacant console can start a Fast Startup attempt.
+            long resume = empty ? NewHybridBoot(id) : 0;
+#if OWNER_TRIAL
+            // Fast Startup can resume the existing service without OnStart.
+            if (resume != 0 && GuestSetup.SignInMode() == 0)
+            {
+                GuestSetup.CheckRestart(resume, false);
+                if (!Compatibility.ValidAttempt()) resume = 0;
+            }
+#endif
             UpdateMode mode;
             if (resume == 0 || Compatibility.Evaluate(out mode) != Decision.Allow)
             {
@@ -271,10 +281,10 @@ class Watch : ServiceBase
                     occupiedSession = id;
                 }
 #endif
-                if (n == 1 && id > 0 && user == "empty")
+                if (n == 1 && id > 0)
                 {
-                    CheckRequest(id, ref verified, ref signedout);
-                    CheckBackup();
+                    CheckRequest(id, user == "empty", ref verified, ref signedout);
+                    if (user == "empty") CheckBackup();
                 }
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {

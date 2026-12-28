@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import compile_lab, media, package_lab, package_manager
-from verify_boots import analyse, analyse_arso, analyse_fallback, analyse_log, analyse_trial, sessions
+from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
+                          analyse_log, analyse_trial, sessions)
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -34,6 +35,56 @@ TRACE = """12:00:00.000 Gauge ready
 
 
 class BootTests(unittest.TestCase):
+    def test_recurring_uses_new_preparation_once_and_retains_opt_out(self):
+        boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
+        log = boot + """QA PASS account ARSO on, machine policy unchanged
+QA ARSO baseline=7 policy=[]
+QA PASS owneralways ready
+"""
+        fallback = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=401
+12:00:00.004 Trial vault_ready=1 pid=401
+12:00:00.010""").replace("12:00:00.020", """12:00:00.015 Trial watch_ok=1 pid=401
+12:00:00.020""")
+        for number, case in enumerate(("owneroff", None, "ownerpower", "ownerend"), 100):
+            log += boot + f"Boot event=27 record={number} when=2026-01-01T12:0{number-100}:00 type=0\n"
+            log += "Gauge LSA320 record=9 when=now\n"
+            if number == 100:
+                log += "Gauge ready\n" + TRACE[TRACE.index("12:00:04.220"):]
+            else:
+                log += fallback
+            if case == "ownerpower":
+                log += "Boot event=41 record=112\n"
+            if case:
+                decision = 320 if number == 100 else 0
+                log += f"QA every decision={decision} boot={number} opt-out=1 armed\nQA PASS {case}\n"
+        log += "QA PASS every removed and account ARSO off\n"
+        self.assertTrue(analyse_every_boot(log)["pass"])
+        # A reset can lose System log records even after a registry flush.
+        for record in ("101", "97"):
+            rollback = log.replace("record=102", "record=" + record).replace("boot=102", "boot=" + record)
+            self.assertTrue(analyse_every_boot(rollback)["pass"])
+        hybrid = log.split("QA PASS ownerend")[0] + "QA PASS ownerhybrid\n" + boot
+        hybrid += fallback.replace("12:00:00.000 Gauge ready", "12:00:00.000 Trial hybrid_wait_ms=85 pid=401")
+        hybrid += """QA verified boot=104 type=1
+QA every decision=0 boot=104 opt-out=1 armed
+QA PASS every removed and account ARSO off
+QA PASS ownerend
+"""
+        self.assertTrue(analyse_every_boot(hybrid)["pass"])
+        for before, after in [("boot=104 type=1", "boot=104 type=0"), ("boot=104 type=1", "boot=103 type=1"),
+                              ("85 pid=401", "85 pid=404"), ("PASS ownerhybrid", "missing")]:
+            self.assertFalse(analyse_every_boot(hybrid.replace(before, after))["pass"], before)
+        for before, after in [
+                ("baseline=7", "baseline=9"), ("decision=320", "decision=0"),
+                ("opt-out=1", "opt-out=0"), ("T12:02:00", "T12:01:00"),
+                ("T12:01:00 type=0\nGauge LSA320 record=9", "T12:01:00 type=0\nGauge LSA320 record=10"),
+                ("12:00:04.220", "Trial submitted=1\n12:00:04.220"),
+                ("watch_ok=1", "watch_ok=0"), ("vault_ready=1 pid=401", "vault_ready=1 pid=402"),
+                ("12:00:00.010", "12:00:00.009 Trial spent=1 pid=401\n12:00:00.010"),
+                ("STARTUP state=0", "STARTUP state=1"), ("Boot event=41", "missing"),
+                ("PASS ownerpower", "FAIL ownerpower"), ("every removed", "unknown"), (boot, "")]:
+            self.assertFalse(analyse_every_boot(log.replace(before, after, 1))["pass"], before)
+
     def test_planned_restart_needs_windows_evidence_and_no_app_submission(self):
         boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
         log = boot + """QA ARSO initial opt-out=[0]

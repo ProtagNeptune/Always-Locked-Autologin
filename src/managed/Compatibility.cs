@@ -24,10 +24,23 @@ internal static class Compatibility
         using (var latest = reader.ReadEvent())
         {
             if (latest == null || !latest.RecordId.HasValue)
-                throw new InvalidOperationException("No boot record. Cannot schedule a trial.");
+                throw new InvalidOperationException("Cannot verify the latest Windows boot.");
             return latest.RecordId.Value;
         }
     }
+
+#if OWNER_TRIAL
+    internal static long BootTime(long record)
+    {
+        using (var reader = BootEvents())
+        using (var latest = reader.ReadEvent())
+        {
+            if (latest == null || latest.RecordId != record || !latest.TimeCreated.HasValue)
+                throw new InvalidOperationException("Cannot verify the Windows boot time.");
+            return latest.TimeCreated.Value.ToUniversalTime().Ticks;
+        }
+    }
+#endif
 
     internal static bool ValidPendingTrial()
     {
@@ -48,6 +61,18 @@ internal static class Compatibility
 #else
             // Repeat this check before the vault is opened and again before
             // submission, even when the provider claimed the attempt first.
+            if (mode == 0)
+            {
+                using (var history = BootEvents())
+                using (var latest = history.ReadEvent())
+                {
+                    if (latest == null || !latest.RecordId.HasValue || !latest.TimeCreated.HasValue) return false;
+                    int type = Convert.ToInt32(latest.Properties[0].Value);
+                    return (type == 0 || type == 1) &&
+                           RestartSignOn.AllowRecurring(key, latest.RecordId.Value,
+                                                        latest.TimeCreated.Value.ToUniversalTime().Ticks);
+                }
+            }
             if (RestartSignOn.Change(key) != 0) return false;
 #endif
             if (mode != 2) return false;

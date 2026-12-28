@@ -26,7 +26,7 @@ internal static class GuestSetup
     const string Service = "BenchWatch";
     static readonly string Command = "\"" + Root + "Watch.exe\" watch";
 #if OWNER_TRIAL
-    const string Owner = "One-boot owner trial 2";
+    const string Owner = "Windows manager 3";
     const string OldOwner = "One-boot owner trial 1";
 #else
     const string Owner = "HomeLab manager 3";
@@ -77,7 +77,7 @@ internal static class GuestSetup
     static void CheckIdentity(bool service)
     {
 #if OWNER_TRIAL
-        Require(!service, "Only an administrator can uninstall this trial.");
+        Require(!service, "Only an administrator can uninstall the app.");
         OwnerTrial.RequireAdministrator();
 #else
         using (var id = WindowsIdentity.GetCurrent())
@@ -213,7 +213,7 @@ internal static class GuestSetup
         string marker = File.ReadAllText(Root + "owner");
         bool ours = marker == Owner;
 #if OWNER_TRIAL
-        ours |= marker == OldOwner;
+        ours |= marker == OldOwner || marker == "One-boot owner trial 2";
 #else
         ours |= marker == "HomeLab manager 2" || marker == Legacy;
 #endif
@@ -394,7 +394,14 @@ internal static class GuestSetup
     {
         using (var key = Registry.LocalMachine.OpenSubKey(Lab, true))
         {
-            if (key == null || (key.GetValue("SignInMode") as int?) != 1 ||
+            if (key == null) return;
+            var mode = key.GetValue("SignInMode") as int?;
+            if (mode == 0)
+            {
+                RestartSignOn.BeginBoot(key, boot, occupied);
+                return;
+            }
+            if (mode != 1 ||
                 (key.GetValue("TrialBoot") as long?) == boot) return;
             int change = RestartSignOn.Change(key);
             if (!occupied && change == 0) return;
@@ -415,14 +422,14 @@ internal static class GuestSetup
         Require(current != null && Enum.IsDefined(typeof(UpdateMode), mode),
                 "Cannot verify the Windows version or update setting. Use manual sign-in.");
 #if OWNER_TRIAL
-        OwnerTrial.RequireTarget(account, once, mode);
+        OwnerTrial.RequireTarget(account, mode);
         CheckConflicts(account);
 #endif
         Verify(account, password);
         bool fresh = !Installed();
 #if OWNER_TRIAL
         Require(fresh, "An installation already exists.");
-        OwnerTrial.RequireTarget(account, once, mode);
+        OwnerTrial.RequireTarget(account, mode);
 #endif
         if (!fresh)
             Require(Complete() && AccountSid() == account.Sid,
@@ -435,7 +442,8 @@ internal static class GuestSetup
             {
                 if (fresh) lab.SetValue("EntryHash", EntryHash());
 #if OWNER_TRIAL
-                lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
+                if (once) lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
+                else RestartSignOn.Initialise(lab);
 #endif
                 if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
                 else lab.DeleteValue("TrialBoot", false);

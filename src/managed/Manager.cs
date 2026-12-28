@@ -120,7 +120,7 @@ internal sealed class Manager : Form
         feedback.Text = "";
         installed = GuestSetup.Installed();
 #if OWNER_TRIAL
-        Controls["lab"].Text = "WINDOWS   /   One-boot trial";
+        Controls["lab"].Text = "WINDOWS   /   Sign-in options";
 #else
         Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home";
 #endif
@@ -246,6 +246,24 @@ internal sealed class Manager : Form
             try
             {
                 if (!GuestSetup.Complete()) state.Text = "Removal needed";
+                else if (GuestSetup.SignInMode() == 0)
+                {
+                    UpdateMode policy;
+                    bool ready = GuestSetup.Marked("armed") && GuestSetup.Marked(@"Store\seat.bin") &&
+                                 !GuestSetup.Marked("paused") && !GuestSetup.Marked("rejected") &&
+                                 Compatibility.Evaluate(out policy) == Decision.Allow;
+                    using (var svc = new ServiceController("BenchWatch"))
+                        ready = ready && svc.Status == ServiceControllerStatus.Running;
+                    state.Text = ready ? "Enabled on every boot" : "Automatic sign-in paused";
+                    state.ForeColor = ready ? Color.FromArgb(15, 113, 75) : warning;
+                    help.Text = ready
+                        ? "Windows handles prepared restarts. On other boots the app can sign in and lock, even if you turn off Windows restart sign-in."
+                        : "Sign in manually. Uninstall and set up again to use your current Windows version and password.";
+                    Controls["updateLabel"].Height = 58;
+                    Controls["updateLabel"].Text = "Uninstall to remove the saved password and turn off Windows restart sign-in for this account.";
+                    Controls["updateLabel"].Visible = true;
+                    return;
+                }
                 else if (GuestSetup.SignInMode() == 2)
                 {
                     state.Text = "Trial ended";
@@ -285,23 +303,23 @@ internal sealed class Manager : Form
         catch (Exception e)
         {
             state.ForeColor = warning;
-            state.Text = "Trial unavailable";
+            state.Text = "Setup unavailable";
             help.Text = e.Message;
             return;
         }
-        state.Text = "Try one automatic sign-in";
-        help.Text = "Setup turns on Windows restart sign-in (ARSO) for your account and saves an encrypted password for one fallback attempt.";
+        state.Text = "Set up automatic sign-in";
+        help.Text = "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall.";
         Controls["accountLabel"].Text = "Signed-in Windows account";
         field.Text = "&Windows password  (never enter a Windows Hello PIN)";
         Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;
         Controls["updateLabel"].Visible = true;
         Controls["updateLabel"].Height = 58;
-        Controls["updateLabel"].Text = "Keep this EXE for normal or Safe Mode removal. Safe Mode requires your account password. A Windows version change cancels the attempt.";
+        Controls["updateLabel"].Text = "The app can sign in even when ARSO is off. A Windows version change pauses the app. Keep this EXE to uninstall, including in Safe Mode.";
         secondary.Text = "Test on next boot";
-        secondary.BackColor = blue;
-        secondary.ForeColor = Color.White;
-        secondary.Left = primary.Right - secondary.Width;
         secondary.Visible = canTest = true;
+        primary.BackColor = blue;
+        primary.Text = "Enable every boot";
+        primary.Visible = primary.Enabled = true;
     }
 #endif
 
@@ -362,7 +380,7 @@ internal sealed class Manager : Form
         if (Recovery.SafeMode) return;
         var account = (GuestAccount)accounts.SelectedItem;
 #if OWNER_TRIAL
-        if (!canTest || !once || installed) return;
+        if (!canTest || installed) return;
         var mode = UpdateMode.PauseAny;
 #else
         var mode = (UpdateMode)updates.SelectedIndex;

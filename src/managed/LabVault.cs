@@ -21,9 +21,10 @@ public static class LabVault
     public static void Enrol(SecureString password)
     {
 #if OWNER_TRIAL
-        if (OwnerTrial.Current().Sid != GuestSetup.AccountSid() || GuestSetup.SignInMode() != 1 ||
+        int mode = GuestSetup.SignInMode();
+        if (OwnerTrial.Current().Sid != GuestSetup.AccountSid() || (mode != 0 && mode != 1) ||
             password.Length < 1 || password.Length > Limit || File.Exists(Bench.Root + "armed"))
-            throw new InvalidOperationException("The trial account or installation changed.");
+            throw new InvalidOperationException("The account or installation changed.");
 #else
         if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
             Environment.UserName != "LabUser" || password.Length < 1 || password.Length > Limit ||

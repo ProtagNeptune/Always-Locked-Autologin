@@ -3,7 +3,8 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
-                    'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy')][string]$Case='full',
+                    'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy',
+                    'owneralways','owneroff','ownerpower','ownerhybrid','ownerend')][string]$Case='full',
       [switch]$Restart)
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
@@ -24,7 +25,7 @@ $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
-$enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy'
+$enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways'
 $preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
             [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Read-OptOut {
@@ -326,9 +327,10 @@ try {
     if ($enrolling) {
         Require ($ui['account'].Text -eq $testName -and !$ui['account'].Enabled -and
                  $ui['account'].Items.Count -eq 1 -and $ui['password'].UseSystemPasswordChar -and
-                 !$ui['updates'].Visible -and !$ui['primary'].Visible -and
-                 $ui['secondary'].Visible -and $ui['secondary'].Text -eq 'Test on next boot') 'Trial controls'
-        Press secondary (New-TestPassword)
+                 !$ui['updates'].Visible -and $ui['primary'].Visible -and $ui['primary'].Text -eq 'Enable every boot' -and
+                 $ui['secondary'].Visible -and $ui['secondary'].Text -eq 'Test on next boot') 'Setup controls'
+        $every=$Case -eq 'owneralways'
+        if ($every) { Press primary (New-TestPassword) } else { Press secondary (New-TestPassword) }
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
                  $originalOptOut -eq (Read-OptOut) -and
                  (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Wrong password changed settings'
@@ -338,9 +340,10 @@ try {
         while ($form.Visible -and !(Test-Path "$dir\armed") -and $wait.Elapsed.TotalMinutes -lt 5) { Pump 500 }
         Pump 1200
         Check-Enabled
-        Require ($ui['status'].Text -eq 'One-boot trial ready' -and !$ui['password'].Visible -and
+        $title=if ($every) { 'Enabled on every boot' } else { 'One-boot trial ready' }
+        Require ($ui['status'].Text -eq $title -and !$ui['password'].Visible -and
                  !$ui['password'].TextLength -and $ui['remove'].Visible -and !$ui['primary'].Visible -and
-                 !$ui['secondary'].Visible -and (Get-ItemProperty $config).SignInMode -eq 1 -and
+                 !$ui['secondary'].Visible -and (Get-ItemProperty $config).SignInMode -eq [int](!$every) -and
                  [IO.File]::ReadAllText("$dir\TestSid",[Text.Encoding]::Unicode) -eq
                  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'Unexpected trial state'
         $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
@@ -349,8 +352,8 @@ try {
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
-        if ($Case -eq 'ownerplan') {
-            Report 'PASS ownerplan ready'
+        if ($Case -in 'ownerplan','owneralways') {
+            Report "PASS $Case ready"
             $Restart=$true
         }
         if ($Case -eq 'ownerreset') {
@@ -361,6 +364,32 @@ try {
         if ($Case -eq 'ownermenu') {
             Report 'PASS ownermenu ready'
             return
+        }
+    } elseif ($Case -in 'owneroff','ownerpower','ownerhybrid','ownerend') {
+        Check-Enabled
+        $settings=Get-ItemProperty $config
+        $boot=$settings.RecurringBoot
+        Require ($ui['status'].Text -eq 'Enabled on every boot' -and $ui['remove'].Visible -and
+                 !$ui['password'].Visible -and !$ui['primary'].Visible -and !$ui['secondary'].Visible -and
+                 $settings.SignInMode -eq 0 -and $null -eq $settings.TrialBoot -and
+                 $boot.Count -eq 4 -and [long]$boot[3] -gt 0) 'Recurring state missing'
+        if ($Case -eq 'owneroff') {
+            Require ($boot[2] -eq '320') 'Windows did not prepare sign-in'
+            # Turn off the account switch in Settings in the guest before this step.
+            $Restart=$true
+        } else {
+            Require ($boot[2] -eq '0') 'Unexpected handoff after opting out'
+        }
+        Require ((Read-OptOut) -eq 1) 'Expected the Windows account switch to stay off'
+        $latest=Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Boot';Id=27} -MaxEvents 1
+        Require ($latest.RecordId -eq [long]$boot[0] -and
+                 $latest.TimeCreated.ToUniversalTime().Ticks -eq [long]$boot[3]) 'Service used stale boot evidence'
+        Report "verified boot=$($latest.RecordId) type=$($latest.Properties[0].Value)"
+        Report "every decision=$($boot[2]) boot=$($boot[0]) opt-out=1 armed"
+        if ($Case -eq 'ownerend') {
+            Remove-Manager
+            Require ((Read-OptOut) -eq 1 -and (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal failed'
+            Report 'PASS every removed and account ARSO off'
         }
     } elseif ($Case -in 'ownerremove','ownersafe') {
         Require ($ui['status'].Text -eq 'Trial ended' -and $ui['remove'].Visible -and
@@ -517,6 +546,7 @@ try {
     Pump 6500
     $form.Close()
     $shutdown=if ($Case -eq 'ownerplain') { '/r /t 0' }
+              elseif ($Case -eq 'ownerhybrid') { '/s /hybrid /t 2' }
               elseif ($Restart -or $Case -eq 'ownerpolicy') { '/g /t 2' } else { '/s /t 2' }
     Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -WindowStyle Hidden -ArgumentList $shutdown
 } catch {

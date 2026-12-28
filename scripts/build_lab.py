@@ -143,7 +143,7 @@ def main():
     parser.add_argument("--output", type=Path, help="New QEMU .img outside the repository. Optional for --owner-trial.")
     parser.add_argument("--manager", type=Path, help="Export the single-file manager to a new .exe")
     parser.add_argument("--owner-trial", action="store_true",
-                        help="Build the Windows one-boot trial for the signed-in administrator.")
+                        help="Build the Windows manager for the signed-in administrator (one boot or every boot).")
     parser.add_argument("--frozen-watch", action="store_true",
                         help="Fault injection media only. Freeze the service at the first health check.")
     args = parser.parse_args()
@@ -183,9 +183,9 @@ def main():
         with output.open("xb") as stream:
             stream.write(disk)
     if not output:
-        print("Created the standalone Windows trial manager.")
+        print("Created the standalone Windows manager.")
     elif args.owner_trial:
-        print("Created the Windows trial manager and QEMU media. Run the tests in a disposable guest.")
+        print("Created the Windows manager and QEMU media. Run the tests in a disposable guest.")
     else:
         print("Created test media. Enrol a disposable account inside the offline guest.")
 
