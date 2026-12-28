@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Diagnostics.Eventing.Reader;
 using Microsoft.Win32;
 
 internal enum UpdateMode { PauseAny, PauseBuild, Continue, Uninstall }
@@ -9,6 +10,43 @@ internal static class Compatibility
 {
     const string Windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     const string Lab = @"SOFTWARE\HomeRecoveryLab";
+
+    static EventLogReader BootEvents()
+    {
+        return new EventLogReader(new EventLogQuery("System", PathType.LogName,
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27]]")
+            { ReverseDirection = true });
+    }
+
+    internal static long LastBoot()
+    {
+        using (var reader = BootEvents())
+        using (var latest = reader.ReadEvent())
+        {
+            if (latest == null || !latest.RecordId.HasValue)
+                throw new InvalidOperationException("No boot record. Cannot schedule a trial.");
+            return latest.RecordId.Value;
+        }
+    }
+
+    // A boot without a provider must not defer the trial until a later boot.
+    internal static bool ValidAttempt()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+        {
+            var mode = key.GetValue("SignInMode") as int?;
+            if (mode == 0) return key.GetValue("TrialBoot") == null;
+            if (mode != 2) return false;
+            var baseline = key.GetValue("TrialBoot") as long?;
+            using (var reader = BootEvents())
+            using (var current = reader.ReadEvent())
+            using (var previous = reader.ReadEvent())
+                return baseline.HasValue && current != null && previous != null &&
+                       previous.RecordId == baseline && current.RecordId > baseline &&
+                       (Convert.ToInt32(current.Properties[0].Value) == 0 ||
+                        Convert.ToInt32(current.Properties[0].Value) == 1);
+        }
+    }
 
     static Version Read(RegistryKey key)
     {

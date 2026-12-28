@@ -45,6 +45,12 @@ static class Bench
                 }
                 catch
                 {
+                    // Booting without the lab serial device is supported.
+                    if (n == 0)
+                    {
+                        try { if (Array.IndexOf(SerialPort.GetPortNames(), "COM1") < 0) return; }
+                        catch { return; }
+                    }
                     Thread.Sleep(30);
                 }
             }

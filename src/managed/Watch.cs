@@ -185,6 +185,30 @@ class Watch : ServiceBase
                    " state=" + LabSession.State(sid));
     }
 
+    // Reply from the watchdog loop itself. A separate responder would mask a
+    // blocked watchdog. Never reuse an earlier request or readiness report.
+    static string lastCheck;
+    static void CheckBackup()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab\service.ok", true))
+        {
+            if (key == null) return;
+            string check = key.GetValue("Request") as string;
+            if (String.IsNullOrEmpty(check) || check == lastCheck) return;
+            lastCheck = check;
+#if FROZEN_WATCH_TEST
+            // Dedicated fault build only. The SCM and ready PID remain live.
+            Bench.Note("Watch test frozen at request");
+            Thread.Sleep(Timeout.Infinite);
+#endif
+            bool ok = false;
+            try { ok = Compatibility.ValidAttempt() && GuestSetup.BackupReady(); }
+            catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
+            key.SetValue("Reply", ok ? check : "!" + check);
+            if (!ok) Bench.Note("Watch backup unavailable");
+        }
+    }
+
     static void Loop()
     {
 
@@ -231,7 +255,10 @@ class Watch : ServiceBase
                 if (n == 1 && bootRecord == 0)
                     NewHybridBoot(id);
                 if (n == 1 && id > 0 && user == "empty")
+                {
                     CheckRequest(id, ref verified, ref signedout);
+                    CheckBackup();
+                }
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {
                     if (locked == id && state == 0)

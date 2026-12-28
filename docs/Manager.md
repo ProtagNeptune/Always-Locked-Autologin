@@ -17,7 +17,17 @@ The build produces the standalone x64 executable and a 16 MiB test drive with an
 1. Make a new writable copy of the clean HomeLab image. Keep the network off and attach the test drive read-only. Skip the original `prep.ps1` installation.
 2. Keep the local administrator `LabUser` for recovery. Use a separate, enabled local account with a disposable password. The manager never creates a user.
 3. Keep a copy of `Manager.exe` on the guest disk for recovery. As the recovery administrator, open the EXE inside the guest and approve elevation. Choose the local account and enter its Windows password. Never use a personal password or a Windows Hello PIN.
-4. Choose **Install and enable**. After Windows verifies the password, wait for **Enabled** and restart the guest. The usual Startup entries should run behind the Windows lock screen.
+4. Choose **Test on next boot** for a trial or **Install and enable** for every boot. Wait for **One-boot trial ready** or **Enabled**. Restart the guest.
+
+## One-boot trial
+
+The trial installs the same components as the recurring option. Windows can attempt automatic sign-in on the next boot. Each later boot requires manual sign-in. This choice remains available after you disable automatic sign-in.
+
+Open the manager before restarting to cancel with **Disable**. You can also enter the password and choose **Enable every boot** to switch to recurring sign-in.
+
+The provider records the attempt as spent before it reads the password or blocks input. It then tries to delete the encrypted password file before returning to Windows. A crash or file error can leave the file on disk. Check the manager after a trial. **Trial ended** means that automatic sign-in is off. Choose **Disable** if the manager reports a remaining password.
+
+The trial leaves the service, sign-in components and policy changes installed. To restore the original settings, use **Uninstall**. If the manager shows **Removal needed**, uninstall before trying another installation.
 
 ## Manage an installation
 
@@ -29,7 +39,7 @@ The build produces the standalone x64 executable and a 16 MiB test drive with an
 | Update and enable | Resume after Windows rejected the saved password. |
 | Uninstall | Review what will change, then confirm removal or cancel. Keep the local account, files and Startup entries. |
 
-An incorrect password in the manager leaves the current configuration alone. If the account password changes elsewhere, Windows can reject the saved copy during boot. The provider then asks the input helper to release the keyboard and mouse and marks the installation **Paused**.
+An incorrect password in the manager leaves the current configuration alone. If the account password changes elsewhere, Windows can reject the saved copy during boot. The provider then asks the input helper to release the keyboard and mouse. A trial ends after that attempt. On recurring sign-in the manager shows **Paused**.
 
 1. Dismiss the error with Enter. If the test tile stays selected, choose **Sign-in options** (**Options de connexion**) and select the key icon.
 2. Use the current password for manual sign-in, or select the separate recovery administrator.
@@ -72,7 +82,7 @@ The [Safe Mode removal code](../src/managed/Recovery.cs) checks the guest firmwa
 
 ## Repeat the automated tests
 
-Run [trial.ps1](../tests/qemu/trial.ps1) from the test drive in elevated Windows PowerShell **inside the guest only**. The script generates a temporary password, creates a standard account and adds independent Run and Startup probes. These fixtures belong to the test and stay on the disposable disk. The script drives the real form controls in the PowerShell process and reports events on COM1. It shuts the guest down after a successful test.
+Run [trial.ps1](../tests/qemu/trial.ps1) from the test drive in elevated Windows PowerShell **inside the guest only**. The script drives the form controls and reports events on COM1. Most setup cases generate a temporary password and add independent Run and Startup probes. The `solo`, `profile` and `personal` cases ask for a disposable 18-digit password at a masked prompt. The default action after setup is a full shutdown. Add `-Restart` for a Windows restart with `shutdown /g`.
 
 | Argument | Starting point | Test |
 | --- | --- | --- |
@@ -80,6 +90,13 @@ Run [trial.ps1](../tests/qemu/trial.ps1) from the test drive in elevated Windows
 | `stale` | Clean copy | Change the Windows password after setup. Boot twice and check for only one rejected automatic attempt. |
 | `recover` | Paused installation | Open the paused manager, set a fresh test password in Windows and update the saved copy. |
 | `watch` | Clean copy | Leave the watchdog on manual start. The next boot should wait for manual sign-in. |
+| `once` | Clean copy | Allow Windows restart sign-on, select the trial and check the warning for a damaged script. Restore the script before boot. |
+| `spent` | Recovery account after the trial | Check the spent state, password removal and policy restoration after uninstall. |
+| `broken` | Clean copy | Remove one backup script after setup. Check that the next boot requires manual sign-in. |
+| `damagedsafe` | Recovery account after `broken` | Remove the helper and primary account identifier. Copy the manager and request one Safe Mode boot. |
+| `solo` | Clean copy | Install without the test probes. Detach the media and serial port before booting again. |
+| `profile` | Clean copy | Create a local administrator and prepare the startup probes. Sign in as TestDesk, set a disposable PIN and sign out. |
+| `personal` | Recovery account after `profile`, with the app disc | Install the app and create a personal Startup shortcut using the Windows AppsFolder. |
 | `remove` | Managed copy | Cancel once, then confirm removal. Boot again to check for manual sign-in. |
 | `safe` | Clean copy | Run the full sequence, save the original settings and prepare a one-time minimal Safe Mode boot. |
 | `verify` | Normal boot after Safe Mode removal | Compare the guest settings with the saved baseline. |
@@ -90,7 +107,7 @@ Run [trial.ps1](../tests/qemu/trial.ps1) from the test drive in elevated Windows
 | `damage`, `interrupt` | Clean copy | Remove an installation with missing files and a damaged vault. The second case also interrupts restoration. |
 | `revision`, `major`, `continue`, `auto`, `unknown`, `safechange` | Clean copy | Change the saved version for a boot test. The last case also selects Safe Mode once. |
 
-After setup, capture a separate serial log for each boot. The probes label the selected account `LabSeat` in the logs even when the account name differs. Check a successful boot with `.\scripts\lab.ps1 verify --require-vault --boots 1 $Log`. Keep the disk and firmware together. Discard writable test copies when finished.
+The probes label the selected account `LabSeat` in the logs even when the account name differs. For recurring sign-in, capture a separate serial log for each boot. Check a successful boot with `.\scripts\lab.ps1 verify --require-vault --boots 1 $Log`. For a [trial and manual recovery](../tests/qemu/README.md#trial-and-recovery), keep both boots in one log and use `.\scripts\lab.ps1 verify --trial $Log`. Keep the disk and firmware together. Discard writable test copies when finished.
 
 ## What we observed
 
@@ -140,4 +157,4 @@ All four boots passed the log checker with `--require-vault`. We confirmed a typ
 
 ### Test limits
 
-These are individual measurements. The crash test used a sudden QEMU reset. We used the two probes in place of T3 Code. We did not test a live thread, a Microsoft account or a PIN with the manager.
+These are individual measurements. The crash test used a sudden QEMU reset. We used two probes for these four boots. A [later test with T3 Code and Windows Hello](TrialTests.md#t3-code-and-windows-hello) confirmed that a PIN unlocked the same local session. We kept live threads and Microsoft accounts out of the guest.

@@ -17,7 +17,7 @@ internal sealed class Manager : Form
     readonly ComboBox updates = new ComboBox();
     readonly TextBox password = new TextBox();
     readonly Button primary = new Button(), secondary = new Button(), uninstall = new Button();
-    bool busy, confirming, installed;
+    bool busy, confirming, installed, canTest;
 
     [STAThread]
     static void Main()
@@ -91,9 +91,10 @@ internal sealed class Manager : Form
         }
         primary.ForeColor = Color.White;
         uninstall.ForeColor = warning;
-        primary.Click += delegate { Submit(); };
+        primary.Click += delegate { Submit(false); };
         secondary.Click += delegate {
             if (confirming) RefreshState();
+            else if (canTest) Submit(true);
             else Run("Disabling automatic sign-in...", GuestSetup.Disable);
         };
         uninstall.Click += delegate { Confirm(); };
@@ -136,7 +137,8 @@ internal sealed class Manager : Form
         feedback.Text = "";
         bool paused = complete && (GuestSetup.Marked("paused") ||
                       (GuestSetup.Marked("armed") && decision != Decision.Allow));
-        bool active = complete && !paused && GuestSetup.Marked("armed");
+        int launch = complete ? GuestSetup.SignInMode() : -1;
+        bool active = complete && !paused && GuestSetup.Marked("armed") && (launch == 0 || launch == 1);
         bool rejected = complete && GuestSetup.Marked("rejected");
         accounts.Items.Clear();
         foreach (var account in GuestSetup.Accounts())
@@ -147,13 +149,15 @@ internal sealed class Manager : Form
         primary.BackColor = blue;
         primary.Enabled = accounts.SelectedIndex >= 0;
         uninstall.Visible = installed;
-        secondary.Visible = active || rejected || (complete && GuestSetup.Marked(@"Store\seat.bin"));
-        secondary.Text = "Disable";
+        canTest = primary.Enabled && !active && !rejected && !paused && !GuestSetup.Marked(@"Store\seat.bin");
+        secondary.Visible = canTest || active || rejected || (complete && GuestSetup.Marked(@"Store\seat.bin"));
+        secondary.Text = canTest ? "Test on next boot" : "Disable";
         password.Visible = field.Visible = primary.Enabled;
         Controls["updateLabel"].Visible = updates.Visible = primary.Enabled;
-        primary.Text = !installed ? "Install and enable" : active ? "Save changes" :
+        primary.Text = !installed ? "Install and enable" : active && launch == 1 ? "Enable every boot" :
+                       active ? "Save changes" :
                        rejected ? "Update and enable" : paused ? "Re-enable" : "Enable";
-        AcceptButton = primary;
+        AcceptButton = canTest ? secondary : primary;
         state.ForeColor = ink;
         if (!primary.Enabled)
         {
@@ -164,7 +168,19 @@ internal sealed class Manager : Form
         else if (!installed)
         {
             state.Text = "Set up automatic sign-in";
-            help.Text = "Install the service and sign-in components. On each boot, Windows will start your usual apps and request a lock.";
+            help.Text = "Test one boot or enable every boot. Both options install the service and request a lock after sign-in.";
+        }
+        else if (active && launch == 1)
+        {
+            state.Text = "One-boot trial ready";
+            help.Text = "The next boot gets one attempt. Later boots require manual sign-in. Disable cancels the trial.";
+            AcceptButton = null;
+        }
+        else if (!active && !paused && launch == 2)
+        {
+            state.Text = "Trial ended";
+            help.Text = canTest ? "Windows now waits for manual sign-in. Test again, enable every boot or uninstall."
+                                : "Automatic sign-in is off. Choose Disable to remove the remaining saved password, or uninstall.";
         }
         else if (paused)
         {
@@ -240,7 +256,7 @@ internal sealed class Manager : Form
         }
     }
 
-    void Submit()
+    void Submit(bool once)
     {
         if (confirming) { Run("Restoring guest settings...", GuestSetup.Remove); return; }
         if (Recovery.SafeMode) return;
@@ -255,7 +271,7 @@ internal sealed class Manager : Form
             return;
         }
         Run("Checking the password and configuring the service...", delegate {
-            using (secret) GuestSetup.Enable(account, secret, mode);
+            using (secret) GuestSetup.Enable(account, secret, mode, once);
         });
     }
 

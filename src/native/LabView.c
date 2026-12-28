@@ -36,6 +36,7 @@ static WCHAR labUser[257];
 static LONG hybridGrant;
 static DWORD grantedAt;
 static HANDLE inputCancel;
+static BOOL trialAttempt;
 
 // Keep in sync with Compatibility.cs. Never trust a previous service start
 // (Fast Startup can preserve one). Missing or malformed data always denies.
@@ -59,17 +60,48 @@ static BOOL versionValues(LPCWSTR path, DWORD *build, DWORD *revision)
                          revision, &size) && *revision <= 0x7fffffffU;
 }
 
-static BOOL allowed(void)
+static int signInMode(void)
+{
+    DWORD mode, size = sizeof(mode);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"SignInMode",
+                     RRF_RT_REG_DWORD, NULL, &mode, &size) || mode > 2)
+        return -1;
+    return (int)mode;
+}
+
+static BOOL allowed(int expected)
 {
     LPCWSTR config = L"SOFTWARE\\HomeRecoveryLab";
     DWORD build, revision, saved, previous, mode, size = sizeof(mode);
-    if (!exists(LAB L"armed") ||
+    if (expected < 0 || signInMode() != expected || exists(LAB L"armed") != (expected != 2) ||
         GetFileAttributesW(LAB L"paused") != INVALID_FILE_ATTRIBUTES ||
         !versionValues(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", &build, &revision) ||
         !versionValues(config, &saved, &previous) ||
         RegGetValueW(HKEY_LOCAL_MACHINE, config, L"UpdateMode", RRF_RT_REG_DWORD, NULL, &mode, &size))
         return FALSE;
     return mode == 2 || (mode <= 3 && build == saved && (mode == 1 || revision == previous));
+}
+
+static BOOL canOffer(void)
+{
+    int mode = signInMode();
+    return (mode == 0 || mode == 1) && allowed(mode);
+}
+
+// Persist the spent state before opening the password file or blocking input.
+// The volatile boot marker has already selected a single caller.
+static BOOL consumeTrial(void)
+{
+    HKEY key;
+    DWORD spent = 2;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", 0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
+        return FALSE;
+    BOOL ok = signInMode() == 1 &&
+              !RegSetValueExW(key, L"SignInMode", 0, REG_DWORD, (const BYTE *)&spent, sizeof(spent)) &&
+              !RegFlushKey(key);
+    RegCloseKey(key);
+    return ok && DeleteFileW(LAB L"armed") && allowed(2);
 }
 
 // Fast Startup can keep used.once alive. A fresh request belongs to this
@@ -172,6 +204,41 @@ static BOOL watchRunning(void)
            !RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Process",
                          RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, NULL, &pid, &size) &&
            pid == status.dwProcessId;
+}
+
+static BOOL checkWatch(DWORD timeout)
+{
+    GUID token;
+    WCHAR request[40], reply[41];
+    HKEY key;
+    if (!watchRunning() || FAILED(CoCreateGuid(&token)) || !StringFromGUID2(&token, request, 40) ||
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", 0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
+        return FALSE;
+    BOOL ok = FALSE;
+    DWORD start = GetTickCount();
+    if (!RegSetValueExW(key, L"Request", 0, REG_SZ, (const BYTE *)request,
+                        (lstrlenW(request) + 1) * sizeof(WCHAR)))
+    {
+        while (GetTickCount() - start < timeout)
+        {
+            DWORD size = sizeof(reply);
+            if (!RegGetValueW(key, NULL, L"Reply", RRF_RT_REG_SZ, NULL, reply, &size))
+            {
+                if (!lstrcmpW(request, reply))
+                {
+                    ok = watchRunning();
+                    break;
+                }
+                if (*reply == L'!' && !lstrcmpW(request, reply + 1))
+                    break;
+            }
+            Sleep(20);
+        }
+    }
+    RegCloseKey(key);
+    record("Trial", "watch_ok", ok);
+    return ok;
 }
 
 static void note(const char *event, DWORD value)
@@ -405,36 +472,12 @@ static BOOL startHelpers(void)
     return FALSE;
 }
 
-static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
-                                         CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out, LPWSTR *msg,
-                                         CREDENTIAL_PROVIDER_STATUS_ICON *icon)
+static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
+                             CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
 {
-    if (!response || !out)
-        return E_POINTER;
-    *response = CPGSR_NO_CREDENTIAL_FINISHED;
-    *out = (CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION){0};
-    if (msg)
-        *msg = NULL;
-    if (icon)
-        *icon = CPSI_NONE;
-    int c = caseNum();
-    if (!offer || c != 1 || !allowed())
-        return S_OK;
-    offer = FALSE;
-    DWORD granted = (DWORD)InterlockedExchange(&hybridGrant, 0);
-    if (granted)
-    {
-        if (GetTickCount() - grantedAt >= 7000 || WTSGetActiveConsoleSessionId() != granted ||
-            automaticSession(granted))
-            return S_OK;
-    }
-    else if (!mark(LAB L"used.once"))
-        return S_OK;
-    record("Trial", "once", c);
-
     for (int j = 0; j < 320 && !watchRunning(); j++)
         Sleep(25);
-    if (!watchRunning() || !allowed())
+    if (!allowed(expected) || !checkWatch(3500))
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -465,14 +508,14 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     // Publish only when ready to submit.
-    if (!ready || !watchRunning() || !allowed() || !startHelpers() || !watchRunning() ||
-        !allowed() || !beginAttempt())
+    if (!ready || !watchRunning() || !allowed(expected) || !startHelpers() || !checkWatch(1800) ||
+        !allowed(expected) || !beginAttempt())
     {
         cancelAttempt();
         finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
         CoTaskMemFree(buf);
-        record("Trial", "cancelled", c);
+        record("Trial", "cancelled", 1);
         return S_OK;
     }
     out->clsidCredentialProvider = cls;
@@ -480,8 +523,53 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     out->cbSerialization = at;
     out->rgbSerialization = buf;
     *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
-    record("Trial", "submitted", c);
+    record("Trial", "submitted", 1);
     return S_OK;
+}
+
+static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
+                                         CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out, LPWSTR *msg,
+                                         CREDENTIAL_PROVIDER_STATUS_ICON *icon)
+{
+    if (!response || !out)
+        return E_POINTER;
+    *response = CPGSR_NO_CREDENTIAL_FINISHED;
+    *out = (CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION){0};
+    if (msg)
+        *msg = NULL;
+    if (icon)
+        *icon = CPSI_NONE;
+    int mode = signInMode();
+    if (!offer || caseNum() != 1 || (mode != 0 && mode != 1) || !allowed(mode))
+        return S_OK;
+    offer = FALSE;
+    DWORD granted = (DWORD)InterlockedExchange(&hybridGrant, 0);
+    if (granted)
+    {
+        if (GetTickCount() - grantedAt >= 7000 || WTSGetActiveConsoleSessionId() != granted ||
+            automaticSession(granted))
+            return S_OK;
+    }
+    else if (!mark(LAB L"used.once"))
+        return S_OK;
+    record("Trial", "once", 1);
+    trialAttempt = mode == 1;
+    if (trialAttempt)
+    {
+        if (!consumeTrial())
+        {
+            record("Trial", "consume_error", 1);
+            return S_OK;
+        }
+        record("Trial", "spent", 1);
+    }
+    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, response, out);
+    if (trialAttempt)
+    {
+        BOOL removed = DeleteFileW(LAB L"Store\\seat.bin") || GetLastError() == ERROR_FILE_NOT_FOUND;
+        record("Trial", "forgotten", removed);
+    }
+    return hr;
 }
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
@@ -494,7 +582,8 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
     {
         cancelAttempt();
         finishInputAttempt(TRUE);
-        if (!MoveFileExW(LAB L"armed", LAB L"rejected", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        if (!trialAttempt &&
+            !MoveFileExW(LAB L"armed", LAB L"rejected", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
             && !DeleteFileW(LAB L"armed"))
             record("Trial", "pause_error", GetLastError());
     }
@@ -613,7 +702,7 @@ static HRESULT WINAPI describe(View *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_DESCR
 static HRESULT WINAPI count(View *x, DWORD *n, DWORD *index, BOOL *automatic)
 {
     int c = caseNum();
-    offer = c == 1 && allowed() &&
+    offer = c == 1 && canOffer() &&
             (!exists(LAB L"used.once") || hybridGrant || checkHybrid());
     if (c > 0)
         record("Trial", "offer", offer);

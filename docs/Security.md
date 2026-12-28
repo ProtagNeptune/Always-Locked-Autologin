@@ -2,7 +2,7 @@
 
 ## How automatic sign-in works
 
-1. The [credential provider](../src/native/LabView.c) checks whether it can offer one automatic sign-in on this boot. It waits for the watchdog service and loads the encrypted password. If either check fails, it leaves Windows at manual sign-in.
+1. The [credential provider](../src/native/LabView.c) checks whether it can offer one automatic sign-in on this boot. It waits for a reply from the watchdog service before loading the encrypted password. If either check fails, it leaves Windows at manual sign-in.
 2. The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input. The provider waits for the helper to report that Windows accepted the request before submitting the password.
 3. Two other helpers can request a lock. The [watchdog service](../src/managed/Watch.cs) checks for both a Windows lock notification and a locked session state.
 4. The [sign-in script](../src/managed/Entry.cs) can request a backup lock. It waits for confirmation before letting Explorer start the desktop. Windows then runs the usual startup entries.
@@ -27,7 +27,17 @@ Windows can release the block earlier. [Microsoft documents two cases](https://l
 
 Two helpers can request a lock. The sign-in script can also request one. The service requests sign-out if the automatic session remains unlocked for 10 seconds after it detects sign-in. The script separately requests sign-out after 20 seconds without confirmation. These safeguards depend on the helpers, service and script running. Actual timings can vary.
 
-The [earlier recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. That build still submitted a password. The provider now checks that Windows reports a running service and that its process ID matches the one that reported readiness. It checks before starting the helpers and again before submission. This cannot detect a hung service or prevent it from stopping after the check.
+The [earlier recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. The provider checks the running service's process ID and requests two separate replies from its main loop. Each request carries a new identifier. The first reply has a 3.5 second deadline. The second has a 1.8 second deadline after the helpers start. A missing or negative reply cancels the attempt. The service can still stop or freeze after the last reply.
+
+Before each reply, the service checks the script assignment, both copies of the script, the hash of the backup executable and both policies. This can detect missing files and accidental changes. An administrator can change the stored hash as well as the file.
+
+## One-boot trial
+
+The manager saves the latest Kernel-Boot event 27 record number when it schedules the trial. A trial requires a full or Fast Startup boot whose preceding boot record matches the saved number. Missing or inconsistent evidence prevents submission. This relies on the event history Windows supplies. It cannot count a reset that Windows did not record.
+
+The provider first claims the ordinary per-boot attempt. It then changes the trial setting from pending to spent, flushes the registry key and removes the activation file. It requires all three operations before checking the service or reading the password. A spent trial cannot offer another sign-in. This also applies after a password rejection or timeout.
+
+The provider requests deletion of the encrypted password file before returning to Windows. A crash or error can leave the file on disk. A boot that never reaches the provider can also leave a pending marker. Choose **Disable** to remove a remaining password or **Uninstall** for full removal. Neither action removes old snapshots.
 
 ## How the guest stores the password
 

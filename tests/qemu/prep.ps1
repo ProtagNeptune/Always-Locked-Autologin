@@ -70,6 +70,11 @@ try{
     New-ItemProperty $lab CurrentBuild -Value $current.CurrentBuild -PropertyType String | Out-Null
     New-ItemProperty $lab UBR -Value $current.UBR -PropertyType DWord | Out-Null
     New-ItemProperty $lab UpdateMode -Value 0 -PropertyType DWord | Out-Null
+    New-ItemProperty $lab SignInMode -Value 0 -PropertyType DWord | Out-Null
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $entryHash=[Convert]::ToBase64String($sha.ComputeHash([IO.File]::ReadAllBytes("$dir\Entry.exe"))) }
+    finally { $sha.Dispose() }
+    New-ItemProperty $lab EntryHash -Value $entryHash -PropertyType String | Out-Null
     foreach($name in 'RunLogonScriptSync','DisableAutomaticRestartSignOn'){New-ItemProperty -LiteralPath $policy -Name $name -PropertyType DWord -Value 1 -Force | Out-Null}
     $startup=[Environment]::GetFolderPath('CommonStartup')
     if(Test-Path "$startup\test.cmd"){Move-Item "$startup\test.cmd" "$dir\prior.txt"}

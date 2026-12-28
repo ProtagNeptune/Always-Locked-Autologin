@@ -1,7 +1,8 @@
 # Test fixture only. Run in elevated Windows PowerShell inside the disposable guest.
 param([ValidateSet('full','stale','watch','remove','recover','safe','verify','update','resume',
                     'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
-                    'safechange')][string]$Case='full')
+                    'once','spent','broken','safechange','damagedsafe','solo','profile','personal')][string]$Case='full',
+      [switch]$Restart)
 $ErrorActionPreference='Stop'
 if ($env:COMPUTERNAME -ne 'HomeLab' -or $env:USERNAME -ne 'LabUser' -or
     -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -65,6 +66,14 @@ function Press([string]$button,[string]$value='') {
     Report "$button $($controls['status'].Text) / $($controls['feedback'].Text)"
 }
 function New-TestPassword { 'Qe!' + [guid]::NewGuid().ToString('N') + '9' + [char]0xE9 }
+function Read-TestPassword {
+    Report 'Waiting for masked disposable account password'
+    $inputSecret=Read-Host 'Disposable test password' -AsSecureString
+    try { $value=[Net.NetworkCredential]::new('', $inputSecret).Password }
+    finally { $inputSecret.Dispose() }
+    Require ($value -match '^[0-9]{18}$') 'Expected a disposable 18 digit password'
+    return $value
+}
 function Change-TestPassword {
     $secret=New-TestPassword
     $secure=ConvertTo-SecureString $secret -AsPlainText -Force
@@ -90,6 +99,81 @@ function Install-Probes {
     $link=(New-Object -ComObject WScript.Shell).CreateShortcut("$startup\HomeLabTest.lnk")
     $link.TargetPath="$probe\Check.exe";$link.Arguments='startup';$link.Save()
     New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'HomeLabProbe' -PropertyType String -Value ('"'+$probe+'\Check.exe" run') | Out-Null
+}
+function Install-PersonalShortcut {
+    # Create new shell links inside the guest. The app ID comes from the
+    # Start menu entry. No host profile or shortcut is part of the image.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+public static class PersonalApp {
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int SHParseDisplayName(string name, IntPtr ctx, out IntPtr list, uint flags, IntPtr attrs);
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class Link {}
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLink {
+        void GetPath(); void GetIDList(); void SetIDList(IntPtr list);
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Key { public Guid fmt; public int id; }
+    [StructLayout(LayoutKind.Explicit, Size=24)] struct Value {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr text;
+    }
+    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Store {
+        void GetCount(); void GetAt(); void GetValue(); void SetValue(ref Key key, ref Value value); void Commit();
+    }
+    public static void Register(string path, string id) {
+        object file = new Link();
+        ((IPersistFile)file).Load(path,2);
+        var k = new Key {fmt=new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"),id=5};
+        var v = new Value {vt=31,text=Marshal.StringToCoTaskMemUni(id)};
+        try {
+            ((Store)file).SetValue(ref k, ref v);
+            ((Store)file).Commit();
+            ((IPersistFile)file).Save(path,true);
+        } finally { Marshal.FreeCoTaskMem(v.text); }
+    }
+    public static void Shortcut(string path,string id) {
+        IntPtr list;
+        Marshal.ThrowExceptionForHR(SHParseDisplayName(@"shell:AppsFolder\"+id,IntPtr.Zero,out list,0,IntPtr.Zero));
+        try {
+            object file = new Link();
+            ((IShellLink)file).SetIDList(list);
+            ((IPersistFile)file).Save(path,true);
+        } finally { Marshal.FreeCoTaskMem(list); }
+    }
+}
+'@
+    $targetSid=(Get-LocalUser -Name $testName).SID.Value
+    $profileDir=(Get-CimInstance Win32_UserProfile -Filter "SID='$targetSid' AND Loaded=FALSE").LocalPath
+    Require ($profileDir -like "$env:SystemDrive\Users\TestDesk*") 'Wrong profile'
+    $apps=Join-Path $profileDir 'AppData\Local\Programs'
+    $folder=Join-Path $profileDir 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
+    [IO.Directory]::CreateDirectory($folder) | Out-Null
+    $disc=Get-Item 'D:\T3CODE.ZIP','E:\T3CODE.ZIP' -ErrorAction SilentlyContinue | Select-Object -First 1
+    Require ($null -ne $disc) 'Missing application disc'
+    Report 'Extracting application files to the disposable profile'
+    [IO.Compression.ZipFile]::ExtractToDirectory($disc.FullName,$apps)
+    $app=Get-Item "$apps\program\T3 Code (Beta).exe"
+    $menu=Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'T3 Code (Beta).lnk'
+    $id='com.t3tools.t3code'
+    $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+    $shortcut.TargetPath=$app.FullName
+    $shortcut.WorkingDirectory=$app.DirectoryName
+    $shortcut.Save()
+    [PersonalApp]::Register($menu,$id)
+    $personal=Join-Path $folder 'T3 Code.lnk'
+    for ($i=0;$i -lt 12;$i++) {
+        try { [PersonalApp]::Shortcut($personal,$id);break }
+        catch { if($i -eq 11){throw};Start-Sleep -Seconds 2 }
+    }
+    $bytes=[IO.File]::ReadAllBytes($personal)
+    Require (([guid]::new([byte[]]$bytes[82..97])) -eq '4234d49b-0245-4df3-b780-3893943456e1' -and
+        !(Test-Path "$startup\T3 Code.lnk")) 'Expected an AppsFolder shortcut in personal Startup'
+    Report "T3 Code $($app.VersionInfo.ProductVersion) personal Startup AppsFolder link created"
 }
 function Test-RemovalRecovery {
     # Break only files created by the manager in this disposable installation.
@@ -151,17 +235,35 @@ try {
         Report 'PASS normal boot after removal restored baseline with no retired files'
         return
     }
-    if ($Case -notin 'remove','recover','resume') {
+    if ($Case -eq 'personal') {
+        Require (!(Test-Path $dir) -and (Test-Path "$probe\Gauge.exe") -and (Get-Service BenchGauge) -and
+                 (Get-LocalUser $testName).Enabled) 'Prepare the profile fixture first'
+        Install-PersonalShortcut
+        New-Item "$probe\personal" -ItemType File | Out-Null
+        $before=Snapshot
+        [IO.File]::WriteAllText("$probe\baseline.json",$before)
+        $password=Read-TestPassword
+    } elseif ($Case -notin 'remove','recover','resume','spent','damagedsafe') {
         Require (!(Test-Path $dir) -and !(Test-Path $probe) -and !(Get-LocalUser $testName -EA SilentlyContinue)) 'Need fresh guest'
         $password=New-TestPassword
+        if ($Case -in 'profile','solo') { $password=Read-TestPassword }
         $secure=ConvertTo-SecureString $password -AsPlainText -Force
         try { $user=New-LocalUser -Name $testName -Password $secure -PasswordNeverExpires } finally { $secure.Dispose() }
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
-        if ($Case -eq 'admin') {
+        if ($Case -in 'admin','profile') {
             Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $user
             Report 'TestDesk added to Administrators'
         }
-        Install-Probes
+        if ($Case -ne 'solo') { Install-Probes }
+        else { New-Item -ItemType Directory -Path $probe | Out-Null }
+        if ($Case -in 'once','profile') {
+            New-ItemProperty $policy DisableAutomaticRestartSignOn -PropertyType DWord -Value 0 -Force | Out-Null
+            Report 'Windows automatic restart sign-on allowed before setup'
+        }
+        if ($Case -eq 'profile') {
+            Report 'PASS profile preparation. Sign in as TestDesk, set a disposable PIN and sign out.'
+            return
+        }
         if ($Case -eq 'admin' -and (Test-Path 'E:\T3CODE.ZIP')) {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             [IO.Compression.ZipFile]::ExtractToDirectory('E:\T3CODE.ZIP',$probe)
@@ -183,7 +285,20 @@ try {
     Pump 2500
     $ui=$form.Controls
     Report "opened $($ui['status'].Text)"
-    if ($Case -eq 'remove') {
+    if ($Case -eq 'spent') {
+        Require ($ui['status'].Text -eq 'Trial ended' -and !(Test-Path "$dir\armed") -and
+                 !(Test-Path "$dir\Store\seat.bin") -and (Get-ItemProperty $config).SignInMode -eq 2) 'Trial did not expire'
+        Remove-Manager
+        Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json") -and
+                 (Get-ItemProperty $policy).DisableAutomaticRestartSignOn -eq 0) 'Policy not restored'
+        Report 'PASS trial spent, password absent and original restart sign-on policy restored'
+    } elseif ($Case -eq 'damagedsafe') {
+        Require (!(Test-Path "$env:SystemRoot\System32\Repl\Imports\Scripts\observe.cmd")) 'No script damage'
+        Stop-Service BenchWatch
+        Remove-Item -LiteralPath "$dir\Helper.exe","$dir\TestSid"
+        Copy-Item -LiteralPath "$PSScriptRoot\Manager.exe" -Destination "$env:SystemDrive\Manager.exe"
+        Prepare-SafeBoot
+    } elseif ($Case -eq 'remove') {
         Remove-Manager
         Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal differs from baseline'
         Report "Retired files pending restart=$(@(Get-ChildItem "$env:ProgramFiles\ArsoLab-*.old" -Force).Count)"
@@ -224,9 +339,29 @@ try {
             Require ((Snapshot) -eq $before) 'Rollback changed baseline'
             Report 'PASS partial setup rolled back'
         }
-        Press primary $password
+        if ($Case -eq 'once') {
+            Require ($ui['secondary'].Text -eq 'Test on next boot') 'Trial unavailable'
+            Press secondary $password
+            Require ($ui['status'].Text -eq 'One-boot trial ready' -and
+                (Get-ItemProperty $config).SignInMode -eq 1) 'Trial did not arm'
+            $refresh=$form.GetType().GetMethod('RefreshState',[Reflection.BindingFlags]'Instance,NonPublic')
+            $scriptFile="$env:SystemRoot\System32\Repl\Imports\Scripts\observe.cmd"
+            $savedScript=[IO.File]::ReadAllBytes($scriptFile)
+            try {
+                [IO.File]::WriteAllText($scriptFile,'rem Damaged lab script')
+                $refresh.Invoke($form,$null)
+                Require ($ui['status'].Text -eq 'Removal needed' -and !$ui['primary'].Enabled) 'Damage not detected'
+                Report 'PASS damaged backup prevents enabling and offers removal'
+            } finally { [IO.File]::WriteAllBytes($scriptFile,$savedScript) }
+            $refresh.Invoke($form,$null)
+            Require ($ui['status'].Text -eq 'One-boot trial ready') 'Trial lost after restoration'
+        } else { Press primary $password }
         Check-Enabled
         Require (!(Get-SmbShare NETLOGON -EA SilentlyContinue)) 'Unexpected network share'
+        Require ((Get-ItemProperty $policy).DisableAutomaticRestartSignOn -eq 1) 'Competing sign-in policy'
+        if ($Case -eq 'broken') {
+            Remove-Item -LiteralPath "$env:SystemRoot\System32\Repl\Imports\Scripts\observe.cmd"
+        }
         $settings=Get-ItemProperty $config
         Report "Enabled on $($settings.CurrentBuild).$($settings.UBR) mode=$($settings.UpdateMode) NETLOGON absent"
         if ($Case -in 'damage','interrupt','stress') {
@@ -281,9 +416,11 @@ try {
     Report "PASS $Case"
     Pump 6500
     $form.Close()
-    Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -WindowStyle Hidden -ArgumentList '/s /t 2'
+    $shutdown=if ($Restart) { '/g /t 2' } else { '/s /t 2' }
+    Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -WindowStyle Hidden -ArgumentList $shutdown
 } catch {
-    Report "FAIL line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name)"
+    $cause=$_.Exception.GetBaseException()
+    Report "FAIL line=$($_.InvocationInfo.ScriptLineNumber) type=$($cause.GetType().Name) hr=$($cause.HResult)"
     throw
 } finally {
     $password=$null

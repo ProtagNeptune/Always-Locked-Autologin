@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import media, package_lab, package_manager
-from verify_boots import analyse, analyse_log, sessions
+from verify_boots import analyse, analyse_log, analyse_trial, sessions
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -33,6 +33,34 @@ TRACE = """12:00:00.000 Gauge ready
 
 
 class BootTests(unittest.TestCase):
+    def test_trial_requires_consumption_and_manual_recovery(self):
+        boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
+        trace = TRACE.replace("12:00:00.010", """12:00:00.001 Trial spent=1 pid=401
+12:00:00.002 Trial watch_ok=1 pid=401
+12:00:00.004 Trial vault_ready=1 pid=401
+12:00:00.010""").replace("12:00:00.020", """12:00:00.015 Trial watch_ok=1 pid=401
+12:00:00.020""").replace("12:00:00.040", """12:00:00.030 Trial forgotten=1 pid=401
+12:00:00.040""")
+        log = boot + trace + boot + """13:00:00.000 Gauge ready
+13:00:01.000 Trial offer=0 pid=182
+13:00:19.990 Gauge WTS=5 sid=1 user=other state=1
+13:00:20.000 Watch manual sid=1
+2026-01-01T13:02:12 QA PASS trial spent, password absent
+2026-01-01T13:02:13 QA PASS spent
+"""
+        self.assertTrue(analyse_trial(log)["pass"])
+        self.assertEqual(analyse_trial(log)["spent_before_submission_ms"], 19)
+        for before, after in [("Trial spent=1", "Trial spent=0"), ("forgotten=1", "forgotten=0"),
+                              ("watch_ok=1", "watch_ok=0"), ("vault_ready=1 pid=401", "vault_ready=1 pid=99"),
+                              ("Trial offer=0", "Input held=1"), ("manual sid=1", "manual sid=2"),
+                              ("00.010 Input held", "00.002 Input held"),
+                              ("00.004 Trial vault_ready", "00.017 Trial vault_ready"),
+                              ("user=other state=1", "user=LabSeat state=1"),
+                              ("Gauge WTS=7", "Gauge WTS=5 sid=1 user=other state=1\n12:00:02.201 Gauge WTS=7"),
+                              ("PASS spent", "FAIL spent"), (boot, "")]:
+            self.assertFalse(analyse_trial(log.replace(before, after))["pass"], before)
+        self.assertFalse(analyse_trial(log + "13:10:00.000 Trial submitted=1 pid=182")["pass"])
+
     def test_reset_stops_at_locked_shell(self):
         boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
         short = TRACE.split("2026-01")[0]
@@ -117,6 +145,18 @@ class BootTests(unittest.TestCase):
         trace = TRACE.split("12:00:35.000")[0]
         self.assertTrue(analyse(next(sessions(trace)))["pass"])
         self.assertFalse(self.check(trace)["pass"])
+
+    def test_personal_startup_counts_explorer_launches(self):
+        trace = TRACE.replace("Gauge ready", "Gauge ready\n12:00:00.001 App launch monitor ready")
+        trace = trace.replace("12:00:35.000", """12:00:34.905 App start pid=35 parent=26 sid=1 state=0
+12:00:34.990 App start pid=39 parent=35 sid=1 state=0
+12:00:35.000""")
+        self.assertTrue(self.check(trace)["pass"])
+        self.assertEqual(self.check(trace)["explorer_app_launches"], 1)
+        for old, new in [("parent=35", "parent=26"), ("parent=26", "parent=99"),
+                         ("monitor ready", "monitor error"), ("pid=35 parent", "pid=39 parent"),
+                         ("parent=26 sid=1 state=0", "parent=26 sid=1 state=1")]:
+            self.assertFalse(self.check(trace.replace(old, new))["pass"], old)
 
     def test_vault_checks(self):
         protected = TRACE.replace("12:00:00.010", "12:00:00.009 Trial vault_ready=1 pid=401\n12:00:00.010")

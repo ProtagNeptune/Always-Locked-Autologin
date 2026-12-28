@@ -9,7 +9,18 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 ## What can I do with the app?
 
-Open **Always Locked Autologin.exe** inside the test VM. Choose an existing local account, enter its Windows password and select **Install and enable**. The app installs the service and sign-in components. It leaves your Startup folder alone.
+Open **Always Locked Autologin.exe** inside the test VM. Choose a local test account and enter its Windows password. The app leaves your Startup folder alone.
+
+| What you want | Choose | What happens |
+| --- | --- | --- |
+| Try it once | **Test on next boot** | Windows can try once on the next boot. After that, you sign in manually. |
+| Use it on every boot | **Install and enable** | Windows can sign in once each time it starts. |
+
+Both choices install the service and sign-in components. The [one-boot trial](docs/Manager.md#one-boot-trial) counts the attempt before sending Windows the password. Even if sign-in fails, the trial cannot try again. It leaves the software installed. Choose **Uninstall** to restore the previous settings.
+
+The [standalone EXE worked without the test tools](docs/TrialTests.md#standalone-exe-without-a-serial-port). We removed the installer drive before starting Windows again.
+
+Setup turns off [Windows' own automatic restart sign-on](docs/TrialTests.md#windows-restart-sign-on) for the whole VM. **Uninstall** restored the original setting in both trials.
 
 Open the same EXE to update the saved password, disable automatic sign-in or uninstall. **Disable** deletes the saved password. **Uninstall** also removes the components and restores the settings changed during setup. Both keep your account and files.
 
@@ -34,7 +45,8 @@ These results come from the [earlier manager tests](docs/Manager.md#safe-mode-re
 
 **Startup apps ran while Windows was locked on all four boots.** Each time measures one run from sign-in to lock.
 
-- The [version-aware manager](docs/UpdateTests.md#administrator-account-and-t3-code) launched T3 Code while a local administrator session was locked. We did not test whether it resumed a live thread.
+- In the [one-boot trial](docs/TrialTests.md), Windows signed in and locked once. After a simulated crash it waited for manual sign-in.
+- In a [separate test with automatic sign-in on every boot](docs/TrialTests.md#t3-code-and-windows-hello), T3 Code opened once from the user's Startup folder while Windows was locked. A Windows Hello PIN unlocked the same session.
 - [15 simulated crashes](docs/UpdateTests.md#repeated-crashes) with time for startup between resets all reached a locked desktop. Two rapid resets led to Automatic Repair.
 - [Hibernation](docs/UpdateTests.md#power-states) returned to the same locked session. We could not verify wake from ordinary sleep.
 
@@ -46,17 +58,20 @@ One helper blocks input while two others ask Windows to lock. The block normally
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
-| Wrong saved password | Released on rejection | Automatic sign-in paused until we updated the password |
+| Wrong saved password on recurring sign-in | Released on rejection | Automatic sign-in paused until we updated the password |
 | Missing or damaged password file | Stayed available | Windows waited for manual sign-in |
 | All three helpers stopped | Block ended early | A backup locked Windows after 7.6 s |
 | Helpers and service stopped together | Block ended early | Windows locked and signed out. Startup apps could not stay running |
-| Service unavailable at boot | Stayed available | Windows waited for manual sign-in |
+| Service stopped or frozen before sign-in | Stayed available | Windows waited for manual sign-in |
+| Missing backup script | Stayed available | Windows waited for manual sign-in |
+
+We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-backup-and-damaged-installation) and verified the original settings after restarting.
 
 ## Can I use it on my PC?
 
 **Keep it in QEMU for now.** The manager only runs in the test VM. We have not tested Microsoft accounts.
 
-- **Password.** The app stores an encrypted copy. An administrator could still recover it. If Windows rejects the saved password, the app pauses automatic sign-in so you can sign in manually and update it.
+- **Password.** The app stores an encrypted copy. An administrator could still recover it. The trial tries to delete that copy after one attempt. On recurring sign-in, a rejected password pauses automatic sign-in until you update it.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)

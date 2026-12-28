@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Diagnostics;
 using System.ServiceProcess;
+using System.Management;
 using System.Threading;
 
 class Gauge : ServiceBase
@@ -16,8 +17,33 @@ class Gauge : ServiceBase
 
     protected override void OnStart(string[] a)
     {
+        if (File.Exists(@"C:\Program Files\HomeLabProbes\personal") && Recovery.HasLabFirmware())
+            new Thread(ObserveApp) { IsBackground = true }.Start();
         new Thread(Exercises.Run) { IsBackground = true }.Start();
         new Thread(Loop) { IsBackground = true }.Start();
+    }
+
+    // Count launches separately from Electron child processes. Record no
+    // command lines, account names, arguments or profile data.
+    static void ObserveApp()
+    {
+        try
+        {
+            using (var watcher = new ManagementEventWatcher(
+                "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='T3 Code (Beta).exe'"))
+            {
+                watcher.EventArrived += delegate(object sender, EventArrivedEventArgs args) {
+                    var item = args.NewEvent;
+                    int session = Convert.ToInt32(item["SessionID"]);
+                    Bench.Note("App start pid=" + item["ProcessID"] + " parent=" + item["ParentProcessID"] +
+                               " sid=" + session + " state=" + LabSession.State(session));
+                };
+                watcher.Start();
+                Bench.Note("App launch monitor ready");
+                Thread.Sleep(Timeout.Infinite);
+            }
+        }
+        catch (Exception e) { Bench.Note("App launch monitor error " + e.GetType().Name); }
     }
 
     static volatile int sid = -1;

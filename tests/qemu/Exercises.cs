@@ -125,7 +125,7 @@ static class Exercises
         {
             if (!File.Exists(Probe + "stress") || !Recovery.HasLabFirmware() || Recovery.SafeMode ||
                 !File.Exists(Bench.Root + "owner") ||
-                File.ReadAllText(Bench.Root + "owner") != "HomeLab manager 2" ||
+                File.ReadAllText(Bench.Root + "owner") != "HomeLab manager 3" ||
                 File.Exists(Probe + "staged")) return;
             foreach (string code in new[] { "combined", "late", "sleep", "hibernate",
                                             "unknown", "major", "revision", "continue", "any", "auto" })

@@ -56,7 +56,7 @@ def media(files):
     return image
 
 
-def compile_lab(zig, work, manager=False):
+def compile_lab(zig, work, manager=False, *, frozen_watch=False):
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     lib = zig.parent / "lib"
     if not zig.is_file() or not (lib / "libc").is_dir() or not csc.is_file():
@@ -88,7 +88,9 @@ def compile_lab(zig, work, manager=False):
                  MANAGED / "Compatibility.cs", MANAGED / "GuestSetup.cs",
                  MANAGED / "Recovery.cs"] if name == "Watch" else []
         if name == "Gauge":
-            extra = ["/platform:x64", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
+            extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
+        if name == "Watch" and frozen_watch:
+            extra.append("/define:FROZEN_WATCH_TEST")
         run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,
             MANAGED / "state.cs", MANAGED / "common.cs", MANAGED / "Scope.cs")
     if not manager:
@@ -125,7 +127,11 @@ def main():
     parser.add_argument("--zig", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New .img file outside the repository")
     parser.add_argument("--manager", type=Path, help="Also export the single-file QEMU manager to a new .exe")
+    parser.add_argument("--frozen-watch", action="store_true",
+                        help="Fault injection media only. Freeze the service at the first health check.")
     args = parser.parse_args()
+    if args.frozen_watch and (args.manager or args.output.name.lower() != "frozen.img"):
+        parser.error("Use --output <folder>/frozen.img without --manager for this fault test.")
     output = args.output.resolve()
     if output.suffix.lower() != ".img" or output.is_relative_to(REPO) or output.exists():
         parser.error("Provide a new .img path outside this checkout.")
@@ -146,7 +152,8 @@ def main():
         raise ctypes.WinError()
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="lab-build-") as folder:
         work = Path(folder)
-        disk = compile_lab(args.zig.resolve(), work, bool(manager))
+        disk = compile_lab(args.zig.resolve(), work, bool(manager) or args.frozen_watch,
+                           frozen_watch=args.frozen_watch)
         if manager:
             with manager.open("xb") as stream:
                 stream.write((work / "Manager.exe").read_bytes())

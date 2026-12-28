@@ -6,6 +6,7 @@ using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
@@ -24,7 +25,7 @@ internal static class GuestSetup
     const string Root = Bench.Root;
     const string Service = "BenchWatch";
     const string Command = "\"" + Root + "Watch.exe\" watch";
-    const string Owner = "HomeLab manager 2";
+    const string Owner = "HomeLab manager 3";
     const string Legacy = "HomeLab manager 1";
     const string Cls = "{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}";
     const string Com = @"SOFTWARE\Classes\CLSID\" + Cls;
@@ -184,6 +185,7 @@ internal static class GuestSetup
         if (!Directory.Exists(Root)) return false;
         Require((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0 &&
                 File.Exists(Root + "owner") && (File.ReadAllText(Root + "owner") == Owner ||
+                File.ReadAllText(Root + "owner") == "HomeLab manager 2" ||
                 File.ReadAllText(Root + "owner") == Legacy),
                 "This guest already has another lab installation. Use a clean copy.");
         return true;
@@ -194,12 +196,47 @@ internal static class GuestSetup
 
     internal static bool Complete()
     {
-        return Marked("installed") && Marked("journal") && Marked("TestSid") &&
-               File.ReadAllText(Root + "owner") == Owner && Array.TrueForAll(Modules, Marked) &&
-               HasKey(@"SYSTEM\CurrentControlSet\Services\" + Service);
+        try
+        {
+            return Marked("installed") && Marked("journal") && Marked("TestSid") &&
+                   File.ReadAllText(Root + "owner") == Owner && Array.TrueForAll(Modules, Marked) &&
+                   HasKey(@"SYSTEM\CurrentControlSet\Services\" + Service) && BackupReady();
+        }
+        catch (Exception) { return false; } // Leave removal available after damage.
     }
 
     internal static string AccountSid() { return File.ReadAllText(Root + "TestSid", Encoding.Unicode); }
+
+    internal static int SignInMode()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+            return key == null ? -1 : (key.GetValue("SignInMode") as int? ?? -1);
+    }
+
+    static string EntryHash()
+    {
+        using (var hash = SHA256.Create())
+        using (var stream = File.OpenRead(Root + "Entry.exe"))
+            return Convert.ToBase64String(hash.ComputeHash(stream));
+    }
+
+    // Called on the service loop, including after Fast Startup. A missing
+    // script, changed assignment or inactive policy must mean manual sign-in.
+    internal static bool BackupReady()
+    {
+        using (var policy = Registry.LocalMachine.OpenSubKey(SystemPolicy))
+            foreach (var name in Policies)
+                if (!Object.Equals(policy.GetValue(name), 1)) return false;
+        foreach (var folder in new[] { Folders[3], Folders[4] })
+        {
+            string path = Path.Combine(folder, Script);
+            if (new FileInfo(path).Length != Body.Length || File.ReadAllText(path) != Body) return false;
+        }
+        string user = Recovery.ResolveLocalUser(AccountSid());
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+            return user != null && ReadScript(user) == Script &&
+                   Object.Equals(key.GetValue("EntryHash"), EntryHash());
+    }
 
     static void Install(GuestAccount account)
     {
@@ -289,7 +326,7 @@ internal static class GuestSetup
         File.Delete(Root + "rejected");
     }
 
-    internal static void Enable(GuestAccount account, SecureString password, UpdateMode mode)
+    internal static void Enable(GuestAccount account, SecureString password, UpdateMode mode, bool once)
     {
         CheckGuest();
         Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
@@ -299,14 +336,23 @@ internal static class GuestSetup
         Verify(account, password);
         bool fresh = !Installed();
         if (!fresh)
-            Require(File.ReadAllText(Root + "owner") == Owner && Marked("installed") &&
-                    File.ReadAllText(Root + "TestSid", Encoding.Unicode) == account.Sid &&
-                    ReadScript(account.Name) == Script,
+            Require(Complete() && AccountSid() == account.Sid,
                     "Installation changed. Uninstall before setting up again.");
         try
         {
             if (fresh) Install(account);
             Disarm();
+            using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
+            {
+                if (fresh) lab.SetValue("EntryHash", EntryHash());
+                if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
+                else lab.DeleteValue("TrialBoot", false);
+                // 0 recurring, 1 pending trial, 2 consumed by the provider.
+                lab.SetValue("SignInMode", once ? 1 : 0);
+                using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                                        RegistryOptions.Volatile)) {}
+                lab.Flush();
+            }
             Compatibility.Save(current, mode);
             File.Delete(Root + "paused");
             File.Delete(Root + @"Store\seat.bin.new");
@@ -341,6 +387,11 @@ internal static class GuestSetup
         Require(Installed() && Marked("installed"), "No complete installation.");
         Disarm();
         Forget();
+        using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
+        {
+            lab.DeleteValue("TrialBoot", false);
+            lab.DeleteValue("SignInMode", false);
+        }
         File.Delete(Root + "paused");
     }
 

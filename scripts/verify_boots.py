@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import sys
 
 CLOCK = r"\d{2}:\d{2}:\d{2}\.\d{3}"
 EVENT = re.compile(rf"^(?:\d{{4}}-\d\d-\d\dT)?({CLOCK}) (.+)$")
@@ -177,11 +178,28 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
             errors.append(f"missing {title} process")
     if require_app:
         locked_pids = set()
+        shells = set()
         for _, line in window:
             if line.startswith(f"Gauge n=1 sid={sid} user=LabSeat state=0 "):
                 locked_pids.update(re.findall(r"t3 code \(beta\)=(\d+)@", line))
+                shells.update(re.findall(r" explorer=(\d+)@", line))
         if not locked_pids:
             errors.append("missing locked app process")
+        # The personal Startup fixture observes process creation as well as
+        # sampling processes. Electron children are not separate app launches.
+        if any(m.startswith(("App launch monitor ", "App start ")) for _, m in events):
+            if not any(m == "App launch monitor ready" for _, m in events[:index]):
+                errors.append("app launch monitor was not ready before sign-in")
+            launches = []
+            for _, line in window:
+                match = re.fullmatch(rf"App start pid=(\d+) parent=(\d+) sid={sid} state=(\d+)", line)
+                if match and match.group(2) in shells:
+                    launches.append(match)
+            measures["explorer_app_launches"] = len(launches)
+            if len(launches) != 1 or launches[0].group(3) != "0":
+                errors.append("expected one Explorer launch while locked")
+            else:
+                locked_pids.intersection_update({launches[0].group(1)})
         for stamp, line in window:
             match = re.match(r"T3-WINDOW state=0 pid=(\d+) ", line)
             if match and match.group(1) in locked_pids:
@@ -207,10 +225,52 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
+def analyse_trial(text):
+    """Two boots on one disk, followed by the recovery account's spent check."""
+    text = re.sub(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) QA ", r"\1.000 QA ", text)
+    groups = list(sessions(text))
+    if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
+        return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
+    first, second = groups
+    result = analyse(first)
+    errors = result["errors"]
+    if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
+        errors.append("expected exactly one sign-in on the trial boot")
+    steps = ["spent", "watch_ok", "vault_ready", "watch_ok", "submitted", "forgotten", "status"]
+    pattern = re.compile(r"Trial (" + "|".join(steps) + r")=(\d+) pid=(\d+)")
+    trace = [(t, match.groups()) for t, m in first if (match := pattern.fullmatch(m))]
+    if ([key for _, (key, _, _) in trace] != steps or
+            len({pid for _, (_, _, pid) in trace}) != 1 or
+            any(value != ("0" if key == "status" else "1") for _, (key, value, _) in trace)):
+        errors.append("missing, reordered or mismatched trial events")
+    else:
+        result["spent_before_submission_ms"] = elapsed(trace[0][0], trace[4][0])
+        times = [elapsed(trace[0][0], stamp) for stamp, _ in trace]
+        if times != sorted(times) or result["spent_before_submission_ms"] >= 30_000:
+            errors.append("inconsistent trial consumption time")
+        for stamp, message in first:
+            if message.startswith("Input held=1 ") and not times[2] <= elapsed(trace[0][0], stamp) <= times[3]:
+                errors.append("input block outside the two service checks")
+    if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready="))
+           or ("Gauge WTS=5 " in m and "user=LabSeat" in m) for _, m in second):
+        errors.append("second boot attempted automatic sign-in or blocked input")
+    logons = [m for _, m in second if m.startswith("Gauge WTS=5 ")]
+    recovery = re.fullmatch(r"Gauge WTS=5 sid=(\d+) user=other state=[01]", logons[0]) if len(logons) == 1 else None
+    if not recovery or not any(m == f"Watch manual sid={recovery.group(1)}" for _, m in second):
+        errors.append("expected one manual recovery session on the second boot")
+    for token in ("Trial offer=0 ", "QA PASS trial spent,", "QA PASS spent"):
+        if not any(m.startswith(token) for _, m in second):
+            errors.append("missing follow-up evidence: " + token)
+    result["pass"] = not errors
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--require-app", action="store_true")
+    parser.add_argument("--trial", action="store_true",
+                        help="Check a two-boot trial and manual recovery log")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
@@ -219,6 +279,12 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
+    if args.trial:
+        if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
+            parser.error("--trial takes two-boot logs without other options")
+        reports = [analyse_trial(p.read_text(encoding="utf-8", errors="replace")) for p in args.logs]
+        print(json.dumps(reports, indent=2))
+        return sys.exit(int(not all(r["pass"] for r in reports)))
     if args.reset and (args.require_hybrid or args.require_app or args.require_vault):
         parser.error("--reset checks only through Explorer startup. Use separate logs for full checks.")
     reports = [item for path in args.logs
