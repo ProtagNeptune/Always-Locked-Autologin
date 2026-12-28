@@ -86,7 +86,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
         "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
-    profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs"] if owner_trial else [])
+    profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs", MANAGED / "RestartSignOn.cs"]
+               if owner_trial else [])
     components = ["Watch", "Entry"]
     if test_media:
         run(*cs, "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
@@ -111,6 +112,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     run(*cs, "/platform:x64", "/out:Manager.exe", "/r:System.ServiceProcess.dll",
         "/r:System.Management.dll", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
         "/win32manifest:" + str(MANAGED / "Manager.manifest"),
+        "/win32icon:" + str(MANAGED / "DisguisedFace.ico"),
+        "/resource:" + str(MANAGED / "FluentEmoji.LICENSE.txt") + ",FluentEmoji.LICENSE.txt",
         *(f"/resource:{name},{name}" for name in embedded),
         MANAGED / "Manager.cs", MANAGED / "GuestSetup.cs", MANAGED / "LabVault.cs",
         MANAGED / "common.cs", MANAGED / "Recovery.cs", MANAGED / "Compatibility.cs", *profile)

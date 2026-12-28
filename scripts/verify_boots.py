@@ -228,13 +228,8 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def analyse_trial(text, *, owner=False):
-    """Two boots on one disk, followed by the recovery account's spent check."""
-    text = re.sub(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) QA ", r"\1.000 QA ", text)
-    groups = list(sessions(text))
-    if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
-        return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
-    first, second = groups
+def trial_attempt(first, *, owner):
+    """Verify one provider attempt, including both watchdog approvals."""
     result = analyse(first, owner=owner)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
@@ -254,6 +249,19 @@ def analyse_trial(text, *, owner=False):
         for stamp, message in first:
             if message.startswith("Input held=1 ") and not times[2] <= elapsed(trace[0][0], stamp) <= times[3]:
                 errors.append("input block outside the two service checks")
+    result["pass"] = not errors
+    return result
+
+
+def analyse_trial(text, *, owner=False):
+    """Two boots on one disk, followed by the recovery account's spent check."""
+    text = re.sub(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) QA ", r"\1.000 QA ", text)
+    groups = list(sessions(text))
+    if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
+        return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
+    first, second = groups
+    result = trial_attempt(first, owner=owner)
+    errors = result["errors"]
     if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready=",
                          "Trial spent=", "Trial once=")) for _, m in second):
         errors.append("second boot attempted automatic sign-in or blocked input")
@@ -271,6 +279,89 @@ def analyse_trial(text, *, owner=False):
     return result
 
 
+def analyse_fallback(text):
+    """Check that the Windows trial can still run after an unprepared boot."""
+    boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
+    if len(boots) < 3 or "QA ARSO baseline=" in "".join(boots[:-2]):
+        return {"pass": False, "errors": ["expected setup immediately before the fallback boot"]}
+    setup, restart = boots[-2:]
+    groups = list(sessions(restart))
+    if len(groups) != 1:
+        return {"pass": False, "errors": ["expected one fallback boot"]}
+    result = trial_attempt(groups[0], owner=True)
+    errors = result["errors"]
+    before = re.findall(r"QA ARSO baseline=(\d+) policy=\[([01]?)\]", setup)
+    after = re.findall(r"Gauge LSA320 (?:record=(\d+) |absent)", restart)
+    case = re.findall(r"QA PASS owner(reset ready|plain|policy)\b", setup)
+    if len(case) != 1 or len(before) != 1 or "QA FAIL" in text:
+        errors.append("incomplete fallback setup")
+    else:
+        record, policy = before[0]
+        if after != [record if record != "0" else ""] or "QA PASS Windows prepared" in restart:
+            errors.append("unexpected or unknown Windows preparation")
+        if (case[0] == "policy") != (policy == "1"):
+            errors.append("unexpected ARSO policy")
+        if case[0] == "reset ready" and not re.search(r"Boot event=41 record=\d+", restart):
+            errors.append("missing unexpected shutdown evidence")
+    result["pass"] = not errors
+    return result
+
+
+def analyse_arso(text):
+    """Compare setup and the next boot. A clock screen alone proves nothing."""
+    errors = []
+    boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
+    if len(boots) not in (3, 4):
+        return {"pass": False, "errors": ["expected setup and one planned restart"]}
+    _, setup, restart = boots[:3]
+    before = re.findall(r"QA ARSO baseline=(\d+) policy=\[(?:0)?\]", setup)
+    after = re.findall(r"Gauge LSA320 record=(\d+) ", restart)
+    if len(before) != 1 or len(after) != 1 or int(after[0]) <= int(before[0]):
+        errors.append("missing fresh Windows restart sign-in preparation")
+    if ("QA FAIL" in text or not re.search(r"QA PASS owner(plan|menu) ready", setup) or
+            "QA PASS account ARSO on, machine policy unchanged" not in setup):
+        errors.append("incomplete planned restart setup")
+    if "QA PASS ownermenu ready" in setup and "QA ARSO initial opt-out=[1]" not in setup:
+        errors.append("missing initial opt-out")
+    if "QA PASS ownerplan ready" in setup and "QA ARSO initial opt-out=[0]" not in setup:
+        errors.append("missing initial opt-in")
+    if re.search(r"Trial (?:offer=1|once=|submitted=|vault_ready=|armed_sid=)|Input held=| helper=\d+", restart):
+        errors.append("the app tried to handle the Windows restart")
+    if "Gauge ready" not in restart or not re.search(r"Boot event=27 record=\d+", restart):
+        errors.append("missing guest boot observations")
+    window = re.split(r"Gauge WTS=(?:6|8) ", restart, maxsplit=1)[0]
+    # Polling can observe the later manual unlock before WTS delivers its
+    # notification. Check the samples through the last required launch.
+    launches = list(re.finditer(r" (?:RUN|STARTUP) state=", window))
+    startup = window[:launches[-1].end()] if launches else ""
+    sessions_seen = set(re.findall(r"Gauge n=1 sid=(\d+) user=LabSeat state=0 .*?explorer=\d+@", startup))
+    if len(sessions_seen) != 1:
+        errors.append("expected one locked console with Explorer")
+    else:
+        sid = sessions_seen.pop()
+        if len(re.findall(r"Gauge WTS=5 ", restart)) > 1:
+            errors.append("multiple sign-ins")
+        if re.search(r"Gauge n=1 sid=\d+ user=\S+ state=1 .*?explorer=", startup):
+            errors.append("observed unlocked Explorer during startup")
+        for app in ("RUN", "STARTUP"):
+            probes = re.findall(rf" {app} state=(\d+) pid=\d+ app={app} sid=(\d+) ", window)
+            if probes != [("0", sid)]:
+                errors.append(f"expected exactly one locked {app} launch in the console session")
+    for token in ("QA PASS Windows prepared sign-in and the service skipped the app password",
+                  "QA PASS account ARSO off after removal",
+                  "QA PASS spent trial disarmed and password absent", "QA PASS ownerremove"):
+        if token not in restart:
+            errors.append("missing recovery evidence: " + token)
+    if len(boots) == 4:
+        removed = boots[3]
+        if (re.findall(r"Gauge LSA320 record=(\d+) ", removed) != after or
+                not re.search(r"Gauge n=0 sid=\d+ user=empty ", removed) or
+                re.search(r"Gauge WTS=(?:5|8) |Gauge n=\d+ sid=\d+ user=(?!empty )|"
+                          r" (?:RUN|STARTUP) state=|Trial submitted=|Input held=", removed)):
+            errors.append("expected manual sign-in after removal")
+    return {"pass": not errors, "errors": errors}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
@@ -280,6 +371,10 @@ def main():
                         help="Check a two-boot trial and manual recovery log")
     trials.add_argument("--owner-trial", action="store_true",
                         help="Check a two-boot Windows trial and removal by the same administrator")
+    trials.add_argument("--arso", action="store_true",
+                        help="Check a planned Windows restart from setup through removal")
+    trials.add_argument("--fallback", action="store_true",
+                        help="Check an unprepared Windows boot from setup through startup")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
@@ -288,11 +383,18 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
-    if args.trial or args.owner_trial:
+    if args.trial or args.owner_trial or args.arso or args.fallback:
         if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
-            parser.error("Trial verification takes two-boot logs without other options")
-        reports = [analyse_trial(p.read_text(encoding="utf-8", errors="replace"), owner=args.owner_trial)
-                   for p in args.logs]
+            parser.error("Trial verification takes boot logs without other options")
+        reports = []
+        for path in args.logs:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if args.fallback:
+                reports.append(analyse_fallback(text))
+            elif args.arso:
+                reports.append(analyse_arso(text))
+            else:
+                reports.append(analyse_trial(text, owner=args.owner_trial))
         print(json.dumps(reports, indent=2))
         return sys.exit(int(not all(r["pass"] for r in reports)))
     if args.reset and (args.require_hybrid or args.require_app or args.require_vault):

@@ -54,6 +54,8 @@ The trace showed one submission, two successful service checks and successful pa
 
 ## Windows restart sign-on
 
+These results cover the separate lab manager. The [Windows trial](WindowsTrial.md#planned-restarts) now leaves the ARSO policy unchanged.
+
 We set the machine policy to allow Windows automatic restart sign-on before installation. Setup set `DisableAutomaticRestartSignOn` to 1. We tested a full shutdown and a separate restart with `shutdown /g`. Each trial produced one submission and one sign-in.
 
 On the restart, the provider recorded the trial as spent 674 ms before submission. The input helper reported a block 114 ms before submission. Windows confirmed the lock 2.056 seconds after sign-in. Explorer started 2.974 seconds after the lock. Both startup probes ran while the session was locked.

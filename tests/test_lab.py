@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import compile_lab, media, package_lab, package_manager
-from verify_boots import analyse, analyse_log, analyse_trial, sessions
+from verify_boots import analyse, analyse_arso, analyse_fallback, analyse_log, analyse_trial, sessions
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -34,6 +34,42 @@ TRACE = """12:00:00.000 Gauge ready
 
 
 class BootTests(unittest.TestCase):
+    def test_planned_restart_needs_windows_evidence_and_no_app_submission(self):
+        boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
+        log = boot + """QA ARSO initial opt-out=[0]
+QA PASS account ARSO on, machine policy unchanged
+QA ARSO baseline=7 policy=[]
+QA PASS ownerplan ready
+""" + boot + """Gauge ready
+Boot event=27 record=200
+Gauge WTS=5 sid=1 user=LabSeat state=0
+Gauge LSA320 record=9 time=now
+""" + TRACE[TRACE.index("12:00:04.220"):] + """QA PASS spent trial disarmed and password absent
+QA PASS Windows prepared sign-in and the service skipped the app password
+QA PASS account ARSO off after removal
+QA PASS ownerremove
+"""
+        self.assertTrue(analyse_arso(log)["pass"])
+        menu = log.replace("ownerplan", "ownermenu").replace("opt-out=[0]", "opt-out=[1]")
+        self.assertTrue(analyse_arso(menu)["pass"])
+        removed = menu + boot + "Gauge n=0 sid=1 user=empty state=0\nGauge LSA320 record=9 when=old\n"
+        self.assertTrue(analyse_arso(removed)["pass"])
+        self.assertFalse(analyse_arso(removed.replace("record=9 when", "record=10 when"))["pass"])
+        self.assertFalse(analyse_arso(removed + "Gauge WTS=5 sid=1")["pass"])
+        unlocked = "Gauge n=1 sid=1 user=LabSeat state=1 explorer=26@12:00:04.200\n"
+        self.assertTrue(analyse_arso(log.replace("12:01:00", unlocked + "12:01:00"))["pass"])
+        self.assertFalse(analyse_arso(log.replace("12:00:30", unlocked + "12:00:30"))["pass"])
+        for before, after in [
+                (boot, ""), ("baseline=7", "baseline=9"), ("policy=[]", "policy=[1]"),
+                ("opt-out=[0]", "opt-out=[1]"), ("ARSO off", "unknown"), ("ARSO on", "unknown"),
+                ("LSA320", "unrelated"), ("Gauge ready", "Trial submitted=1\nGauge ready"),
+                ("Gauge ready", "Input held=1\nGauge ready"), ("Gauge ready", "Gauge ready\nQA FAIL"),
+                ("Gauge WTS=5", "Gauge WTS=5 sid=1\nGauge WTS=5"),
+                ("state=0 explorer", "state=1 explorer"), ("RUN state=0", "RUN state=1"),
+                ("app=RUN sid=1", "app=RUN sid=2"), ("STARTUP state=0", "Gauge WTS=8 sid=1\n STARTUP state=0"),
+                ("PASS Windows prepared", "unknown"), ("PASS spent", "FAIL spent"), ("PASS ownerremove", "removed")]:
+            self.assertFalse(analyse_arso(log.replace(before, after))["pass"], before)
+
     def test_trial_requires_consumption_and_manual_recovery(self):
         boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
         trace = TRACE.replace("12:00:00.010", """12:00:00.001 Trial spent=1 pid=401
@@ -70,6 +106,19 @@ class BootTests(unittest.TestCase):
 2026-01-01T13:02:13 QA PASS ownerremove
 """
         self.assertTrue(analyse_trial(owner, owner=True)["pass"])
+        reset = (boot + "QA ARSO baseline=12 policy=[]\nQA PASS ownerreset ready\n" +
+                 boot + owner.split(boot)[1] + "\nGauge LSA320 record=12 when=earlier\nBoot event=41 record=88\n")
+        self.assertTrue(analyse_fallback(boot + reset)["pass"])
+        disabled = reset.replace("reset ready", "policy").replace("policy=[]", "policy=[1]")
+        self.assertTrue(analyse_fallback(disabled)["pass"])
+        plain = reset.replace("reset ready", "plain").replace("baseline=12", "baseline=0")
+        self.assertTrue(analyse_fallback(plain.replace("record=12 when=earlier", "absent"))["pass"])
+        for before, after in [("record=12", "record=13"), ("event=41", "event=27"),
+                              ("policy=[]", "policy=[1]"), ("watch_ok=1", "watch_ok=0"),
+                              ("LSA320", "unrelated"), ("submitted=1", "submitted=0"),
+                              ("QA PASS", "QA FAIL"), ("STARTUP state=0", "STARTUP state=1")]:
+            self.assertFalse(analyse_fallback(reset.replace(before, after))["pass"], before)
+        self.assertFalse(analyse_fallback(reset + boot)["pass"])
         self.assertFalse(analyse_trial(owner)["pass"])
         self.assertFalse(analyse_trial(log, owner=True)["pass"])
         for before, after in [("PASS ownerremove", "FAIL ownerremove"),
@@ -220,7 +269,21 @@ class MediaTests(unittest.TestCase):
             self.assertFalse(any(Path(arg).name in ("Gauge.cs", "check.cs", "Exercises.cs", "trial.ps1")
                                  for arg in command))
         resources = [arg.split(",")[-1] for arg in commands[-1] if arg.startswith("/resource:")]
-        self.assertCountEqual(resources, ["Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll"])
+        self.assertCountEqual(resources, ["Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll",
+                                          "FluentEmoji.LICENSE.txt"])
+        icons = [Path(arg.split(":", 1)[1]) for arg in commands[-1] if arg.startswith("/win32icon:")]
+        self.assertEqual(len(icons), 1)
+        icon = icons[0].read_bytes()
+        reserved, kind, count = struct.unpack_from("<HHH", icon)
+        self.assertEqual((reserved, kind), (0, 1))
+        sizes = set()
+        for i in range(count):
+            w, h, size, offset = struct.unpack_from("<BB6xII", icon, 6 + 16 * i)
+            self.assertEqual(w, h)
+            self.assertGreater(size, 0)
+            self.assertLessEqual(offset + size, len(icon))
+            sizes.add(w or 256)
+        self.assertTrue({16, 20, 24, 32, 40, 48, 64, 128, 256} <= sizes)
 
     def test_manager_media_contains_only_manager_and_independent_tests(self):
         names = ("Manager.exe", "Check.exe", "Gauge.exe")

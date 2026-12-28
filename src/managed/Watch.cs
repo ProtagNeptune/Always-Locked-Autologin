@@ -42,7 +42,9 @@ class Watch : ServiceBase
         try
         {
             if (Recovery.SafeMode) return;
-#if !OWNER_TRIAL
+#if OWNER_TRIAL
+            GuestSetup.CheckRestart(Compatibility.LastBoot(), false);
+#else
             if (!Recovery.HasLabFirmware()) return;
 #endif
             UpdateMode mode;
@@ -224,6 +226,9 @@ class Watch : ServiceBase
                        @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
                        "AutoAdminLogon", "-"));
         bool verified = false, signedout = false;
+#if OWNER_TRIAL
+        int occupiedSession = -1;
+#endif
         int n = 0;
         while (true)
         {
@@ -257,6 +262,15 @@ class Watch : ServiceBase
                 int state = LabSession.State(id);
                 if (n == 1 && bootRecord == 0)
                     NewHybridBoot(id);
+#if OWNER_TRIAL
+                if (user == "empty") occupiedSession = -1;
+                else if (n == 1 && id > 0 && id != occupiedSession && user != "unknown")
+                {
+                    if (GuestSetup.Marked("armed"))
+                        GuestSetup.CheckRestart(Compatibility.LastBoot(), true);
+                    occupiedSession = id;
+                }
+#endif
                 if (n == 1 && id > 0 && user == "empty")
                 {
                     CheckRequest(id, ref verified, ref signedout);

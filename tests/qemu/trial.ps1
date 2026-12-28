@@ -2,7 +2,8 @@
 param([ValidateSet('full','stale','watch','remove','recover','safe','verify','update','resume',
                     'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
-                    'ownerprep','owner','ownerremove','ownersafe','ownerverify')][string]$Case='full',
+                    'ownerprep','owner','ownerremove','ownersafe','ownerverify',
+                    'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy')][string]$Case='full',
       [switch]$Restart)
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
@@ -23,6 +24,12 @@ $policy='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
+$enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy'
+$preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
+            [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Read-OptOut {
+    (Get-ItemProperty -LiteralPath $preference -ErrorAction SilentlyContinue).OptOut
+}
 function Report([string]$message) {
     $port=[IO.Ports.SerialPort]::new('COM1',9600)
     try {
@@ -243,6 +250,7 @@ try {
         return
     }
     if ($Case -in 'verify','ownerverify') {
+        if ($Case -eq 'ownerverify') { Require ((Read-OptOut) -eq 1) 'Safe Mode removal left ARSO on' }
         Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal differs from baseline'
         Require (!(Get-ChildItem "$env:ProgramFiles\ArsoLab-*.old" -Force)) 'Retired file still present after reboot'
         Report 'PASS normal boot after removal restored baseline with no retired files'
@@ -250,8 +258,17 @@ try {
     }
     if ($Case -like 'owner*') {
         Require ($null -ne $assembly.GetType('OwnerTrial')) 'Use the current-account test drive'
-        if ($Case -eq 'owner') {
+        if ($enrolling) {
             Require (!(Test-Path $dir) -and !(Test-Path $probe)) 'Need fresh guest'
+            if ($Case -eq 'ownerpolicy') {
+                New-ItemProperty $policy DisableAutomaticRestartSignOn -PropertyType DWord -Value 1 -Force | Out-Null
+            }
+            if ($Case -in 'ownermenu','ownerplan') {
+                if (!(Test-Path $preference)) { New-Item $preference -Force | Out-Null }
+                New-ItemProperty $preference OptOut -PropertyType DWord -Value ([int]($Case -eq 'ownermenu')) -Force | Out-Null
+            }
+            $originalOptOut=Read-OptOut
+            Report "ARSO initial opt-out=[$originalOptOut]"
             Install-Probes
             [IO.File]::WriteAllText("$probe\baseline.json",(Snapshot))
             Copy-Item -LiteralPath "$PSScriptRoot\Manager.exe" -Destination "$env:SystemDrive\Manager.exe"
@@ -306,13 +323,14 @@ try {
     Pump 2500
     $ui=$form.Controls
     Report "opened $($ui['status'].Text)"
-    if ($Case -eq 'owner') {
+    if ($enrolling) {
         Require ($ui['account'].Text -eq $testName -and !$ui['account'].Enabled -and
                  $ui['account'].Items.Count -eq 1 -and $ui['password'].UseSystemPasswordChar -and
                  !$ui['updates'].Visible -and !$ui['primary'].Visible -and
                  $ui['secondary'].Visible -and $ui['secondary'].Text -eq 'Test on next boot') 'Trial controls'
         Press secondary (New-TestPassword)
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
+                 $originalOptOut -eq (Read-OptOut) -and
                  (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Wrong password changed settings'
         Report 'PASS wrong password left the original settings intact'
         Report 'PASS owner controls. Enter the disposable guest password in the manager.'
@@ -325,13 +343,39 @@ try {
                  !$ui['secondary'].Visible -and (Get-ItemProperty $config).SignInMode -eq 1 -and
                  [IO.File]::ReadAllText("$dir\TestSid",[Text.Encoding]::Unicode) -eq
                  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'Unexpected trial state'
+        $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
+        Require ($original.arso -eq (Get-ItemProperty $policy).DisableAutomaticRestartSignOn -and
+                 (Read-OptOut) -eq 0) 'Account ARSO not enabled or policy changed'
+        Report 'PASS account ARSO on, machine policy unchanged'
+        $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
+        Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
+        if ($Case -eq 'ownerplan') {
+            Report 'PASS ownerplan ready'
+            $Restart=$true
+        }
+        if ($Case -eq 'ownerreset') {
+            Report 'PASS ownerreset ready'
+            Pump 120000
+            throw 'Reset did not occur'
+        }
+        if ($Case -eq 'ownermenu') {
+            Report 'PASS ownermenu ready'
+            return
+        }
     } elseif ($Case -in 'ownerremove','ownersafe') {
         Require ($ui['status'].Text -eq 'Trial ended' -and $ui['remove'].Visible -and
                  !$ui['password'].Visible -and !$ui['primary'].Visible -and !$ui['secondary'].Visible -and
                  !(Test-Path "$dir\armed") -and !(Test-Path "$dir\Store\seat.bin") -and
                  (Get-ItemProperty $config).SignInMode -eq 2) 'Expected a spent trial'
+        Report 'PASS spent trial disarmed and password absent'
+        if ((Get-ItemProperty $config).ArsoEvent -eq 320) {
+            Require ($ui['help'].Text -like 'Windows prepared automatic sign-in*') 'Missing Windows restart status'
+            Report 'PASS Windows prepared sign-in and the service skipped the app password'
+        }
         if ($Case -eq 'ownerremove') {
             Remove-Manager
+            Require ((Read-OptOut) -eq 1) 'Uninstall left ARSO on'
+            Report 'PASS account ARSO off after removal'
             Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Baseline not restored'
         } else {
             Stop-Service BenchWatch
@@ -472,7 +516,8 @@ try {
     Report "PASS $Case"
     Pump 6500
     $form.Close()
-    $shutdown=if ($Restart) { '/g /t 2' } else { '/s /t 2' }
+    $shutdown=if ($Case -eq 'ownerplain') { '/r /t 0' }
+              elseif ($Restart -or $Case -eq 'ownerpolicy') { '/g /t 2' } else { '/s /t 2' }
     Start-Process -FilePath "$env:SystemRoot\System32\shutdown.exe" -WindowStyle Hidden -ArgumentList $shutdown
 } catch {
     $cause=$_.Exception.GetBaseException()

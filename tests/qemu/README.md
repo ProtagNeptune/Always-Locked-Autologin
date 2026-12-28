@@ -12,6 +12,24 @@ Build the [Windows trial and matching test drive](../../docs/WindowsTrial.md#bui
 4. **Safe Mode.** Boot the second overlay, unlock and run `trial.ps1 ownersafe`. It removes a helper and the main account identifier, then requests one Safe Mode boot. Detach the drive. In Safe Mode, sign in with the administrator password and open the saved `Manager.exe` on the guest system drive. Check that only **Uninstall** is offered. Confirm removal and shut down. Reattach the test drive and start Windows normally. Sign in and run `trial.ps1 ownerverify` to compare with the saved settings.
 5. Discard the writable test disks and their firmware copies. The disk saved after setup contains an encrypted disposable password.
 
+### Automatic Restart Sign-On
+
+Start each case on a fresh copy of the renamed guest after `ownerprep`. Keep the serial log running from the boot before setup until removal. In the guest run `trial.ps1` with the case name. Enter the disposable password after the test checks rejection. Wait for the ARSO baseline in the log.
+
+| Case | How to restart the guest |
+| --- | --- |
+| `ownermenu` | The fixture starts with the account opted out of ARSO. After it exits, use **Start → Power → Restart** inside Windows. |
+| `ownerplan` | The fixture starts with the account opted in and requests a Windows restart with `shutdown /g`. |
+| `ownerreset` | Wait for `PASS ownerreset ready` and reset the disposable VM through QEMU. |
+| `ownerplain` | The fixture uses `shutdown /r` without requesting ARSO. |
+| `ownerpolicy` | The fixture disables ARSO in the guest before setup and uses `shutdown /g`. |
+
+Wait for both startup probes before unlocking. For a prepared restart, look for a fresh LSA 320 record, locked Explorer and both probes in the same locked session. Unlock and run `trial.ps1 ownerremove`. Verify `ownermenu` and `ownerplan` logs with `.\scripts\lab.ps1 verify --arso $Log`. The verifier checks the service's decision, password removal and restoration of the saved settings. It checks Explorer samples through the last probe launch because Windows can deliver the manual unlock notification after polling detects the unlock.
+
+For an extra restart after removal, use `trial.ps1 ownerremove -Restart` instead. Keep recording until the third boot reports the LSA record. Leave the guest at the password prompt. The verifier checks for the same record as before removal, an empty console and no startup probes. Setup and removal check the original machine policy and the new account preference separately.
+
+For a boot without preparation, check the log with `.\scripts\lab.ps1 verify --fallback $Log`. It checks for unchanged ARSO evidence, one provider submission, input blocking, lock, input release and startup. To test an older ARSO event, perform a Windows restart with `shutdown /g /t 0` inside the guest before running `ownerreset`. Check that the nonzero baseline record stays the same after the reset. Discard the writable disk and firmware after each case.
+
 ## Manager exercises
 
 Use the [manager test image and trial script](../../docs/Manager.md#repeat-the-automated-tests). Keep the original HomeLab SMBIOS serial in every test. Use a separate disk overlay and firmware copy per case. The test service and script are separate from the manager.

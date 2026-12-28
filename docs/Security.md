@@ -2,6 +2,20 @@
 
 ## How automatic sign-in works
 
+The Windows trial gives [Windows Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) priority. Windows controls authentication and locking on that path. The app does not read the credentials Windows prepares. Its input helper protects only the app's own sign-in attempt.
+
+### How the trial detects a prepared restart
+
+At setup, [RestartSignOn](../src/managed/RestartSignOn.cs) records the most recent event 320 or 322 from the Windows LSA Operational log. It saves the event number, record ID and UTC timestamp, or an empty-history marker. This lets the service distinguish an earlier restart from a new preparation.
+
+The Windows trial changes the account's `Winlogon\UserARSO\<SID>\OptOut` preference. Setup writes 0 at the end of installation. Explicit removal writes 1 for the original account, even if a different administrator runs the uninstaller. A rejected password or setup rollback leaves the preference alone. This is a Windows implementation detail. Group Policy and Windows eligibility checks still apply. The app does not force the preference back on if the user later changes it.
+
+On the next boot the service checks for a change. Preparation (320), failed preparation (322), missing history or a session that already has a user cause the service to spend the pending trial and try to delete the saved password. A failed history check also prevents the service from approving the provider's requests before password access and submission. An unreadable boot record or a stopped service can leave the file in place. Uninstall to remove it.
+
+This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the trial. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
+
+### What the app does when Windows has not prepared sign-in
+
 1. The [credential provider](../src/native/LabView.c) checks whether it can offer one automatic sign-in on this boot. It waits for a reply from the watchdog service before loading the encrypted password. If either check fails, it leaves Windows at manual sign-in.
 2. The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input. The provider waits for the helper to report that Windows accepted the request before submitting the password.
 3. Two other helpers can request a lock. The [watchdog service](../src/managed/Watch.cs) checks for both a Windows lock notification and a locked session state.

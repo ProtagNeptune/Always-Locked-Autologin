@@ -45,6 +45,10 @@ internal static class Compatibility
             var mode = key.GetValue("SignInMode") as int?;
 #if !OWNER_TRIAL
             if (mode == 0) return key.GetValue("TrialBoot") == null;
+#else
+            // Repeat this check before the vault is opened and again before
+            // submission, even when the provider claimed the attempt first.
+            if (RestartSignOn.Change(key) != 0) return false;
 #endif
             if (mode != 2) return false;
             var baseline = key.GetValue("TrialBoot") as long?;

@@ -26,7 +26,8 @@ internal static class GuestSetup
     const string Service = "BenchWatch";
     static readonly string Command = "\"" + Root + "Watch.exe\" watch";
 #if OWNER_TRIAL
-    const string Owner = "One-boot owner trial 1";
+    const string Owner = "One-boot owner trial 2";
+    const string OldOwner = "One-boot owner trial 1";
 #else
     const string Owner = "HomeLab manager 3";
 #endif
@@ -39,7 +40,18 @@ internal static class GuestSetup
     const string Windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     const string Script = "observe.cmd";
     static readonly string Body = "@echo off\r\nstart \"\" /wait \"" + Root + "Entry.exe\"\r\n";
-    static readonly string[] Policies = { "RunLogonScriptSync", "DisableAutomaticRestartSignOn" };
+    static readonly string[] LabPolicies = { "RunLogonScriptSync", "DisableAutomaticRestartSignOn" };
+#if OWNER_TRIAL
+    // Older managers did change ARSO. Keep their undo journal usable.
+    static readonly string[] Policies = { "RunLogonScriptSync" };
+    static string[] UndoPolicies
+    {
+        get { return File.ReadAllText(Root + "owner") == OldOwner ? LabPolicies : Policies; }
+    }
+#else
+    static readonly string[] Policies = LabPolicies;
+    static readonly string[] UndoPolicies = LabPolicies;
+#endif
     static readonly string[] Modules = { "Watch.exe", "Entry.exe", "Helper.exe", "LabView.dll" };
     static readonly string Repl = Path.Combine(Environment.SystemDirectory, "Repl");
     static readonly string[] Folders = { Repl, Repl + @"\Imports", Repl + @"\Import",
@@ -200,7 +212,9 @@ internal static class GuestSetup
                 "The installation folder is already in use.");
         string marker = File.ReadAllText(Root + "owner");
         bool ours = marker == Owner;
-#if !OWNER_TRIAL
+#if OWNER_TRIAL
+        ours |= marker == OldOwner;
+#else
         ours |= marker == "HomeLab manager 2" || marker == Legacy;
 #endif
         Require(ours, "Use the manager that created this installation.");
@@ -355,6 +369,44 @@ internal static class GuestSetup
         File.Delete(Root + "rejected");
     }
 
+#if OWNER_TRIAL
+    [DllImport("advapi32.dll")]
+    static extern int RegFlushKey(Microsoft.Win32.SafeHandles.SafeRegistryHandle key);
+
+    // The SCM writes to SYSTEM in another process. Flushing our trial key
+    // in SOFTWARE does not persist the service across an immediate reset.
+    static void PersistService()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + Service))
+            Require(key != null && Object.Equals(key.GetValue("Start"), 2) && RegFlushKey(key.Handle) == 0,
+                    "Windows could not save the automatic service registration.");
+    }
+
+    internal static int RestartEvent()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+            return key == null ? 0 : (key.GetValue("ArsoEvent") as int? ?? 0);
+    }
+
+    // A native sign-in skips the provider entirely. Consume this trial on
+    // the first new boot even if Windows signs in before the service starts.
+    internal static void CheckRestart(long boot, bool occupied)
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab, true))
+        {
+            if (key == null || (key.GetValue("SignInMode") as int?) != 1 ||
+                (key.GetValue("TrialBoot") as long?) == boot) return;
+            int change = RestartSignOn.Change(key);
+            if (!occupied && change == 0) return;
+            key.SetValue("SignInMode", 2);
+            key.SetValue("ArsoEvent", change);
+            key.Flush();
+            File.Delete(Root + "armed");
+            Forget();
+        }
+    }
+#endif
+
     internal static void Enable(GuestAccount account, SecureString password, UpdateMode mode, bool once)
     {
         CheckGuest();
@@ -382,9 +434,12 @@ internal static class GuestSetup
             using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
             {
                 if (fresh) lab.SetValue("EntryHash", EntryHash());
+#if OWNER_TRIAL
+                lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
+#endif
                 if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
                 else lab.DeleteValue("TrialBoot", false);
-                // 0 recurring, 1 pending trial, 2 consumed by the provider.
+                // 0 recurring, 1 pending trial, 2 spent.
                 lab.SetValue("SignInMode", once ? 1 : 0);
                 using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
                                         RegistryOptions.Volatile)) {}
@@ -402,14 +457,22 @@ internal static class GuestSetup
                 service.Start();
                 service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
             }
+#if OWNER_TRIAL
+            PersistService();
+#endif
             File.Delete(Root + "rejected");
             Mark("armed");
+#if OWNER_TRIAL
+            // Last setup action. Password rejection and earlier failures
+            // must leave the account's Windows preference unchanged.
+            RestartSignOn.SetEnabled(account.Sid, true);
+#endif
         }
         catch (Exception error)
         {
             if (fresh && Installed())
             {
-                Remove();
+                Remove(false, true);
                 throw new InvalidOperationException("Setup failed and was rolled back. " + error.Message, error);
             }
             if (!fresh) Disable();
@@ -432,7 +495,7 @@ internal static class GuestSetup
         File.Delete(Root + "paused");
     }
 
-    static void Restore(bool service)
+    static string Restore(bool service)
     {
 #if OWNER_TRIAL
         // A later installation can take over one of our paths. Do not remove
@@ -480,7 +543,7 @@ internal static class GuestSetup
             if (Directory.GetFileSystemEntries(Folders[i]).Length == 0) Directory.Delete(Folders[i]);
         }
         using (var policy = Registry.LocalMachine.OpenSubKey(SystemPolicy, true))
-            foreach (string key in Policies)
+            foreach (string key in UndoPolicies)
             {
                 if (!Object.Equals(policy.GetValue(key), 1)) continue;
                 string prior = File.ReadAllText(Root + key);
@@ -489,6 +552,7 @@ internal static class GuestSetup
             }
         Registry.LocalMachine.DeleteSubKeyTree(Lab, false);
         File.Delete(Root + "journal");
+        return sid;
     }
 
     internal static void Remove() { Remove(false); }
@@ -513,7 +577,7 @@ internal static class GuestSetup
         }
     }
 
-    internal static void Remove(bool service)
+    internal static void Remove(bool service, bool rollback = false)
     {
         CheckIdentity(service);
         Require(Installed(), "No managed installation.");
@@ -523,9 +587,18 @@ internal static class GuestSetup
                     Compatibility.Evaluate(out mode) == Decision.Remove, "No automatic uninstall requested.");
         File.Delete(Root + "armed");
         File.Delete(Root + "installed");
-        if (Marked("journal")) Restore(service);
+        string sid = Marked("journal") ? Restore(service) : null;
+#if OWNER_TRIAL
+        // Failure to change a Windows preference must never block removal.
+        bool preferenceFailed = false;
+        if (!rollback && sid != null)
+        {
+            try { RestartSignOn.SetEnabled(sid, false); }
+            catch (Exception) { preferenceFailed = true; }
+        }
+#endif
         foreach (string name in Modules) DeleteModule(Root + name);
-        foreach (string name in Policies) File.Delete(Root + name);
+        foreach (string name in UndoPolicies) File.Delete(Root + name);
         for (int i = 0; i < Folders.Length; ++i) File.Delete(Root + "folder" + i);
         foreach (string name in new[] { "TestSid", "recovery.sid", "case.1", "provider.log", "trace.log", "paused" })
             File.Delete(Root + name);
@@ -533,5 +606,9 @@ internal static class GuestSetup
         Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the installation folder.");
         File.Delete(Root + "owner");
         Directory.Delete(Root);
+#if OWNER_TRIAL
+        if (preferenceFailed)
+            throw new InvalidOperationException("Uninstalled. Turn off restart sign-in in Windows Settings for the original account.");
+#endif
     }
 }

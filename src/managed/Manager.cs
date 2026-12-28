@@ -52,6 +52,10 @@ internal sealed class Manager : Form
     {
         GuestSetup.CheckGuest();
         Text = GuestSetup.Title;
+        // The guest test harness also opens this form from PowerShell.
+        // Use the manager's icon even when it is not the entry assembly.
+        try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(typeof(Manager).Assembly.Location); }
+        catch (Exception) { } // Icon loading must never prevent recovery.
         Font = new Font("Segoe UI", 10);
         ForeColor = ink;
         BackColor = Color.White;
@@ -242,12 +246,22 @@ internal sealed class Manager : Form
             try
             {
                 if (!GuestSetup.Complete()) state.Text = "Removal needed";
-                else if (GuestSetup.SignInMode() == 2) state.Text = "Trial ended";
+                else if (GuestSetup.SignInMode() == 2)
+                {
+                    state.Text = "Trial ended";
+                    int preparation = GuestSetup.RestartEvent();
+                    if (preparation == 320)
+                        help.Text = "Windows prepared automatic sign-in (ARSO). The app left sign-in to Windows. Uninstall to finish cleanup.";
+                    else if (preparation == 322)
+                        help.Text = "Windows could not prepare automatic sign-in. The app left sign-in to Windows. Uninstall to finish cleanup.";
+                    else if (preparation < 0)
+                        help.Text = "The app could not verify Windows restart history. It skipped sign-in. Uninstall to finish cleanup.";
+                }
                 else if (GuestSetup.SignInMode() == 1 && GuestSetup.Marked("armed") &&
                          !GuestSetup.Marked("paused") && Compatibility.ValidPendingTrial())
                 {
                     state.Text = "One-boot trial ready";
-                    help.Text = "Restart when ready. Windows will try once. To cancel before the restart, choose Uninstall.";
+                    help.Text = "Windows handles prepared restarts. On other boots the app can try once. Uninstall to cancel.";
                 }
                 else state.Text = "Trial inactive";
             }
@@ -264,6 +278,7 @@ internal sealed class Manager : Form
             var user = OwnerTrial.Current();
             GuestSetup.CheckConflicts(user);
             Compatibility.LastBoot();
+            RestartSignOn.Checkpoint();
             accounts.Items.Add(user);
             accounts.SelectedIndex = 0;
         }
@@ -275,7 +290,7 @@ internal sealed class Manager : Form
             return;
         }
         state.Text = "Try one automatic sign-in";
-        help.Text = "Setup saves an encrypted password and installs a service and sign-in components. Uninstall afterwards to restore your settings.";
+        help.Text = "Setup turns on Windows restart sign-in (ARSO) for your account and saves an encrypted password for one fallback attempt.";
         Controls["accountLabel"].Text = "Signed-in Windows account";
         field.Text = "&Windows password  (never enter a Windows Hello PIN)";
         Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;
@@ -298,7 +313,11 @@ internal sealed class Manager : Form
         Controls["updateLabel"].Visible = updates.Visible = false;
         state.Text = "Remove Always Locked Autologin?";
         state.ForeColor = warning;
+#if OWNER_TRIAL
+        help.Text = "Remove the app and saved password. Turn off Windows restart sign-in for the original account, even if it was on before setup.";
+#else
         help.Text = "Remove the saved password, service and sign-in components. Restore the settings changed during setup.";
+#endif
         feedback.ForeColor = ink;
         feedback.Text = "Keep your account, files, Startup apps and shortcuts.";
         secondary.Left = 177;
@@ -378,7 +397,12 @@ internal sealed class Manager : Form
                 try { RefreshState(); }
                 catch (Exception e) { MessageBox.Show(e.Message, Text); Close(); return; }
                 feedback.ForeColor = error == null ? blue : warning;
-                feedback.Text = error ?? (removing ? "Uninstalled. Windows will wait for manual sign-in." :
+#if OWNER_TRIAL
+                const string removed = "Uninstalled. Windows restart sign-in is off for the original account.";
+#else
+                const string removed = "Uninstalled. Windows controls sign-in again.";
+#endif
+                feedback.Text = error ?? (removing ? removed :
                     GuestSetup.Marked("armed") ? "Password verified and saved. Ready for the next boot." :
                     "Saved password removed. The service remains installed.");
             });
