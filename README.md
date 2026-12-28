@@ -18,9 +18,15 @@ The [Windows installer](docs/WindowsTrial.md) lets the administrator who is usin
 | Later boots | Leaves sign-in to you | Sign in manually |
 | Cancel or clean up | Removes the service, saved password and sign-in components and restores settings | Open the same EXE and choose **Uninstall** |
 
-**Uninstall after the trial.** Setup changes two settings for the whole PC, including Windows' own automatic restart sign-on. Those changes stay in place until you uninstall. Safe Mode skips automatic sign-in and offers only removal. You must still be able to sign in as an administrator.
+**Uninstall after the trial.** The service and settings stay in place after the attempt. Safe Mode skips automatic sign-in and offers only removal. You must still be able to sign in as an administrator.
 
 If the Windows build or revision changes, the trial stops. An encrypted password file can remain until you uninstall.
+
+## Does a planned restart use Windows' own automatic sign-in?
+
+**No.** Integration with Windows Automatic Restart Sign-On (ARSO) is a proposal. Both builds use the app's own sign-in provider for planned restarts, full shutdowns followed by power-on and restarts after a crash.
+
+Setup disables ARSO for **all users on the PC** so Windows and the app cannot both try to sign in. ARSO stays disabled even after the one-boot trial ends. **Uninstall** restores the previous policy if it still matches the value set by the app. [See the restart and shutdown tests](docs/TrialTests.md#windows-restart-sign-on).
 
 ## What about every boot?
 
