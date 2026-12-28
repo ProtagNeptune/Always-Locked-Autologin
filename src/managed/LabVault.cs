@@ -8,22 +8,28 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
 
-// Enrolment for the isolated HomeLab guest only.
+// Enrolment through the service. Only LocalSystem protects the password.
 public static class LabVault
 {
     const string PipePrefix = "HomeLab.Seal.";
-    const string Store = Bench.Root + @"Store\seat.bin";
+    static readonly string Store = Bench.Root + @"Store\seat.bin";
     public const int Limit = 256;
     static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
-    // Called by the elevated guest setup. The only service argument is a
+    // Called by the elevated manager. The only service argument is a
     // fresh pipe identifier. Only a local SYSTEM process can connect.
     public static void Enrol(SecureString password)
     {
+#if OWNER_TRIAL
+        if (OwnerTrial.Current().Sid != GuestSetup.AccountSid() || GuestSetup.SignInMode() != 1 ||
+            password.Length < 1 || password.Length > Limit || File.Exists(Bench.Root + "armed"))
+            throw new InvalidOperationException("The trial account or installation changed.");
+#else
         if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
             Environment.UserName != "LabUser" || password.Length < 1 || password.Length > Limit ||
             File.Exists(Bench.Root + "armed"))
             throw new InvalidOperationException("Invalid guest setup");
+#endif
         var id = Guid.NewGuid().ToString("N");
         var acl = new PipeSecurity();
         acl.SetAccessRuleProtection(true, false);
@@ -37,7 +43,7 @@ public static class LabVault
             var connect = pipe.BeginWaitForConnection(null, null);
             svc.Start(new[] { id });
             if (!connect.AsyncWaitHandle.WaitOne(30000))
-                throw new System.TimeoutException("Guest enrolment did not start");
+                throw new System.TimeoutException("The password service did not start.");
             pipe.EndWaitForConnection(connect);
             var bytes = new byte[password.Length * 2];
             IntPtr copy = Marshal.SecureStringToGlobalAllocUnicode(password);
@@ -56,7 +62,7 @@ public static class LabVault
             byte[] reply = new byte[1];
             var read = pipe.BeginRead(reply, 0, 1, null, null);
             if (!read.AsyncWaitHandle.WaitOne(30000) || pipe.EndRead(read) != 1 || reply[0] != 1)
-                throw new IOException("Guest enrolment was not confirmed");
+                throw new IOException("The service did not confirm password storage.");
         }
     }
 
@@ -76,7 +82,7 @@ public static class LabVault
             if (length <= 0 || length > Limit * 2 || length % 2 != 0)
                 throw new InvalidDataException();
             byte[] password = new byte[length], check = null;
-            const string staged = Store + ".new";
+            string staged = Store + ".new";
             try
             {
                 int count = 0;
@@ -106,6 +112,7 @@ public static class LabVault
                 for (int i = 0; i < count; ++i)
                     if (password[i] != check[i])
                         throw new InvalidDataException();
+#if !OWNER_TRIAL
                 // A public, unrelated test value lets LabSeat check the DPAPI
                 // boundary without ever receiving the protected credential.
                 File.WriteAllBytes(Bench.Root + "scope.bin",
@@ -114,6 +121,7 @@ public static class LabVault
                                                         null, DataProtectionScope.CurrentUser);
                 if (sample.Length != 1 || sample[0] != 42)
                     throw new InvalidDataException();
+#endif
                 if (File.Exists(Store))
                     File.Replace(staged, Store, null);
                 else

@@ -17,15 +17,19 @@ internal sealed class GuestAccount
     public override string ToString() { return Name; }
 }
 
-// The only supported environment is the offline HomeLab image. Keep the
-// recovery administrator separate from the automatic sign-in account.
+// The ordinary lab manager and the current-account trial have different
+// installation and recovery rules. Neither manages the other's files.
 internal static class GuestSetup
 {
     internal const string Title = "Always Locked Autologin";
-    const string Root = Bench.Root;
+    static readonly string Root = Bench.Root;
     const string Service = "BenchWatch";
-    const string Command = "\"" + Root + "Watch.exe\" watch";
+    static readonly string Command = "\"" + Root + "Watch.exe\" watch";
+#if OWNER_TRIAL
+    const string Owner = "One-boot owner trial 1";
+#else
     const string Owner = "HomeLab manager 3";
+#endif
     const string Legacy = "HomeLab manager 1";
     const string Cls = "{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}";
     const string Com = @"SOFTWARE\Classes\CLSID\" + Cls;
@@ -34,7 +38,7 @@ internal static class GuestSetup
     const string SystemPolicy = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
     const string Windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     const string Script = "observe.cmd";
-    const string Body = "@echo off\r\nstart \"\" /wait \"" + Root + "Entry.exe\"\r\n";
+    static readonly string Body = "@echo off\r\nstart \"\" /wait \"" + Root + "Entry.exe\"\r\n";
     static readonly string[] Policies = { "RunLogonScriptSync", "DisableAutomaticRestartSignOn" };
     static readonly string[] Modules = { "Watch.exe", "Entry.exe", "Helper.exe", "LabView.dll" };
     static readonly string Repl = Path.Combine(Environment.SystemDirectory, "Repl");
@@ -60,6 +64,10 @@ internal static class GuestSetup
 
     static void CheckIdentity(bool service)
     {
+#if OWNER_TRIAL
+        Require(!service, "Only an administrator can uninstall this trial.");
+        OwnerTrial.RequireAdministrator();
+#else
         using (var id = WindowsIdentity.GetCurrent())
         using (var os = Registry.LocalMachine.OpenSubKey(Windows))
             Require(Environment.MachineName.Equals("HomeLab", StringComparison.OrdinalIgnoreCase) &&
@@ -69,10 +77,14 @@ internal static class GuestSetup
                     Recovery.HasLabFirmware() &&
                     (Recovery.SafeMode || Matches("SELECT Model FROM Win32_DiskDrive", "Model", "QEMU")),
                     "This build only runs as the recovery administrator in the disposable HomeLab QEMU guest.");
+#endif
     }
 
     internal static List<GuestAccount> Accounts()
     {
+#if OWNER_TRIAL
+        return new List<GuestAccount> { OwnerTrial.Current() };
+#else
         Require(!Recovery.SafeMode, "Only uninstall is available in Safe Mode.");
         var list = new List<GuestAccount>();
         using (var search = new ManagementObjectSearcher(
@@ -86,6 +98,7 @@ internal static class GuestSetup
                     list.Add(new GuestAccount { Name = name, Sid = sid });
             }
         return list;
+#endif
     }
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -97,7 +110,7 @@ internal static class GuestSetup
     static void Verify(GuestAccount account, SecureString password)
     {
         Require(account != null && Accounts().Exists(a => a.Sid == account.Sid && a.Name == account.Name),
-                "Choose an enabled local test account.");
+                "The Windows account changed. Reopen the manager.");
         Require(password.Length > 0 && password.Length <= LabVault.Limit, "Enter the Windows account password.");
         IntPtr token = IntPtr.Zero, copy = Marshal.SecureStringToGlobalAllocUnicode(password);
         try
@@ -183,11 +196,14 @@ internal static class GuestSetup
     internal static bool Installed()
     {
         if (!Directory.Exists(Root)) return false;
-        Require((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0 &&
-                File.Exists(Root + "owner") && (File.ReadAllText(Root + "owner") == Owner ||
-                File.ReadAllText(Root + "owner") == "HomeLab manager 2" ||
-                File.ReadAllText(Root + "owner") == Legacy),
-                "This guest already has another lab installation. Use a clean copy.");
+        Require((File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0 && Marked("owner"),
+                "The installation folder is already in use.");
+        string marker = File.ReadAllText(Root + "owner");
+        bool ours = marker == Owner;
+#if !OWNER_TRIAL
+        ours |= marker == "HomeLab manager 2" || marker == Legacy;
+#endif
+        Require(ours, "Use the manager that created this installation.");
         return true;
     }
 
@@ -224,6 +240,9 @@ internal static class GuestSetup
     // script, changed assignment or inactive policy must mean manual sign-in.
     internal static bool BackupReady()
     {
+#if OWNER_TRIAL
+        if (!Installed() || !Marked("installed") || !Marked("journal")) return false;
+#endif
         using (var policy = Registry.LocalMachine.OpenSubKey(SystemPolicy))
             foreach (var name in Policies)
                 if (!Object.Equals(policy.GetValue(name), 1)) return false;
@@ -238,15 +257,25 @@ internal static class GuestSetup
                    Object.Equals(key.GetValue("EntryHash"), EntryHash());
     }
 
-    static void Install(GuestAccount account)
+    internal static void CheckConflicts(GuestAccount account)
     {
+        foreach (string folder in Folders)
+            Require(!File.Exists(folder) && (!Directory.Exists(folder) ||
+                    (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0),
+                    "The Windows logon script path is in use or redirected.");
         using (var win = Registry.LocalMachine.OpenSubKey(Windows + @"\Winlogon"))
         using (var service = Find("Win32_Service", Service))
         using (var share = Find("Win32_Share", "NETLOGON"))
             Require(service == null && share == null && !HasKey(Com) && !HasKey(Provider) && !HasKey(Lab) &&
                     Convert.ToString(win.GetValue("AutoAdminLogon")) != "1" &&
                     !Directory.Exists(Folders[3]) && !Directory.Exists(Folders[4]) &&
-                    ReadScript(account.Name) == "", "Existing sign-in settings conflict. Use a clean guest.");
+                    !Directory.Exists(Root) && !File.Exists(Root) && ReadScript(account.Name) == "",
+                    "Existing sign-in settings or files conflict with setup. Nothing changed.");
+    }
+
+    static void Install(GuestAccount account)
+    {
+        CheckConflicts(account);
         Directory.CreateDirectory(Root);
         Mark("owner");
         Directory.CreateDirectory(Root + "Store");
@@ -333,8 +362,16 @@ internal static class GuestSetup
         var current = Compatibility.Current();
         Require(current != null && Enum.IsDefined(typeof(UpdateMode), mode),
                 "Cannot verify the Windows version or update setting. Use manual sign-in.");
+#if OWNER_TRIAL
+        OwnerTrial.RequireTarget(account, once, mode);
+        CheckConflicts(account);
+#endif
         Verify(account, password);
         bool fresh = !Installed();
+#if OWNER_TRIAL
+        Require(fresh, "An installation already exists.");
+        OwnerTrial.RequireTarget(account, once, mode);
+#endif
         if (!fresh)
             Require(Complete() && AccountSid() == account.Sid,
                     "Installation changed. Uninstall before setting up again.");
@@ -397,6 +434,18 @@ internal static class GuestSetup
 
     static void Restore(bool service)
     {
+#if OWNER_TRIAL
+        // A later installation can take over one of our paths. Do not remove
+        // someone else's provider or follow a replaced script directory.
+        using (var provider = Registry.LocalMachine.OpenSubKey(Provider))
+        using (var com = Registry.LocalMachine.OpenSubKey(Com + @"\InprocServer32"))
+            Require((provider == null || Object.Equals(provider.GetValue(""), Title)) &&
+                    (com == null || Object.Equals(com.GetValue(""), Root + "LabView.dll")),
+                    "The registered sign-in provider changed. Removal stopped.");
+        foreach (string folder in Folders)
+            Require(!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0,
+                    "The logon script directory changed. Removal stopped.");
+#endif
         if (Recovery.SafeMode)
             Recovery.DeleteStoppedService(Service, Command);
         else if (!service)
@@ -481,7 +530,7 @@ internal static class GuestSetup
         foreach (string name in new[] { "TestSid", "recovery.sid", "case.1", "provider.log", "trace.log", "paused" })
             File.Delete(Root + name);
         if (Directory.Exists(Root + "Store")) Directory.Delete(Root + "Store");
-        Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the lab folder.");
+        Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the installation folder.");
         File.Delete(Root + "owner");
         Directory.Delete(Root);
     }

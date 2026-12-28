@@ -57,7 +57,9 @@ Automatic sign-in needs a recoverable password. LocalSystem can recover it. An a
 
 Keep the guest offline. Use a fresh disposable password and discard the writable disk and media after testing. Older builds included the password on the setup drive and in the provider. Rebuild from source and start with a clean guest to avoid carrying those copies forward.
 
-The provider checks the guest name and a QEMU firmware identifier. These checks reduce accidental use on another computer. They do not authenticate the computer.
+The lab provider checks the guest name and a QEMU firmware identifier. These checks reduce accidental use of the lab tools on another computer. They do not authenticate the computer.
+
+The [Windows trial](WindowsTrial.md) checks the active console user against the elevated administrator and the identifier Windows returns when it verifies the password. It resolves that identifier against the local computer at sign-in. It rejects recurring mode and changed Windows versions. Its components never write to the serial port. Only the separate QEMU test probes send observations over that port.
 
 ## Boot boundaries
 

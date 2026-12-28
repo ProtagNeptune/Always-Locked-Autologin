@@ -1,4 +1,6 @@
-# Always Locked Autologin manager
+# QEMU lab manager
+
+For the Windows installer that uses the signed-in administrator, see the [Windows one-boot trial](WindowsTrial.md). This guide covers the separate lab build with a recovery administrator and a second test account.
 
 The manager is one Windows executable. It contains the service, credential provider and helpers. Windows needs those components on the guest disk at boot. After setup you can detach the installer drive. Keep a copy of the EXE for managing or removing the installation.
 

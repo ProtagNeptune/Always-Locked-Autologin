@@ -6,9 +6,10 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lab import media, package_lab, package_manager
+from build_lab import compile_lab, media, package_lab, package_manager
 from verify_boots import analyse, analyse_log, analyse_trial, sessions
 
 
@@ -60,6 +61,23 @@ class BootTests(unittest.TestCase):
                               ("PASS spent", "FAIL spent"), (boot, "")]:
             self.assertFalse(analyse_trial(log.replace(before, after))["pass"], before)
         self.assertFalse(analyse_trial(log + "13:10:00.000 Trial submitted=1 pid=182")["pass"])
+
+        owner = "\n".join(line for line in log.splitlines()
+                          if " Entry " not in line and " Watch " not in line and
+                          "Trial offer=0" not in line and " QA " not in line)
+        owner = owner.replace("user=other", "user=LabSeat") + """
+2026-01-01T13:02:12 QA opened Trial ended
+2026-01-01T13:02:13 QA PASS ownerremove
+"""
+        self.assertTrue(analyse_trial(owner, owner=True)["pass"])
+        self.assertFalse(analyse_trial(owner)["pass"])
+        self.assertFalse(analyse_trial(log, owner=True)["pass"])
+        for before, after in [("PASS ownerremove", "FAIL ownerremove"),
+                              ("Trial ended", "Trial inactive"),
+                              ("STARTUP state=0", "STARTUP state=1"),
+                              ("Input locked=1", "Input locked=0"),
+                              ("13:00:19.990 Gauge", "13:00:19.990 Input held=1 pid=1\n13:00:19.991 Gauge")]:
+            self.assertFalse(analyse_trial(owner.replace(before, after), owner=True)["pass"], before)
 
     def test_reset_stops_at_locked_shell(self):
         boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
@@ -177,6 +195,33 @@ class BootTests(unittest.TestCase):
 
 
 class MediaTests(unittest.TestCase):
+    def test_windows_profile_cannot_include_fault_injection(self):
+        for options in (dict(owner_trial=True),
+                        dict(manager=True, owner_trial=True, frozen_watch=True),
+                        dict(manager=True, test_media=False)):
+            with self.assertRaises(ValueError):
+                compile_lab(None, None, **options)
+
+    def test_standalone_build_excludes_lab_components(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", WINDIR=folder), \
+                patch("build_lab.subprocess") as compiler:
+            path = Path(folder)
+            (path / "lib/libc").mkdir(parents=True)
+            zig = path / "zig.exe"
+            zig.touch()
+            csc = path / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+            csc.parent.mkdir(parents=True)
+            csc.touch()
+            self.assertIsNone(compile_lab(zig, path, manager=True, owner_trial=True, test_media=False))
+            commands = [list(map(str, call.args[0])) for call in compiler.run.call_args_list]
+        self.assertEqual(len(commands), 5)
+        for command in commands:
+            self.assertIn("-DOWNER_TRIAL" if command[0] == str(zig) else "/define:OWNER_TRIAL", command)
+            self.assertFalse(any(Path(arg).name in ("Gauge.cs", "check.cs", "Exercises.cs", "trial.ps1")
+                                 for arg in command))
+        resources = [arg.split(",")[-1] for arg in commands[-1] if arg.startswith("/resource:")]
+        self.assertCountEqual(resources, ["Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll"])
+
     def test_manager_media_contains_only_manager_and_independent_tests(self):
         names = ("Manager.exe", "Check.exe", "Gauge.exe")
         with tempfile.TemporaryDirectory() as folder:

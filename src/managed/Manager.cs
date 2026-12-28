@@ -60,7 +60,7 @@ internal sealed class Manager : Form
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Place(new Label { ForeColor = blue, Font = new Font(Font, FontStyle.Bold) },
-              "lab", 26, 20, 500, 24, "QEMU TEST   /   Windows 11 Home");
+              "lab", 26, 20, 500, 24, "");
         Place(state, "status", 23, 48, 510, 40, "");
         state.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
         Place(help, "help", 26, 95, 500, 51, "");
@@ -115,9 +115,14 @@ internal sealed class Manager : Form
         password.Clear();
         feedback.Text = "";
         installed = GuestSetup.Installed();
+#if OWNER_TRIAL
+        Controls["lab"].Text = "WINDOWS   /   One-boot trial";
+#else
+        Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home";
+#endif
         if (Recovery.SafeMode)
         {
-            Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home   /   Safe Mode";
+            if (!Controls["lab"].Text.EndsWith("Safe Mode")) Controls["lab"].Text += "   /   Safe Mode";
             Controls["accountLabel"].Visible = accounts.Visible = field.Visible = password.Visible = false;
             Controls["updateLabel"].Visible = updates.Visible = false;
             primary.Visible = secondary.Visible = false;
@@ -130,6 +135,9 @@ internal sealed class Manager : Form
             AcceptButton = null;
             return;
         }
+#if OWNER_TRIAL
+        RefreshOwnerTrial();
+#else
         bool complete = installed && GuestSetup.Complete();
         UpdateMode mode = UpdateMode.PauseAny;
         var decision = complete ? Compatibility.Evaluate(out mode) : Decision.Unknown;
@@ -210,7 +218,77 @@ internal sealed class Manager : Form
             state.Text = "Disabled";
             help.Text = "Windows will wait for manual sign-in. Enter the current account password to enable automatic sign-in again.";
         }
+#endif
     }
+
+#if OWNER_TRIAL
+    // Display removal before querying the account. Recovery must not depend
+    // on a functioning sign-in service, a matching version or a password.
+    void RefreshOwnerTrial()
+    {
+        AcceptButton = null;
+        canTest = false;
+        primary.Visible = secondary.Visible = false;
+        uninstall.Visible = installed;
+        Controls["updateLabel"].Visible = updates.Visible = false;
+        Controls["accountLabel"].Visible = accounts.Visible = field.Visible = password.Visible = false;
+        accounts.Items.Clear();
+        accounts.Enabled = false;
+        state.ForeColor = ink;
+        if (installed)
+        {
+            state.Text = "Removal available";
+            help.Text = "Uninstall to restore your previous settings. You can also uninstall in Safe Mode.";
+            try
+            {
+                if (!GuestSetup.Complete()) state.Text = "Removal needed";
+                else if (GuestSetup.SignInMode() == 2) state.Text = "Trial ended";
+                else if (GuestSetup.SignInMode() == 1 && GuestSetup.Marked("armed") &&
+                         !GuestSetup.Marked("paused") && Compatibility.ValidPendingTrial())
+                {
+                    state.Text = "One-boot trial ready";
+                    help.Text = "Restart when ready. Windows will try once. To cancel before the restart, choose Uninstall.";
+                }
+                else state.Text = "Trial inactive";
+            }
+            catch { state.Text = "Removal needed"; }
+            if (state.Text != "One-boot trial ready" && GuestSetup.Marked(@"Store\seat.bin"))
+            {
+                feedback.ForeColor = warning;
+                feedback.Text = "A saved password file remains. Uninstall to remove it.";
+            }
+            return;
+        }
+        try
+        {
+            var user = OwnerTrial.Current();
+            GuestSetup.CheckConflicts(user);
+            Compatibility.LastBoot();
+            accounts.Items.Add(user);
+            accounts.SelectedIndex = 0;
+        }
+        catch (Exception e)
+        {
+            state.ForeColor = warning;
+            state.Text = "Trial unavailable";
+            help.Text = e.Message;
+            return;
+        }
+        state.Text = "Try one automatic sign-in";
+        help.Text = "Setup saves an encrypted password and installs a service and sign-in components. Uninstall afterwards to restore your settings.";
+        Controls["accountLabel"].Text = "Signed-in Windows account";
+        field.Text = "&Windows password  (never enter a Windows Hello PIN)";
+        Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;
+        Controls["updateLabel"].Visible = true;
+        Controls["updateLabel"].Height = 58;
+        Controls["updateLabel"].Text = "Keep this EXE for normal or Safe Mode removal. Safe Mode requires your account password. A Windows version change cancels the attempt.";
+        secondary.Text = "Test on next boot";
+        secondary.BackColor = blue;
+        secondary.ForeColor = Color.White;
+        secondary.Left = primary.Right - secondary.Width;
+        secondary.Visible = canTest = true;
+    }
+#endif
 
     void Confirm()
     {
@@ -222,7 +300,10 @@ internal sealed class Manager : Form
         state.ForeColor = warning;
         help.Text = "Remove the saved password, service and sign-in components. Restore the settings changed during setup.";
         feedback.ForeColor = ink;
-        feedback.Text = "Keep the local account, its files and all Startup apps and shortcuts.";
+        feedback.Text = "Keep your account, files, Startup apps and shortcuts.";
+        secondary.Left = 177;
+        secondary.BackColor = Color.White;
+        secondary.ForeColor = ink;
         secondary.Text = "Cancel";
         secondary.Visible = primary.Visible = primary.Enabled = true;
         primary.Text = "Confirm removal";
@@ -258,10 +339,15 @@ internal sealed class Manager : Form
 
     void Submit(bool once)
     {
-        if (confirming) { Run("Restoring guest settings...", GuestSetup.Remove); return; }
+        if (confirming) { Run("Restoring Windows settings...", GuestSetup.Remove); return; }
         if (Recovery.SafeMode) return;
         var account = (GuestAccount)accounts.SelectedItem;
+#if OWNER_TRIAL
+        if (!canTest || !once || installed) return;
+        var mode = UpdateMode.PauseAny;
+#else
         var mode = (UpdateMode)updates.SelectedIndex;
+#endif
         var secret = TakePassword();
         if (secret == null)
         {

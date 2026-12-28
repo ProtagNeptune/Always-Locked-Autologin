@@ -233,7 +233,9 @@ class Gauge : ServiceBase
 
     static void Main()
     {
-        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
+        if (!(String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
+              (String.Equals(Environment.MachineName, "DeskTrial", StringComparison.OrdinalIgnoreCase) &&
+               Recovery.HasLabFirmware())) ||
             Process.GetCurrentProcess().SessionId != 0)
             return;
         ServiceBase.Run(new Gauge());

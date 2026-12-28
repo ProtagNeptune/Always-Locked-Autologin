@@ -1,4 +1,4 @@
-// QEMU HomeLab only. Only the provider can mark an automatic session.
+// Only the provider marks an automatic session.
 #define SESSION_FMT L"SOFTWARE\\HomeRecoveryLab\\Auto%u"
 
 static BOOL automaticSession(DWORD session)

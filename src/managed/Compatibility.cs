@@ -29,13 +29,23 @@ internal static class Compatibility
         }
     }
 
+    internal static bool ValidPendingTrial()
+    {
+        UpdateMode mode;
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+            return key != null && (key.GetValue("TrialBoot") as long?) == LastBoot() &&
+                   Evaluate(out mode) == Decision.Allow && mode == UpdateMode.PauseAny;
+    }
+
     // A boot without a provider must not defer the trial until a later boot.
     internal static bool ValidAttempt()
     {
         using (var key = Registry.LocalMachine.OpenSubKey(Lab))
         {
             var mode = key.GetValue("SignInMode") as int?;
+#if !OWNER_TRIAL
             if (mode == 0) return key.GetValue("TrialBoot") == null;
+#endif
             if (mode != 2) return false;
             var baseline = key.GetValue("TrialBoot") as long?;
             using (var reader = BootEvents())
@@ -79,6 +89,9 @@ internal static class Compatibility
                 if (!choice.HasValue || !Enum.IsDefined(typeof(UpdateMode), choice.Value))
                     return Decision.Unknown;
                 mode = (UpdateMode)choice.Value;
+#if OWNER_TRIAL
+                if (mode != UpdateMode.PauseAny) return Decision.Unknown;
+#endif
                 if (previous == null || current == null) return Decision.Unknown;
                 if (previous.Equals(current) || mode == UpdateMode.Continue ||
                     (mode == UpdateMode.PauseBuild && previous.Major == current.Major))

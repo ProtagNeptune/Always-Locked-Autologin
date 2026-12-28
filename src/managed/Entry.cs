@@ -13,16 +13,22 @@ class Entry
 
     static void Main()
     {
-        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
-            !LabSession.IsTarget())
-            return;
+#if OWNER_TRIAL
+        if (!File.Exists(Bench.Root + "installed") || !File.Exists(Bench.Root + "journal")) return;
+#else
+        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase)) return;
+#endif
+        if (!LabSession.IsTarget()) return;
         int sid = Process.GetCurrentProcess().SessionId;
         int n = Bench.Trial();
+#if !OWNER_TRIAL
         if (File.Exists(Bench.Root + "direct.lnk") && !File.Exists(Bench.Root + "owner"))
             PrepareLegacyShortcut();
+#endif
         Run(sid, n);
     }
 
+#if !OWNER_TRIAL
     static void PrepareLegacyShortcut()
     {
         try
@@ -43,6 +49,7 @@ class Entry
         }
     }
 
+#endif
     static void Run(int sid, int n)
     {
         Bench.Note("Entry begin n=" + n + " state=" + LabSession.State(sid) +

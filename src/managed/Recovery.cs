@@ -7,7 +7,7 @@ using System.ServiceProcess;
 using System.Text;
 
 // Safe Mode can lack WMI and the Server service. Never start or enable
-// either of them for removal. Use the same guest identity and ownership checks.
+// either of them for removal. Verify the service command before deletion.
 internal static class Recovery
 {
     [DllImport("user32.dll")]
@@ -73,7 +73,7 @@ internal static class Recovery
             {
                 if (config == null || (string)config.GetValue("ImagePath") != command ||
                     service.Status != ServiceControllerStatus.Stopped)
-                    throw new InvalidOperationException("Cannot verify the stopped lab service.");
+                    throw new InvalidOperationException("Cannot verify the stopped service.");
                 if (!DeleteService(handle)) throw new Win32Exception();
             }
         }

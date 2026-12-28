@@ -76,7 +76,8 @@ def input_check(events, logon, errors, measures):
     measures["input_to_release_ms"] = offsets[-1]
 
 
-def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False):
+def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False,
+            owner=False):
     errors = []
 
     def result():
@@ -118,7 +119,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         errors.append("expected one automatic credential submission")
     if not any(line.startswith("Trial status=0 ") for _, line in events):
         errors.append("missing successful authentication")
-    if sum("Entry route=automatic " in line for _, line in events) != 1:
+    if not owner and sum("Entry route=automatic " in line for _, line in events) != 1:
         errors.append("expected one automatic route")
 
     # Retain evidence up to the first unlock or logoff. An app launched
@@ -154,7 +155,9 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     measures["lock_ms"] = elapsed(logon, lock)
     if measures["lock_ms"] >= 30_000:
         errors.append("late lock or inconsistent clock")
-    expected = [
+    # The Windows components never write to a physical serial port. Observe
+    # the shell and both startup probes from the independent guest tools.
+    expected = [] if owner else [
         ("automatic session", rf"^Entry route=automatic sid={sid} "),
         ("lock confirmation", rf"^Watch lock-confirmed sid={sid} state=0"),
         ("script release before shell", r"^Entry released state=0 shell=False"),
@@ -225,14 +228,14 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def analyse_trial(text):
+def analyse_trial(text, *, owner=False):
     """Two boots on one disk, followed by the recovery account's spent check."""
     text = re.sub(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) QA ", r"\1.000 QA ", text)
     groups = list(sessions(text))
     if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
         return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
     first, second = groups
-    result = analyse(first)
+    result = analyse(first, owner=owner)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
         errors.append("expected exactly one sign-in on the trial boot")
@@ -251,14 +254,17 @@ def analyse_trial(text):
         for stamp, message in first:
             if message.startswith("Input held=1 ") and not times[2] <= elapsed(trace[0][0], stamp) <= times[3]:
                 errors.append("input block outside the two service checks")
-    if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready="))
-           or ("Gauge WTS=5 " in m and "user=LabSeat" in m) for _, m in second):
+    if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready=",
+                         "Trial spent=", "Trial once=")) for _, m in second):
         errors.append("second boot attempted automatic sign-in or blocked input")
     logons = [m for _, m in second if m.startswith("Gauge WTS=5 ")]
-    recovery = re.fullmatch(r"Gauge WTS=5 sid=(\d+) user=other state=[01]", logons[0]) if len(logons) == 1 else None
-    if not recovery or not any(m == f"Watch manual sid={recovery.group(1)}" for _, m in second):
+    user = "LabSeat" if owner else "other"
+    recovery = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user={user} state=[01]", logons[0]) if len(logons) == 1 else None
+    if not recovery or (not owner and not any(m == f"Watch manual sid={recovery.group(1)}" for _, m in second)):
         errors.append("expected one manual recovery session on the second boot")
-    for token in ("Trial offer=0 ", "QA PASS trial spent,", "QA PASS spent"):
+    checks = (("QA opened Trial ended", "QA PASS ownerremove") if owner else
+              ("Trial offer=0 ", "QA PASS trial spent,", "QA PASS spent"))
+    for token in checks:
         if not any(m.startswith(token) for _, m in second):
             errors.append("missing follow-up evidence: " + token)
     result["pass"] = not errors
@@ -269,8 +275,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--require-app", action="store_true")
-    parser.add_argument("--trial", action="store_true",
+    trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--trial", action="store_true",
                         help="Check a two-boot trial and manual recovery log")
+    trials.add_argument("--owner-trial", action="store_true",
+                        help="Check a two-boot Windows trial and removal by the same administrator")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
@@ -279,10 +288,11 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
-    if args.trial:
+    if args.trial or args.owner_trial:
         if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
-            parser.error("--trial takes two-boot logs without other options")
-        reports = [analyse_trial(p.read_text(encoding="utf-8", errors="replace")) for p in args.logs]
+            parser.error("Trial verification takes two-boot logs without other options")
+        reports = [analyse_trial(p.read_text(encoding="utf-8", errors="replace"), owner=args.owner_trial)
+                   for p in args.logs]
         print(json.dumps(reports, indent=2))
         return sys.exit(int(not all(r["pass"] for r in reports)))
     if args.reset and (args.require_hybrid or args.require_app or args.require_vault):

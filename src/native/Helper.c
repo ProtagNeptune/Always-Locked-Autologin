@@ -40,7 +40,7 @@ static DWORD flags(void)
 void WINAPI WinMainCRTStartup(void)
 {
     int c = caseNum();
-    if (c != 1 || !exists(LAB L"used.once"))
+    if (c != 1 || !exists(L"used.once"))
         ExitProcess(2);
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &sid) || !sid)
         ExitProcess(3);
@@ -49,6 +49,10 @@ void WINAPI WinMainCRTStartup(void)
     int id = cmd[lstrlenW(cmd) - 1] - 48;
     if (id < 1 || id > 4)
         ExitProcess(4);
+#ifdef OWNER_TRIAL
+    if (id == 3 || inputDesk() != 0)
+        ExitProcess(4);
+#endif
     role = id == 1 ? "First" : id == 2 ? "Second" : id == 3 ? "Observe" : "Input";
     WNDCLASSW cls = {0};
     cls.lpfnWndProc = receive;
@@ -66,7 +70,7 @@ void WINAPI WinMainCRTStartup(void)
     // notification and a locked state. Keep the 30 s limit on either path.
     if (id == 4)
     {
-        if (!exists(LAB L"service.ok") || inputDesk() != 0)
+        if (!exists(L"service.ok") || inputDesk() != 0)
         {
             record(role, "wrong_desktop", 1);
             ExitProcess(7);
@@ -82,7 +86,7 @@ void WINAPI WinMainCRTStartup(void)
         record(role, "held", held);
         if (!held)
             ExitProcess(8);
-        mark(LAB L"input.ok");
+        mark(L"input.ok");
         BOOL cancelled = FALSE;
         while (GetTickCount() - began < 30000)
         {
@@ -116,7 +120,7 @@ void WINAPI WinMainCRTStartup(void)
         ExitProcess(0);
     }
     record(role, "ready", c);
-    mark(id == 1 ? LAB L"a.ok" : id == 2 ? LAB L"b.ok" : LAB L"c.ok");
+    mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
     BOOL sent = FALSE;
     while (GetTickCount() - start < 92000)
@@ -164,13 +168,13 @@ void WINAPI WinMainCRTStartup(void)
             if (!sent && (id == 1 || now - fired > 240))
             {
                 sent = TRUE;
-                if (!exists(LAB L"lock.sent") && flags() == 1)
+                if (!exists(L"lock.sent") && flags() == 1)
                 {
                     record(role, "desk", inputDesk());
                     BOOL ok = LockWorkStation();
                     record(role, "request", ok);
                     if (ok)
-                        mark(LAB L"lock.sent");
+                        mark(L"lock.sent");
                 }
                 else
                     record(role, "standby", 1);

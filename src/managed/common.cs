@@ -9,7 +9,19 @@ using System.ServiceProcess;
 
 static class Bench
 {
+#if OWNER_TRIAL
+    public static readonly string Root = ProgramFolder();
+
+    static string ProgramFolder()
+    {
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (String.IsNullOrEmpty(folder) || !Path.IsPathRooted(folder))
+            throw new InvalidOperationException("Cannot locate Program Files.");
+        return Path.Combine(folder, "ArsoLab") + Path.DirectorySeparatorChar;
+    }
+#else
     public const string Root = @"C:\Program Files\ArsoLab\";
+#endif
 
     public static int Trial()
     {
@@ -19,7 +31,9 @@ static class Bench
         return 0;
     }
 
+#if !OWNER_TRIAL
     static readonly object gate = new object();
+#endif
 
     public static string Time()
     {
@@ -28,6 +42,7 @@ static class Bench
 
     public static void Note(string s)
     {
+#if !OWNER_TRIAL
         string line = Time() + " " + s;
         lock (gate)
         {
@@ -55,6 +70,7 @@ static class Bench
                 }
             }
         }
+#endif
     }
 
     [DllImport("wtsapi32.dll")]

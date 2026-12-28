@@ -5,36 +5,34 @@ The goal is to **sign you in automatically once per boot** so your usual apps ca
 For example, after a crash, Windows can sign you in and open T3 Code from the Startup folder. When you return, you unlock Windows with your password or Windows Hello PIN.
 
 > [!WARNING]
-> **Test this prototype in a disposable QEMU virtual machine.** Windows signs in first and locks a few seconds later. The prototype cannot guarantee protection during those seconds.
+> **Windows signs in before it locks.** The desktop can be visible and input can resume during that gap. This is experimental software. We run installation and sign-in tests in disposable QEMU virtual machines.
 
 ## What can I do with the app?
 
-Open **Always Locked Autologin.exe** inside the test VM. Choose a local test account and enter its Windows password. The app leaves your Startup folder alone.
+The [Windows installer](docs/WindowsTrial.md) lets the administrator who is using the PC try one automatic sign-in. It works independently of the QEMU tools. The app leaves your Startup folder alone.
 
-| What you want | Choose | What happens |
+| When | What the Windows trial does | What you do |
 | --- | --- | --- |
-| Try it once | **Test on next boot** | Windows can try once on the next boot. After that, you sign in manually. |
-| Use it on every boot | **Install and enable** | Windows can sign in once each time it starts. |
+| Setup | Checks your account and password before installing | Enter your Windows password and choose **Test on next boot** |
+| Next normal boot | Asks Windows to block input, signs you in once and requests a lock | Unlock Windows as usual |
+| Later boots | Leaves sign-in to you | Sign in manually |
+| Cancel or clean up | Removes the service, saved password and sign-in components and restores settings | Open the same EXE and choose **Uninstall** |
 
-Both choices install the service and sign-in components. The [one-boot trial](docs/Manager.md#one-boot-trial) counts the attempt before sending Windows the password. Even if sign-in fails, the trial cannot try again. It leaves the software installed. Choose **Uninstall** to restore the previous settings.
+**Uninstall after the trial.** Setup changes two settings for the whole PC, including Windows' own automatic restart sign-on. Those changes stay in place until you uninstall. Safe Mode skips automatic sign-in and offers only removal. You must still be able to sign in as an administrator.
 
-The [standalone EXE worked without the test tools](docs/TrialTests.md#standalone-exe-without-a-serial-port). We removed the installer drive before starting Windows again.
+If the Windows build or revision changes, the trial stops. An encrypted password file can remain until you uninstall.
 
-Setup turns off [Windows' own automatic restart sign-on](docs/TrialTests.md#windows-restart-sign-on) for the whole VM. **Uninstall** restored the original setting in both trials.
+## What about every boot?
 
-Open the same EXE to update the saved password, disable automatic sign-in or uninstall. **Disable** deletes the saved password. **Uninstall** also removes the components and restores the settings changed during setup. Both keep your account and files.
-
-**After a Windows update**, the default setting pauses automatic sign-in whenever the build or revision changes. Sign in manually and check compatibility. You can then re-enable automatic sign-in or uninstall. A pause keeps the encrypted password. [See the four update options](docs/Manager.md#windows-updates).
+Automatic sign-in on every boot is the goal. The [separate lab manager](docs/Manager.md) already supports **Install and enable**, password changes, **Disable** and [four Windows update options](docs/Manager.md#windows-updates). The current Windows build offers the one-boot trial only.
 
 The [Windows update and recovery tests](docs/UpdateTests.md) cover an actual update from `26300.9457` to `26300.10251`. If Windows starts Automatic Repair after repeated crashes, sign-in and Startup apps must wait until Windows boots normally.
 
-**Safe Mode** skips automatic sign-in. You can [uninstall in Safe Mode](docs/Manager.md#uninstall-in-safe-mode) without the saved password. All other controls stay hidden. You can still uninstall in normal Windows.
-
-[Build and test the manager](docs/Manager.md)
-
 ## What happens when Windows starts?
 
-These results come from the [earlier manager tests](docs/Manager.md#safe-mode-recovery) with a local account in an offline Windows 11 Home virtual machine on build 26300.10251. Before automatic sign-in, the prototype asks Windows to block the keyboard and mouse.
+In the [Windows installer test](docs/WindowsTrial.md#tested-configuration), Windows reported a lock **1.99 seconds after sign-in**. Explorer and both test apps started while the session was locked. After a simulated crash, Windows waited for manual sign-in.
+
+The table below shows [earlier tests of the lab manager](docs/Manager.md#safe-mode-recovery) with automatic sign-in enabled on every boot. Both builds used local accounts in an offline Windows 11 Home virtual machine on build 26300.10251.
 
 | How Windows started | Automatic sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
@@ -69,7 +67,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 ## Can I use it on my PC?
 
-**Keep it in QEMU for now.** The manager only runs in the test VM. We have not tested Microsoft accounts.
+The [Windows trial](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
 
 - **Password.** The app stores an encrypted copy. An administrator could still recover it. The trial tries to delete that copy after one attempt. On recurring sign-in, a rejected password pauses automatic sign-in until you update it.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.

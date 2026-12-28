@@ -41,7 +41,10 @@ class Watch : ServiceBase
     {
         try
         {
-            if (Recovery.SafeMode || !Recovery.HasLabFirmware()) return;
+            if (Recovery.SafeMode) return;
+#if !OWNER_TRIAL
+            if (!Recovery.HasLabFirmware()) return;
+#endif
             UpdateMode mode;
             var decision = Compatibility.Evaluate(out mode);
             if (GuestSetup.Marked("paused") || decision != Decision.Allow)
@@ -49,7 +52,7 @@ class Watch : ServiceBase
                 if (!GuestSetup.Marked("armed") && !GuestSetup.Marked("paused")) return;
                 notice = (decision == Decision.Unknown ? "Windows version or settings could not be verified."
                                                        : "Windows version changed.") +
-                         " Automatic sign-in is paused. Open Always Locked Autologin as LabUser to check compatibility, re-enable or uninstall.";
+                         " Automatic sign-in is paused. Open Always Locked Autologin as an administrator to review or uninstall.";
                 if (GuestSetup.Marked("armed"))
                     File.Move(Bench.Root + "armed", Bench.Root + "paused");
                 Bench.Note("Watch version " + decision + " mode=" + mode);
@@ -65,7 +68,7 @@ class Watch : ServiceBase
         }
         catch (Exception e)
         {
-            notice = "Automatic sign-in needs attention. Open Always Locked Autologin as LabUser to finish removal.";
+            notice = "Automatic sign-in needs attention. Open Always Locked Autologin as an administrator to finish removal.";
             Bench.Note("Watch version error " + e.GetType().Name + " " + e.Message);
             return;
         }
@@ -295,9 +298,14 @@ class Watch : ServiceBase
 
     static void Main()
     {
-        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
-            Process.GetCurrentProcess().SessionId != 0)
-            return;
+        if (Process.GetCurrentProcess().SessionId != 0) return;
+#if OWNER_TRIAL
+        using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+            if (!user.IsSystem || Recovery.SafeMode || !GuestSetup.Installed() ||
+                !GuestSetup.Marked("installed") || !GuestSetup.Marked("journal")) return;
+#else
+        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase)) return;
+#endif
         ServiceBase.Run(new Watch());
     }
 }

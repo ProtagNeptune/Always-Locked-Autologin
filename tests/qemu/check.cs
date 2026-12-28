@@ -157,7 +157,8 @@ class InputTest
 
     static void Main(string[] args)
     {
-        if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
+        if (!(String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase) ||
+              String.Equals(Environment.MachineName, "DeskTrial", StringComparison.OrdinalIgnoreCase)) ||
             args.Length != 1 || !File.Exists(Bench.Root + "TestSid") || !LabSession.IsTarget())
             return;
         string mode = args[0];

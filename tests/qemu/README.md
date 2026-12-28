@@ -1,6 +1,16 @@
 # QEMU test guide
 
-Use one offline, disposable Windows guest. Keep a separate clean base disk and work on a writable copy. Choose the [single-file manager](../../docs/Manager.md) or the original scripted installation below. Each needs a fresh copy.
+Use one offline, disposable Windows guest. Keep a separate clean base disk and work on a writable copy. Each test below needs a fresh copy unless it continues a previous step.
+
+## Windows installer
+
+Build the [Windows trial and matching test drive](../../docs/WindowsTrial.md#build). Start from the clean HomeLab guest with its original firmware identifier, serial log and QEMU disk. Attach the drive read-only. Use elevated Windows PowerShell inside the guest for each script command. Keep personal credentials and Microsoft accounts out of the guest.
+
+1. Run `trial.ps1 ownerprep` once. The fixture renames the guest and its administrator, then shuts down. This tests that the Windows EXE works independently of the lab computer and account names. The provisioning script and the probes remain separate from the EXE.
+2. Boot the same disk. Sign in with the disposable administrator password and run `trial.ps1 owner`. The test checks that the installer offers only the current account and **Test on next boot**. It tries an incorrect password once and compares the settings with their original values. When prompted, use the disposable administrator password. Wait for the test to check setup and shut down. Keep this disk offline and use a separate overlay and firmware copy for each recovery test.
+3. **Normal removal.** Start a fresh serial log, boot the first overlay and wait for both `RUN state=0` and `STARTUP state=0`. Reset QEMU and continue recording. Confirm the guest waits for a password. Sign in as the same administrator and run `trial.ps1 ownerremove`. Verify the combined log with `.\scripts\lab.ps1 verify --owner-trial $Log`. The independent probes report the target as `LabSeat` even after a rename. The Windows build does not use a serial port.
+4. **Safe Mode.** Boot the second overlay, unlock and run `trial.ps1 ownersafe`. It removes a helper and the main account identifier, then requests one Safe Mode boot. Detach the drive. In Safe Mode, sign in with the administrator password and open the saved `Manager.exe` on the guest system drive. Check that only **Uninstall** is offered. Confirm removal and shut down. Reattach the test drive and start Windows normally. Sign in and run `trial.ps1 ownerverify` to compare with the saved settings.
+5. Discard the writable test disks and their firmware copies. The disk saved after setup contains an encrypted disposable password.
 
 ## Manager exercises
 

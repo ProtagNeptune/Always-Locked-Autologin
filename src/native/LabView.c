@@ -33,6 +33,14 @@ static Factory factory;
 static BOOL offer;
 static WCHAR labSid[160];
 static WCHAR labUser[257];
+static WCHAR localDomain[64];
+#ifdef OWNER_TRIAL
+#define TILE_LABEL L"Always Locked Autologin"
+#define TILE_INFO L"Use Windows sign-in options to sign in manually."
+#else
+#define TILE_LABEL L"QEMU lock test"
+#define TILE_INFO L"No sign-in. Select the Windows password option."
+#endif
 static LONG hybridGrant;
 static DWORD grantedAt;
 static HANDLE inputCancel;
@@ -66,6 +74,9 @@ static int signInMode(void)
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"SignInMode",
                      RRF_RT_REG_DWORD, NULL, &mode, &size) || mode > 2)
         return -1;
+#ifdef OWNER_TRIAL
+    if (mode == 0) return -1;
+#endif
     return (int)mode;
 }
 
@@ -73,13 +84,18 @@ static BOOL allowed(int expected)
 {
     LPCWSTR config = L"SOFTWARE\\HomeRecoveryLab";
     DWORD build, revision, saved, previous, mode, size = sizeof(mode);
-    if (expected < 0 || signInMode() != expected || exists(LAB L"armed") != (expected != 2) ||
-        GetFileAttributesW(LAB L"paused") != INVALID_FILE_ATTRIBUTES ||
+    if (expected < 0 || signInMode() != expected ||
+        (GetFileAttributesW(FILE_AT(L"armed")) != INVALID_FILE_ATTRIBUTES) != (expected != 2) ||
+        GetFileAttributesW(FILE_AT(L"paused")) != INVALID_FILE_ATTRIBUTES ||
         !versionValues(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", &build, &revision) ||
         !versionValues(config, &saved, &previous) ||
         RegGetValueW(HKEY_LOCAL_MACHINE, config, L"UpdateMode", RRF_RT_REG_DWORD, NULL, &mode, &size))
         return FALSE;
+#ifdef OWNER_TRIAL
+    return mode == 0 && build == saved && revision == previous;
+#else
     return mode == 2 || (mode <= 3 && build == saved && (mode == 1 || revision == previous));
+#endif
 }
 
 static BOOL canOffer(void)
@@ -101,7 +117,7 @@ static BOOL consumeTrial(void)
               !RegSetValueExW(key, L"SignInMode", 0, REG_DWORD, (const BYTE *)&spent, sizeof(spent)) &&
               !RegFlushKey(key);
     RegCloseKey(key);
-    return ok && DeleteFileW(LAB L"armed") && allowed(2);
+    return ok && DeleteFileW(FILE_AT(L"armed")) && allowed(2);
 }
 
 // Fast Startup can keep used.once alive. A fresh request belongs to this
@@ -160,11 +176,15 @@ static BOOL guest(void)
 {
     if (GetSystemMetrics(SM_CLEANBOOT) != 0)
         return FALSE;
-    WCHAR name[64];
-    DWORD n = 64;
-    if (!GetComputerNameW(name, &n) || lstrcmpiW(name, L"HomeLab") != 0)
+    DWORD n = ARRAYSIZE(localDomain);
+    if (!GetComputerNameW(localDomain, &n))
         return FALSE;
-    HANDLE f = CreateFileW(LAB L"TestSid", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+#ifdef OWNER_TRIAL
+    if (caseNum() != 1 || !canOffer()) return FALSE;
+#else
+    if (lstrcmpiW(localDomain, L"HomeLab") != 0) return FALSE;
+#endif
+    HANDLE f = CreateFileW(FILE_AT(L"TestSid"), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE)
         return FALSE;
     DWORD got = 0;
@@ -181,7 +201,7 @@ static BOOL guest(void)
     SID_NAME_USE kind;
     ok = LookupAccountSidW(NULL, sid, labUser, &userLen, domain, &domainLen, &kind);
     LocalFree(sid);
-    return ok && kind == SidTypeUser && !lstrcmpiW(name, domain);
+    return ok && kind == SidTypeUser && !lstrcmpiW(localDomain, domain);
 }
 
 // A volatile "ready" key can outlive a terminated service. Check the
@@ -243,6 +263,7 @@ static BOOL checkWatch(DWORD timeout)
 
 static void note(const char *event, DWORD value)
 {
+#ifndef OWNER_TRIAL
     SYSTEMTIME t;
     GetLocalTime(&t);
     char s[240];
@@ -252,12 +273,13 @@ static void note(const char *event, DWORD value)
                       GetCurrentProcessId());
     if (n < 1 || n >= 235)
         return;
-    HANDLE h = CreateFileW(LAB L"provider.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE h = CreateFileW(FILE_AT(L"provider.log"), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE)
         return;
     WriteFile(h, s, n, &written, NULL);
     CloseHandle(h);
+#endif
 }
 
 static HRESULT copystr(LPCWSTR s, LPWSTR *out)
@@ -333,7 +355,7 @@ static HRESULT WINAPI field(Tile *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_STATE *s
 
 static HRESULT WINAPI label(Tile *x, DWORD i, LPWSTR *out)
 {
-    return copystr(i == 0 ? L"QEMU lock test" : L"No sign-in. Select the Windows password option.", out);
+    return copystr(i == 0 ? TILE_LABEL : TILE_INFO, out);
 }
 
 static HRESULT WINAPI bmp(Tile *x, DWORD i, HBITMAP *b)
@@ -393,7 +415,7 @@ static void testValue(UNICODE_STRING *u, BYTE *buf, ULONG *at, LPCWSTR value)
 // Read the fixed lab slot before blocking input. Never prompt for DPAPI UI.
 static BOOL packLabPassword(UNICODE_STRING *password, BYTE *buf, ULONG *at)
 {
-    HANDLE file = CreateFileW(LAB L"Store\\seat.bin", GENERIC_READ, FILE_SHARE_READ, NULL,
+    HANDLE file = CreateFileW(FILE_AT(L"Store\\seat.bin"), GENERIC_READ, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE)
         return FALSE;
@@ -446,14 +468,23 @@ static BOOL startHelpers(void)
         return FALSE;
     }
     inputCancel = event;
-    for (int j = 0; j < 4; j++)
+    // The third process samples desktop state for the lab experiments.
+    // The Windows build only starts the two lock helpers and the input helper.
+    static const struct { WCHAR role; LPCWSTR ready; } helpers[] = {
+        {L'1', L"a.ok"}, {L'2', L"b.ok"},
+#ifndef OWNER_TRIAL
+        {L'3', L"c.ok"},
+#endif
+        {L'4', L"input.ok"}
+    };
+    for (DWORD j = 0; j < ARRAYSIZE(helpers); j++)
     {
         WCHAR cmd[] = L"Helper.exe 1";
-        cmd[lstrlenW(cmd) - 1] += j;
+        cmd[lstrlenW(cmd) - 1] = helpers[j].role;
         STARTUPINFOW si = {0};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi = {0};
-        if (!CreateProcessW(LAB L"Helper.exe", cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si,
+        if (!CreateProcessW(FILE_AT(L"Helper.exe"), cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si,
                             &pi))
         {
             record("Trial", "creation_error", GetLastError());
@@ -464,7 +495,10 @@ static BOOL startHelpers(void)
     }
     for (int i = 0; i < 250; i++)
     {
-        if (exists(LAB L"a.ok") && exists(LAB L"b.ok") && exists(LAB L"c.ok") && exists(LAB L"input.ok"))
+        DWORD j = 0;
+        while (j < ARRAYSIZE(helpers) && exists(helpers[j].ready))
+            j++;
+        if (j == ARRAYSIZE(helpers))
             return TRUE;
         Sleep(20);
     }
@@ -495,7 +529,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
         return S_OK;
     }
     ULONG at = sizeof(KERB_INTERACTIVE_UNLOCK_LOGON);
-    ULONG capacity = at + sizeof(L"HomeLab") + sizeof(labUser) + 256 * sizeof(WCHAR);
+    ULONG capacity = at + sizeof(localDomain) + sizeof(labUser) + 256 * sizeof(WCHAR);
     BYTE *buf = (BYTE *)CoTaskMemAlloc(capacity);
     if (!buf)
         return E_OUTOFMEMORY;
@@ -503,7 +537,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
         buf[j] = 0;
     KERB_INTERACTIVE_UNLOCK_LOGON *k = (void *)buf;
     k->Logon.MessageType = KerbInteractiveLogon;
-    testValue(&k->Logon.LogonDomainName, buf, &at, L"HomeLab");
+    testValue(&k->Logon.LogonDomainName, buf, &at, localDomain);
     testValue(&k->Logon.UserName, buf, &at, labUser);
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
@@ -550,7 +584,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
             automaticSession(granted))
             return S_OK;
     }
-    else if (!mark(LAB L"used.once"))
+    else if (!mark(L"used.once"))
         return S_OK;
     record("Trial", "once", 1);
     trialAttempt = mode == 1;
@@ -566,7 +600,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, response, out);
     if (trialAttempt)
     {
-        BOOL removed = DeleteFileW(LAB L"Store\\seat.bin") || GetLastError() == ERROR_FILE_NOT_FOUND;
+        BOOL removed = DeleteFileW(FILE_AT(L"Store\\seat.bin")) || GetLastError() == ERROR_FILE_NOT_FOUND;
         record("Trial", "forgotten", removed);
     }
     return hr;
@@ -583,8 +617,8 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
         cancelAttempt();
         finishInputAttempt(TRUE);
         if (!trialAttempt &&
-            !MoveFileExW(LAB L"armed", LAB L"rejected", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-            && !DeleteFileW(LAB L"armed"))
+            !MoveFileExW(FILE_AT(L"armed"), FILE_AT(L"rejected"), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+            && !DeleteFileW(FILE_AT(L"armed")))
             record("Trial", "pause_error", GetLastError());
     }
     record("Trial", "status", (DWORD)a);
@@ -689,7 +723,7 @@ static HRESULT WINAPI describe(View *x, DWORD i, CREDENTIAL_PROVIDER_FIELD_DESCR
     *d = (CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR){0};
     d->dwFieldID = i;
     d->cpft = i ? CPFT_SMALL_TEXT : CPFT_LARGE_TEXT;
-    HRESULT hr = copystr(i ? L"Test information" : L"QEMU lock test", &d->pszLabel);
+    HRESULT hr = copystr(i ? L"Information" : TILE_LABEL, &d->pszLabel);
     if (FAILED(hr))
     {
         CoTaskMemFree(d);
@@ -703,7 +737,7 @@ static HRESULT WINAPI count(View *x, DWORD *n, DWORD *index, BOOL *automatic)
 {
     int c = caseNum();
     offer = c == 1 && canOffer() &&
-            (!exists(LAB L"used.once") || hybridGrant || checkHybrid());
+            (!exists(L"used.once") || hybridGrant || checkHybrid());
     if (c > 0)
         record("Trial", "offer", offer);
     *n = offer ? 1 : 0;

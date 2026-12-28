@@ -1,4 +1,4 @@
-"""Build disposable QEMU test media. No host configuration or installation."""
+"""Build the Windows trial manager or disposable QEMU media without installing anything."""
 
 import argparse
 import ctypes
@@ -56,7 +56,11 @@ def media(files):
     return image
 
 
-def compile_lab(zig, work, manager=False, *, frozen_watch=False):
+def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=False, test_media=True):
+    if owner_trial and (not manager or frozen_watch):
+        raise ValueError("The owner trial needs a manager without fault injection.")
+    if not test_media and not owner_trial:
+        raise ValueError("Only the Windows trial can be built without lab media.")
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     lib = zig.parent / "lib"
     if not zig.is_file() or not (lib / "libc").is_dir() or not csc.is_file():
@@ -75,20 +79,28 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False):
           "-target", "x86_64-windows-gnu", "-O1", "-fno-stack-protector",
           "-fno-builtin", "-nostdlib", "-Wl,--subsystem,windows", "-fno-stack-check"]
     libs = ["-lkernel32", "-luser32", "-ladvapi32"]
+    if owner_trial:
+        cc.append("-DOWNER_TRIAL")
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
         *libs, "-lwtsapi32", "-ldwmapi")
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
         "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
-    run(*cs, "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
-        MANAGED / "common.cs", MANAGED / "state.cs")
-    for name in ("Watch", "Entry", "Gauge"):
+    profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs"] if owner_trial else [])
+    components = ["Watch", "Entry"]
+    if test_media:
+        run(*cs, "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
+            MANAGED / "common.cs", MANAGED / "state.cs")
+        components.append("Gauge")
+    for name in components:
         source = GUEST if name == "Gauge" else MANAGED
         extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "LabVault.cs",
                  MANAGED / "Compatibility.cs", MANAGED / "GuestSetup.cs",
-                 MANAGED / "Recovery.cs"] if name == "Watch" else []
+                 MANAGED / "Recovery.cs", *profile] if name == "Watch" else []
         if name == "Gauge":
             extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
+        if name == "Entry" and owner_trial:
+            extra = ["/platform:x64", "/define:OWNER_TRIAL"]
         if name == "Watch" and frozen_watch:
             extra.append("/define:FROZEN_WATCH_TEST")
         run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,
@@ -101,8 +113,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False):
         "/win32manifest:" + str(MANAGED / "Manager.manifest"),
         *(f"/resource:{name},{name}" for name in embedded),
         MANAGED / "Manager.cs", MANAGED / "GuestSetup.cs", MANAGED / "LabVault.cs",
-        MANAGED / "common.cs", MANAGED / "Recovery.cs", MANAGED / "Compatibility.cs")
-    return package_manager(work)
+        MANAGED / "common.cs", MANAGED / "Recovery.cs", MANAGED / "Compatibility.cs", *profile)
+    return package_manager(work) if test_media else None
 
 
 def package_manager(work):
@@ -125,21 +137,27 @@ def package_lab(work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True, help="New .img file outside the repository")
-    parser.add_argument("--manager", type=Path, help="Also export the single-file QEMU manager to a new .exe")
+    parser.add_argument("--output", type=Path, help="New QEMU .img outside the repository. Optional for --owner-trial.")
+    parser.add_argument("--manager", type=Path, help="Export the single-file manager to a new .exe")
+    parser.add_argument("--owner-trial", action="store_true",
+                        help="Build the Windows one-boot trial for the signed-in administrator.")
     parser.add_argument("--frozen-watch", action="store_true",
                         help="Fault injection media only. Freeze the service at the first health check.")
     args = parser.parse_args()
+    if args.owner_trial and (not args.manager or args.frozen_watch):
+        parser.error("--owner-trial needs --manager and cannot inject a fault")
+    if not args.output and not args.owner_trial:
+        parser.error("Provide --output for lab builds")
     if args.frozen_watch and (args.manager or args.output.name.lower() != "frozen.img"):
         parser.error("Use --output <folder>/frozen.img without --manager for this fault test.")
-    output = args.output.resolve()
-    if output.suffix.lower() != ".img" or output.is_relative_to(REPO) or output.exists():
+    output = args.output.resolve() if args.output else None
+    if output and (output.suffix.lower() != ".img" or output.is_relative_to(REPO) or output.exists()):
         parser.error("Provide a new .img path outside this checkout.")
     manager = args.manager.resolve() if args.manager else None
     if manager and (manager.suffix.lower() != ".exe" or manager.is_relative_to(REPO) or manager.exists()):
         parser.error("Provide a new .exe path outside this checkout.")
     if os.name != "nt":
-        parser.error("The guest build requires a Windows host.")
+        parser.error("The build requires a Windows host.")
     kernel = ctypes.windll.kernel32
     kernel.GetCurrentProcess.restype = ctypes.c_void_p
     process = ctypes.c_void_p(kernel.GetCurrentProcess())
@@ -150,16 +168,23 @@ def main():
     cpu = 1 << (allowed.value.bit_length() - 1)
     if not kernel.SetProcessAffinityMask(process, ctypes.c_size_t(cpu)):
         raise ctypes.WinError()
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix="lab-build-") as folder:
+    with tempfile.TemporaryDirectory(dir=(output or manager).parent, prefix="lab-build-") as folder:
         work = Path(folder)
         disk = compile_lab(args.zig.resolve(), work, bool(manager) or args.frozen_watch,
-                           frozen_watch=args.frozen_watch)
+                           frozen_watch=args.frozen_watch, owner_trial=args.owner_trial,
+                           test_media=bool(output))
         if manager:
             with manager.open("xb") as stream:
                 stream.write((work / "Manager.exe").read_bytes())
-    with output.open("xb") as stream:
-        stream.write(disk)
-    print("Created test media. Enrol a disposable account inside the offline guest.")
+    if output:
+        with output.open("xb") as stream:
+            stream.write(disk)
+    if not output:
+        print("Created the standalone Windows trial manager.")
+    elif args.owner_trial:
+        print("Created the Windows trial manager and QEMU media. Run the tests in a disposable guest.")
+    else:
+        print("Created test media. Enrol a disposable account inside the offline guest.")
 
 
 if __name__ == "__main__":
