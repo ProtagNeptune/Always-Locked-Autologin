@@ -58,9 +58,11 @@ class Watch : ServiceBase
             if (GuestSetup.Marked("paused") || decision != Decision.Allow)
             {
                 if (!GuestSetup.Marked("armed") && !GuestSetup.Marked("paused")) return;
+#if !OWNER_TRIAL
                 notice = (decision == Decision.Unknown ? "Windows version or settings could not be verified."
                                                        : "Windows version changed.") +
                          " Automatic sign-in is paused. Open Always Locked Autologin as an administrator to review or uninstall.";
+#endif
                 if (GuestSetup.Marked("armed"))
                     File.Move(Bench.Root + "armed", Bench.Root + "paused");
                 Bench.Note("Watch version " + decision + " mode=" + mode);
@@ -79,6 +81,7 @@ class Watch : ServiceBase
         }
         catch (Exception e)
         {
+            // A failed removal can leave no desktop helper to report the error.
             notice = "Automatic sign-in needs attention. Open Always Locked Autologin as an administrator to finish removal.";
             Bench.Note("Watch version error " + e.GetType().Name + " " + e.Message);
             return;

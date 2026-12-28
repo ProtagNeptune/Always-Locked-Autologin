@@ -102,7 +102,9 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
         if name == "Gauge":
             extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
         if name == "Entry" and owner_trial:
-            extra = ["/platform:x64", "/define:OWNER_TRIAL"]
+            extra = ["/platform:x64", "/define:OWNER_TRIAL", "/r:System.Windows.Forms.dll",
+                     "/r:System.Drawing.dll", "/win32icon:" + str(MANAGED / "DisguisedFace.ico"),
+                     MANAGED / "DesktopNotice.cs", MANAGED / "Compatibility.cs", MANAGED / "RestartSignOn.cs"]
         if name == "Watch" and frozen_watch:
             extra.append("/define:FROZEN_WATCH_TEST")
         run(*cs, "/r:System.ServiceProcess.dll", f"/out:{name}.exe", source / f"{name}.cs", *extra,

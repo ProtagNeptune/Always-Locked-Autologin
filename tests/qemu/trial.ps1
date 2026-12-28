@@ -7,7 +7,8 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
-      [switch]$Restart)
+      [switch]$Restart, [switch]$UpgradeNotice)
+if ($UpgradeNotice -and $Case -ne 'ownerarsopause') { throw 'Use ownerarsopause for the notice upgrade' }
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
 $expectedMachine=if ($renamed) { 'DeskTrial' } else { 'HomeLab' }
@@ -366,7 +367,8 @@ try {
         $form.Dispose()
         Report 'PASS previous every-boot installation'
     }
-    $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+    $initial=if ($UpgradeNotice) { [Reflection.Assembly]::LoadFile("$PSScriptRoot\Prior.exe") } else { $assembly }
+    $form=[Activator]::CreateInstance($initial.GetType('Manager'),$true)
     $form.Show()
     $form.Activate()
     Pump 2500
@@ -510,6 +512,25 @@ try {
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
+        if ($UpgradeNotice) {
+            $saved=(Get-Item $vault).LastWriteTimeUtc
+            $prior=(Get-ItemProperty $config).EntryHash
+            $form.Dispose()
+            $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+            $form.Show()
+            $form.Activate()
+            Pump 2000
+            $ui=$form.Controls
+            Require ($ui['primary'].Text -eq 'Save changes' -and !$ui['password'].TextLength -and
+                     $ui['updates'].SelectedIndex -eq 1) 'Expected major build setting in the new installer'
+            Press primary
+            Check-Enabled
+            $entry=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash(
+                [IO.File]::ReadAllBytes("$dir\Entry.exe")))
+            Require ((Get-ItemProperty $config).EntryHash -eq $entry -and $prior -ne $entry -and
+                     (Get-Item $vault).LastWriteTimeUtc -eq $saved -and (Read-OptOut) -eq 0) 'Notice upgrade failed'
+            Report 'PASS desktop notice upgrade kept password timestamp and ARSO preference'
+        }
         if ($Case -eq 'ownerarsopause') {
             Require ((Get-ItemProperty $config).UpdateMode -eq 1) 'Expected major build setting'
             $os=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'

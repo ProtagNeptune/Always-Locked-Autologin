@@ -568,12 +568,13 @@ internal static class GuestSetup
                 RefreshModule("Watch.exe");
                 RefreshModule("LabView.dll");
                 if (!UsesProgramData()) UpgradeStore(keep);
+                RefreshModule("Entry.exe");
             }
 #endif
             using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
             {
-                if (fresh) lab.SetValue("EntryHash", EntryHash());
 #if OWNER_TRIAL
+                lab.SetValue("EntryHash", EntryHash());
                 // Verify the password first. Record ownership before changing
                 // the computer-wide log so rollback can undo a partial setup.
                 if (!RestartSignOn.HistoryEnabled())
@@ -584,6 +585,8 @@ internal static class GuestSetup
                 if (once) lab.SetValue("ArsoCheckpoint", RestartSignOn.Checkpoint());
                 else RestartSignOn.Initialise(lab);
                 lab.DeleteValue("ArsoEvent", false);
+#else
+                if (fresh) lab.SetValue("EntryHash", EntryHash());
 #endif
                 if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
                 else lab.DeleteValue("TrialBoot", false);
@@ -774,6 +777,7 @@ internal static class GuestSetup
         foreach (string name in Modules) DeleteModule(Root + name);
 #if OWNER_TRIAL
         File.Delete(Root + "Watch.exe.new");
+        File.Delete(Root + "Entry.exe.new");
         File.Delete(Root + "LabView.dll.new");
 #endif
         foreach (string name in UndoPolicies) File.Delete(Root + name);

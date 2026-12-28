@@ -58,7 +58,7 @@ Open the latest EXE from the account that set up automatic sign-in. Under **Afte
 
 These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause keeps your saved password and leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
 
-With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Opening the EXE alone leaves the installation unchanged.
+With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Saving also updates the installed components, including the desktop warning. Opening the EXE alone leaves the installation unchanged.
 
 The first save on the previous every-boot release updates the service and sign-in provider. It moves the encrypted file from the old installation folder to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). This move requires both locations to be on the same volume. Keep the new EXE for removal. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
 
@@ -116,7 +116,23 @@ We also tested disabling, switching between both sign-in modes and replacing a p
 
 ### When Windows prepared ARSO and the app paused
 
-On a fresh installation we chose **Pause on major build changes** and **Enable every boot**. We changed only the app's saved build number and requested a Windows restart with `shutdown /g`. The update was simulated. Windows performed a real [Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-).
+When the app pauses, its desktop helper waits for the signed-in account's console session to be unlocked and for the Windows desktop to be ready. The logon script finishes without waiting for the warning. Closing the window leaves the app paused. You can review your settings in the manager.
+
+#### Desktop warning test
+
+We installed the previous Windows build of the app with **Enable every boot** and **Pause on major build changes**. In the new EXE, we left the password blank and clicked **Save changes**. The installed logon helper changed and its hash matched the new registration. The password file's modification time, the update choice and the Windows ARSO preference stayed the same.
+
+We simulated a major Windows update by changing the build number saved by the app. Windows stayed on Home `26300.10251`. We requested a restart with `shutdown /g`. A new LSA 320 event confirmed Windows prepared ARSO. The app made no password submission. Both startup probes ran in the locked session.
+
+The lock screen and password prompt were clear. After we unlocked, the desktop showed one warning with a close button in the top right. Pressing Enter left the warning open. Clicking **X** closed it. Locking and unlocking the same session again did not bring it back.
+
+We repeated the upgrade and prepared restart with the 🥸 icon on the warning. Before unlocking, we chose **Shut down** from the sign-in screen. Windows recorded a second LSA 320 event. On power-up, Windows used Fast Startup (Kernel-Boot event 27, type `0x1`) and signed in again. Both startup probes ran while locked. The warning appeared with the app icon after we unlocked. Enter left it open and **X** closed it.
+
+We also tested a full shutdown with `shutdown /s /t 0`. On power-up, the last ARSO event was unchanged. Windows waited for manual sign-in. The app submitted no password and requested no input block. The warning appeared on the desktop after sign-in.
+
+#### Earlier lock screen warning
+
+On the previous release we chose **Pause on major build changes** and **Enable every boot**. We changed only the app's saved build number and requested a Windows restart with `shutdown /g`. The update was simulated. Windows performed a real [Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-).
 
 Windows recorded a new LSA event 320. The first session check found Explorer running behind the lock. The app made no password submission and requested no input block. The pause warning appeared on the lock screen. Both the Run and Startup folder probes launched while locked, before anyone acknowledged the message.
 

@@ -14,7 +14,13 @@ Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#b
 
 ### Upgrade an existing every-boot installation
 
-For a prepared restart, use a fresh overlay from `ownerprep`. Run `trial.ps1 ownerarsopause`, enter the disposable guest password and choose **Enable every boot**. The fixture selects **Pause on major build changes**, changes only the saved build number and requests a restart with `shutdown /g`. Compare the LSA 320 record with the baseline, check the lock state and startup probes and look for the pause notification after unlocking. Discard the overlay afterwards.
+For a prepared restart, use a fresh overlay from `ownerprep`. Run `trial.ps1 ownerarsopause`, enter the disposable guest password and choose **Enable every boot**. The fixture selects **Pause on major build changes**, changes only the saved build number and requests a restart with `shutdown /g`.
+
+To test an existing installation, include the Windows EXE from `e853a75` as `Prior.exe` and run `trial.ps1 ownerarsopause -UpgradeNotice`. The fixture installs that release first. It saves the same settings in the new manager with the password box empty. It checks the logon helper hash, password file timestamp and ARSO preference before the restart.
+
+Check for a new LSA 320 record and both startup probes running while locked. Check that the lock screen and password prompt are clear. Unlock and check the desktop warning and its 🥸 icon. Press Enter, close the warning with **X**, then lock and unlock again to check for duplicates.
+
+Repeat on a fresh overlay. Choose **Shut down** from the sign-in screen before the first unlock. Power on and check the latest LSA 320 and Kernel-Boot 27 events. Windows may prepare ARSO again. Confirm the warning appears when you reach the desktop. Then shut down fully with `shutdown /s /t 0` and boot again. Check for manual sign-in followed by the same warning on the desktop. Discard the overlays afterwards.
 
 For the upgrade tests, use another overlay from `ownerprep`. Include the previous Windows every-boot EXE from `fa6086a` as `Prior.exe` on a separate copy of the test drive alongside `Manager.exe`. The two installers stay separate. Use the same overlay and read-only drive for all three cases.
 

@@ -39,7 +39,11 @@ Under **After a Windows update**, choose **Pause on major build changes**. Durin
 
 The app compares the number before the dot. For example, it keeps working from `26300.9457` to `26300.10251`. It pauses if `26300` changes.
 
-**What if the update uses ARSO?** Windows can still sign you in and lock the session. The pause warning applies to the app's fallback. In [our QEMU test](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused), both startup apps ran before we dismissed the warning. Click **OK** with the mouse before unlocking. On a later boot without ARSO, you sign in manually until you re-enable the app.
+**What if the update uses ARSO?** Windows can still sign you in and lock the session. Your startup apps can run while the screen is locked. The [pause warning](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused) appears on the desktop after you unlock or sign in manually.
+
+**What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
+
+**Already enabled on every boot?** Open the latest EXE, keep your update choice, leave the password blank and click **Save changes** to update the installed components.
 
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 
