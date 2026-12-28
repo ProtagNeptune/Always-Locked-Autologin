@@ -1,4 +1,4 @@
-"""Build the Windows trial manager or disposable QEMU media without installing anything."""
+"""Build the Windows manager or disposable QEMU media without installing anything."""
 
 import argparse
 import ctypes
@@ -137,18 +137,44 @@ def package_lab(work):
     return media(files)
 
 
+def build(zig, output, manager, *, owner_trial, frozen_watch):
+    # Keep the shortcut target intact until the compiler and any requested
+    # media export succeed. Stage on the same volume for a single rename.
+    publish = owner_trial and manager is None
+    if publish:
+        manager = REPO / "artifacts" / "windows" / "Always Locked Autologin.exe"
+        if manager.resolve() != manager:
+            raise ValueError("The Windows output path must not redirect to another location.")
+        manager.parent.mkdir(parents=True, exist_ok=True)
+    parent = manager.parent if publish else (output or manager).parent
+    with tempfile.TemporaryDirectory(dir=parent, prefix="lab-build-") as folder:
+        work = Path(folder)
+        disk = compile_lab(zig, work, bool(manager) or frozen_watch,
+                           frozen_watch=frozen_watch, owner_trial=owner_trial,
+                           test_media=bool(output))
+        if output:
+            with output.open("xb") as stream:
+                stream.write(disk)
+        if publish:
+            (work / "Manager.exe").replace(manager)
+        elif manager:
+            with manager.open("xb") as stream:
+                stream.write((work / "Manager.exe").read_bytes())
+    return manager
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, required=True)
     parser.add_argument("--output", type=Path, help="New QEMU .img outside the repository. Optional for --owner-trial.")
-    parser.add_argument("--manager", type=Path, help="Export the single-file manager to a new .exe")
+    parser.add_argument("--manager", type=Path, help="Export to a new .exe outside this checkout instead.")
     parser.add_argument("--owner-trial", action="store_true",
-                        help="Build the Windows manager for the signed-in administrator (one boot or every boot).")
+                        help="Build the Windows manager in artifacts/windows unless --manager selects a separate copy.")
     parser.add_argument("--frozen-watch", action="store_true",
                         help="Fault injection media only. Freeze the service at the first health check.")
     args = parser.parse_args()
-    if args.owner_trial and (not args.manager or args.frozen_watch):
-        parser.error("--owner-trial needs --manager and cannot inject a fault")
+    if args.owner_trial and args.frozen_watch:
+        parser.error("--owner-trial cannot inject a fault")
     if not args.output and not args.owner_trial:
         parser.error("Provide --output for lab builds")
     if args.frozen_watch and (args.manager or args.output.name.lower() != "frozen.img"):
@@ -171,22 +197,11 @@ def main():
     cpu = 1 << (allowed.value.bit_length() - 1)
     if not kernel.SetProcessAffinityMask(process, ctypes.c_size_t(cpu)):
         raise ctypes.WinError()
-    with tempfile.TemporaryDirectory(dir=(output or manager).parent, prefix="lab-build-") as folder:
-        work = Path(folder)
-        disk = compile_lab(args.zig.resolve(), work, bool(manager) or args.frozen_watch,
-                           frozen_watch=args.frozen_watch, owner_trial=args.owner_trial,
-                           test_media=bool(output))
-        if manager:
-            with manager.open("xb") as stream:
-                stream.write((work / "Manager.exe").read_bytes())
+    manager = build(args.zig.resolve(), output, manager,
+                    owner_trial=args.owner_trial, frozen_watch=args.frozen_watch)
+    if manager:
+        print(f"Created the manager at {manager}")
     if output:
-        with output.open("xb") as stream:
-            stream.write(disk)
-    if not output:
-        print("Created the standalone Windows manager.")
-    elif args.owner_trial:
-        print("Created the Windows manager and QEMU media. Run the tests in a disposable guest.")
-    else:
         print("Created test media. Enrol a disposable account inside the offline guest.")
 
 

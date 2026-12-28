@@ -9,7 +9,9 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 ## What can I do with the app?
 
-Open the [Windows EXE](docs/WindowsTrial.md) as the signed-in administrator. Enter your Windows password and choose how long the app should keep it.
+The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\windows\Always Locked Autologin.exe`. You can keep the same desktop shortcut when you rebuild.
+
+Open the EXE as the signed-in administrator. Enter your Windows password and choose how long the app should keep it.
 
 - **Enable every boot** keeps the encrypted password until you uninstall. The app can sign you in once each time Windows starts.
 - **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.

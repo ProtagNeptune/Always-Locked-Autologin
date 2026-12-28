@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lab import compile_lab, media, package_lab, package_manager
+from build_lab import build, compile_lab, media, package_lab, package_manager
 from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
                           analyse_log, analyse_trial, sessions)
 
@@ -295,6 +295,58 @@ QA PASS ownerremove
 
 
 class MediaTests(unittest.TestCase):
+    def test_windows_rebuild_keeps_one_shortcut_target(self):
+        with tempfile.TemporaryDirectory() as folder, patch("build_lab.compile_lab") as compiler:
+            root = Path(folder).resolve()
+            target = root / "artifacts/windows/Always Locked Autologin.exe"
+            with patch("build_lab.REPO", root):
+                for version in (b"first", b"second"):
+                    def compile_version(zig, work, manager, **options):
+                        self.assertTrue(manager and options["owner_trial"])
+                        self.assertEqual(work.parent, target.parent)
+                        (work / "Manager.exe").write_bytes(version)
+
+                    compiler.side_effect = compile_version
+                    result = build(None, None, None, owner_trial=True, frozen_watch=False)
+                    self.assertEqual(result, target)
+                    self.assertEqual(target.read_bytes(), version)
+                self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_failed_windows_build_preserves_previous_exe(self):
+        def partial_build(zig, work, manager, **options):
+            (work / "Manager.exe").write_bytes(b"partial")
+            raise RuntimeError("compiler failed")
+
+        with tempfile.TemporaryDirectory() as folder, patch("build_lab.compile_lab", partial_build):
+            root = Path(folder).resolve()
+            target = root / "artifacts/windows/Always Locked Autologin.exe"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"working")
+            with patch("build_lab.REPO", root), self.assertRaisesRegex(RuntimeError, "compiler failed"):
+                build(None, None, None, owner_trial=True, frozen_watch=False)
+            self.assertEqual(target.read_bytes(), b"working")
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_separate_exports_leave_shortcut_target_untouched(self):
+        def compile_copy(zig, work, manager, **options):
+            (work / "Manager.exe").write_bytes(b"test")
+            return b"media"
+
+        with tempfile.TemporaryDirectory() as folder, patch("build_lab.compile_lab", compile_copy):
+            base = Path(folder).resolve()
+            root = base / "checkout"
+            target = root / "artifacts/windows/Always Locked Autologin.exe"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"working")
+            with patch("build_lab.REPO", root):
+                for owner_trial in (True, False):
+                    name = "candidate" if owner_trial else "lab"
+                    exe, image = base / (name + ".exe"), base / (name + ".img")
+                    build(None, image, exe, owner_trial=owner_trial, frozen_watch=False)
+                    self.assertEqual(exe.read_bytes(), b"test")
+                    self.assertEqual(image.read_bytes(), b"media")
+                    self.assertEqual(target.read_bytes(), b"working")
+
     def test_windows_profile_cannot_include_fault_injection(self):
         for options in (dict(owner_trial=True),
                         dict(manager=True, owner_trial=True, frozen_watch=True),

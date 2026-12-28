@@ -14,13 +14,25 @@ The project targets Windows PCs. We run the tests in [disposable QEMU guests](..
 
 ## Build
 
-Use the [Windows build tools](../tests/qemu/README.md#build-the-media-for-the-original-script) and PowerShell 7. Set `$Zig` to the compiler and `$Manager` to a new EXE path outside the checkout.
+Use the [Windows build tools](../tests/qemu/README.md#build-the-media-for-the-original-script) and PowerShell 7. Set `$Zig` to the compiler path. Run this command from the repository root.
 
 ```powershell
-.\scripts\lab.ps1 build --zig $Zig --manager $Manager --owner-trial
+.\scripts\lab.ps1 build --zig $Zig --owner-trial
 ```
 
-The EXE contains the service, sign-in provider, input and lock helpers and backup script launcher. To also build the test drive, add `--output $Image` with a new IMG path outside the checkout. The drive contains an identical EXE and separate probes. The manager never installs probes or provisioning scripts. The [lab build](Manager.md) requires an output image and omits `--owner-trial`. The two versions refuse to manage one another's installations.
+Point your desktop shortcut to `artifacts\windows\Always Locked Autologin.exe`. Each successful build replaces the EXE at that path. If compilation fails, the previous EXE stays in place. Close the EXE before you rebuild.
+
+The EXE contains the service, sign-in provider, input and lock helpers and backup script launcher. Rebuilding the EXE leaves installed components unchanged.
+
+### Separate QEMU test build
+
+To keep the desktop EXE unchanged, set `$Manager` and `$Image` to new EXE and IMG paths outside the checkout.
+
+```powershell
+.\scripts\lab.ps1 build --zig $Zig --owner-trial --manager $Manager --output $Image
+```
+
+The test drive contains the same EXE as `$Manager` and separate probes. The manager never installs probes or provisioning scripts. The [lab build](Manager.md) requires an output image and omits `--owner-trial`. The two versions refuse to manage one another's installations.
 
 ## Choose how often to sign in
 
