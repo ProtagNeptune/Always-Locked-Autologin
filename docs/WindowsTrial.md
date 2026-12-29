@@ -6,7 +6,7 @@ The project targets Windows PCs. We run the tests in [disposable QEMU guests](..
 
 ## What to check first
 
-- **Windows.** This build targets native x64 Windows 10 version 1511 or later and Windows 11 with .NET Framework 4.x. The version check is a minimum requirement. See the [tested configuration](#tested-configuration) below.
+- **Windows.** This build targets native x64 Windows 10 version 1709 or later and Windows 11 with .NET Framework 4.x. Setup checks the processor architecture with [IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2). See the [tested configuration](#tested-configuration) below.
 - **Account.** Use the active console session. Windows must resolve your account to a local user and accept its password for interactive sign-in. Setup checks that your session, the elevated process and the verified password all identify the same user. It refuses to select another administrator during elevation.
 - **Microsoft accounts.** A linked account can have a local Windows name. Seeing that name in setup does not prove that the password will work at boot. We have not tried this with a Microsoft account. If Windows rejects the password, stop. Repeated attempts can lock the account.
 - **Recovery.** Keep the EXE on a local disk. Make sure you know the account password. Safe Mode requires a way to sign in as an administrator before you can open the uninstaller. A separate recovery administrator is useful if the main account becomes inaccessible.
@@ -56,7 +56,9 @@ Open the latest EXE from the account that set up automatic sign-in. Under **Afte
 | Continue automatically | Keeps trying on new Windows versions, including untested builds. |
 | Uninstall on version change | Removes the app and saved password without another prompt when the service starts after a build or revision change. |
 
-These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause keeps your saved password and leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
+These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
+
+With **Enable every boot**, a pause keeps your saved password. With **Test on next boot**, the service ends a paused trial and tries to delete the password. The app checks both the event number and UTC time of the boot when you scheduled the trial. A reused event number alone cannot confirm that boot.
 
 With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Saving also updates the installed components, including the desktop warning. Opening the EXE alone leaves the installation unchanged.
 

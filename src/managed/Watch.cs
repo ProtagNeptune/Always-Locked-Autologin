@@ -47,6 +47,7 @@ class Watch : ServiceBase
 
     void StartWatching()
     {
+        bool removing = false;
         try
         {
             if (Recovery.SafeMode) return;
@@ -66,8 +67,12 @@ class Watch : ServiceBase
                 if (GuestSetup.Marked("armed"))
                     File.Move(Bench.Root + "armed", Bench.Root + "paused");
                 Bench.Note("Watch version " + decision + " mode=" + mode);
+#if OWNER_TRIAL
+                if (decision != Decision.Remove) GuestSetup.ExpirePausedTrial();
+#endif
                 if (decision == Decision.Remove)
                 {
+                    removing = true;
                     GuestSetup.Remove(true);
                     notice = null;
                     Bench.Note("Watch version uninstalled");
@@ -76,13 +81,22 @@ class Watch : ServiceBase
                 return;
             }
 #if OWNER_TRIAL
-            GuestSetup.CheckRestart(Compatibility.LastBoot(), false);
+            try { GuestSetup.CheckRestart(Compatibility.LastBoot(), false); }
+            catch (Exception e)
+            {
+                // Refuse this boot, but keep watching for a later Fast Startup.
+                Bench.Note("Watch boot history unavailable " + e.GetType().Name);
+                using (var lab = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
+                using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                                        RegistryOptions.Volatile)) {}
+            }
 #endif
         }
         catch (Exception e)
         {
             // A failed removal can leave no desktop helper to report the error.
-            notice = "Automatic sign-in needs attention. Open Always Locked Autologin as an administrator to finish removal.";
+            if (removing)
+                notice = "Automatic sign-in needs attention. Open Always Locked Autologin as an administrator to finish removal.";
             Bench.Note("Watch version error " + e.GetType().Name + " " + e.Message);
             return;
         }
@@ -91,6 +105,7 @@ class Watch : ServiceBase
 
     static volatile int locked = -1, logon = -1;
     static Stopwatch timer = Stopwatch.StartNew();
+    static long fastUntil = 49000;
     static long start = -1;
     static long lastLogonUtc;
     static long bootRecord;
@@ -155,6 +170,7 @@ class Watch : ServiceBase
                 lab.DeleteSubKey(flag, false);
             locked = logon = -1;
             Interlocked.Exchange(ref start, -1);
+            fastUntil = timer.ElapsedMilliseconds + 49000;
             verified = signedout = false;
             Bench.Note("Watch hybrid record=" + resume + " type=1 sid=" + id);
             if (LabSession.ConsoleId() == id && LabSession.ConsoleUser(id) == "empty" && !Scope.Automatic(id))
@@ -288,8 +304,13 @@ class Watch : ServiceBase
                 if (user == "empty") occupiedSession = -1;
                 else if (n == 1 && id > 0 && id != occupiedSession && user != "unknown")
                 {
-                    if (GuestSetup.Marked("armed"))
-                        GuestSetup.CheckRestart(Compatibility.LastBoot(), true);
+                    // History errors must not skip the lock and logoff checks below.
+                    try
+                    {
+                        if (GuestSetup.Marked("armed"))
+                            GuestSetup.CheckRestart(Compatibility.LastBoot(), true);
+                    }
+                    catch (Exception e) { Bench.Note("Watch occupied history unavailable " + e.GetType().Name); }
                     occupiedSession = id;
                 }
 #endif
@@ -332,7 +353,7 @@ class Watch : ServiceBase
             {
                 Bench.Note("Watch error " + e.GetType().Name);
             }
-            Thread.Sleep(timer.ElapsedMilliseconds < 49000 ? 130 : 650);
+            Thread.Sleep(timer.ElapsedMilliseconds < fastUntil ? 130 : 650);
         }
     }
 

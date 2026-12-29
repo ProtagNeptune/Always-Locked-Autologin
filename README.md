@@ -14,11 +14,11 @@ The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\wind
 Open the EXE as the signed-in administrator. Enter your Windows password, choose what happens after a Windows update and select a sign-in mode.
 
 - **Enable every boot** keeps the encrypted password until you disable or uninstall the app. The app can sign you in once each time Windows starts.
-- **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.
+- **Test on next boot** gives the app one boot to try. It tries to delete the saved password even if Windows handles sign-in. This also applies when an update pauses the trial.
 - **Save changes** lets you change the update setting without entering your password again. To replace the saved password, enter your current Windows password before saving.
 - **Disable** removes the saved password and turns off Windows restart sign-in for your account. The app stays installed.
 
-The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
+The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. If you turn it off later, the app skips sign-in. Choose **Save changes** in every-boot mode to turn the log back on. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
 
 Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone.
 
@@ -44,6 +44,8 @@ The app compares the number before the dot. For example, it keeps working from `
 **What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
 
 **Already enabled on every boot?** Open the latest EXE, keep your update choice, leave the password blank and click **Save changes** to update the installed components.
+
+See the [trial, upgrade and removal checks](tests/qemu/README.md#trial-upgrade-and-removal-checks) for the changes under review. The earlier QEMU results below cover the previous build.
 
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 

@@ -40,14 +40,32 @@ internal static class Compatibility
             return latest.TimeCreated.Value.ToUniversalTime().Ticks;
         }
     }
+
+    static bool TrialOrigin(RegistryKey key, long? record, DateTime? time)
+    {
+        return record.HasValue && record.Value > 0 && time.HasValue &&
+               (key.GetValue("TrialBoot") as long?) == record.Value &&
+               (key.GetValue("TrialBootUtc") as long?) == time.Value.ToUniversalTime().Ticks;
+    }
+
+    internal static bool ScheduledHere(RegistryKey key)
+    {
+        using (var history = BootEvents())
+        using (var latest = history.ReadEvent())
+            return latest != null && TrialOrigin(key, latest.RecordId, latest.TimeCreated);
+    }
 #endif
 
     internal static bool ValidPendingTrial()
     {
         UpdateMode mode;
         using (var key = Registry.LocalMachine.OpenSubKey(Lab))
+#if OWNER_TRIAL
+            return key != null && ScheduledHere(key) && Evaluate(out mode) == Decision.Allow;
+#else
             return key != null && (key.GetValue("TrialBoot") as long?) == LastBoot() &&
                    Evaluate(out mode) == Decision.Allow;
+#endif
     }
 
     // A boot without a provider must not defer the trial until a later boot.
@@ -81,6 +99,11 @@ internal static class Compatibility
             using (var current = reader.ReadEvent())
             using (var previous = reader.ReadEvent())
                 return baseline.HasValue && current != null && previous != null &&
+#if OWNER_TRIAL
+                       TrialOrigin(key, previous.RecordId, previous.TimeCreated) &&
+                       current.TimeCreated.HasValue && current.TimeCreated.Value.ToUniversalTime() >
+                           previous.TimeCreated.Value.ToUniversalTime() &&
+#endif
                        previous.RecordId == baseline && current.RecordId > baseline &&
                        (Convert.ToInt32(current.Properties[0].Value) == 0 ||
                         Convert.ToInt32(current.Properties[0].Value) == 1);

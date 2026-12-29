@@ -182,3 +182,13 @@ Run this last on the disposable guest. Save the successful boot logs first. Sign
 Check the new boot separately. Look for `Trial vault_ready=0` and `Trial cancelled=1` from the same provider process. Wait at least 30 seconds. The console should stay empty with no input block, no credential submission and no automatic session. Then sign in manually as `LabSeat` and check for `Entry route=manual`. The usual log checker expects automatic sign-in, so this control needs a separate check.
 
 After testing, stop the guest and discard the writable disk, firmware copy and private test media.
+
+### Trial, upgrade and removal checks
+
+These checks need a fresh disposable Windows guest for each case. They describe the expected results for this revision. Earlier QEMU results do not cover these changes.
+
+1. Choose **Test on next boot**. Check the saved boot number and UTC time against the latest Kernel-Boot event 27. Change just the saved time in the guest. The app must skip its password on the next boot.
+2. Run `trial.ps1 ownerplan -PauseTrial` to simulate a build change. After a prepared restart, unlock and check the warning. Run `trial.ps1 ownerremove -PauseTrial` to check that the trial ended and the encrypted password is gone. Repeat with `ownerarsopause` and check that the recurring password remains.
+3. With the previous version installed, leave the desktop warning open. Resume on the new version and check the four installed files against the manager resources. Repeat with a leftover `Helper.exe.new` in the installation folder.
+4. Add a read permission for the guest administrator to the private folder. Check **Disable** and **Uninstall** separately. Confirm that each removes the encrypted password. Repeat removal in Safe Mode. Check that removal refuses redirected folders.
+5. Put an unrelated file in the private folder. Check that uninstall preserves it. Move the file out and retry. Verify that the original account has opted out of Windows restart sign-in.

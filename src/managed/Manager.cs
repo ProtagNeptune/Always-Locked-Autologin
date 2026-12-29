@@ -302,7 +302,13 @@ internal sealed class Manager : Form
                 using (var svc = new ServiceController("BenchWatch"))
                     running = svc.Status == ServiceControllerStatus.Running;
                 active = running && GuestSetup.CanKeepPassword();
-                if (active)
+                if (active && !RestartSignOn.HistoryEnabled())
+                {
+                    state.Text = "Windows sign-in log is off";
+                    state.ForeColor = warning;
+                    help.Text = "The app cannot verify restart sign-in. Choose Save changes to turn the log back on and keep your saved password.";
+                }
+                else if (active)
                 {
                     state.Text = "Enabled on every boot";
                     state.ForeColor = Color.FromArgb(15, 113, 75);

@@ -57,17 +57,46 @@ public static class LabVault
         finally { bytes.Free(); }
     }
 
-    internal static void CheckFolder(string folder)
+    // Explorer can add an access rule when an administrator opens the folder.
+    // Restore the original restricted ACL before removing the two known files.
+    internal static void PrepareForRemoval()
+    {
+        string folder = Folder;
+        var acl = OwnedFolder(folder);
+        if (!Private(acl))
+        {
+            acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)", AccessControlSections.Access);
+            Directory.SetAccessControl(folder, acl);
+            CheckFolder(folder);
+        }
+    }
+
+    static readonly SecurityIdentifier Administrators =
+        new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+    static DirectorySecurity OwnedFolder(string folder)
     {
         if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("The password folder is redirected.");
         var acl = Directory.GetAccessControl(folder);
-        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        if (!acl.AreAccessRulesProtected || !administrators.Equals(acl.GetOwner(typeof(SecurityIdentifier))))
+        if (!Administrators.Equals(acl.GetOwner(typeof(SecurityIdentifier))))
             throw new IOException("The password folder permissions changed.");
+        return acl;
+    }
+
+    static bool Private(DirectorySecurity acl)
+    {
+        if (!acl.AreAccessRulesProtected) return false;
         foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-            if (!SystemSid.Equals(rule.IdentityReference) && !administrators.Equals(rule.IdentityReference))
-                throw new IOException("Unexpected access to the password folder.");
+            if (!SystemSid.Equals(rule.IdentityReference) && !Administrators.Equals(rule.IdentityReference))
+                return false;
+        return true;
+    }
+
+    internal static void CheckFolder(string folder)
+    {
+        if (!Private(OwnedFolder(folder)))
+            throw new IOException("Unexpected access to the password folder.");
     }
 
     internal static string Store { get { return Path.Combine(Folder, "seat.bin"); } }

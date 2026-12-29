@@ -7,8 +7,9 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
-      [switch]$Restart, [switch]$UpgradeNotice)
+      [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial)
 if ($UpgradeNotice -and $Case -ne 'ownerarsopause') { throw 'Use ownerarsopause for the notice upgrade' }
+if ($PauseTrial -and $Case -notin 'ownerplan','ownerremove') { throw 'Use ownerplan or ownerremove for a paused trial' }
 $ErrorActionPreference='Stop'
 $renamed=$Case -like 'owner*' -and $Case -ne 'ownerprep'
 $expectedMachine=if ($renamed) { 'DeskTrial' } else { 'HomeLab' }
@@ -492,7 +493,7 @@ try {
                  $originalOptOut -eq (Read-OptOut) -and
                  (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Wrong password changed settings'
         Report 'PASS wrong password left the original settings intact'
-        if ($Case -eq 'ownerarsopause') { $ui['updates'].SelectedIndex=1 }
+        if ($Case -eq 'ownerarsopause' -or $PauseTrial) { $ui['updates'].SelectedIndex=1 }
         Report 'PASS owner controls. Enter the disposable guest password in the manager.'
         $wait=[Diagnostics.Stopwatch]::StartNew()
         while ($form.Visible -and !(Test-Path "$dir\armed") -and $wait.Elapsed.TotalMinutes -lt 5) { Pump 500 }
@@ -504,6 +505,12 @@ try {
                  $ui['disable'].Visible -and (Get-ItemProperty $config).SignInMode -eq [int](!$every) -and
                  [IO.File]::ReadAllText("$dir\TestSid",[Text.Encoding]::Unicode) -eq
                  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'Unexpected trial state'
+        if (!$every) {
+            $scheduled=Get-ItemProperty $config
+            $origin=Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Boot';Id=27} -MaxEvents 1
+            Require ($scheduled.TrialBoot -eq $origin.RecordId -and
+                     $scheduled.TrialBootUtc -eq $origin.TimeCreated.ToUniversalTime().Ticks) 'Trial boot identity mismatch'
+        }
         Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -and
                  (Test-Path "$dir\restore-lsa-off") -eq (!$original.lsa)) 'Unexpected LSA log or undo record'
         Report "PASS LSA log on after setup, originally enabled=$($original.lsa)"
@@ -525,13 +532,22 @@ try {
                      $ui['updates'].SelectedIndex -eq 1) 'Expected major build setting in the new installer'
             Press primary
             Check-Enabled
+            foreach ($module in 'Watch.exe','Entry.exe','Helper.exe','LabView.dll') {
+                $resource=$assembly.GetManifestResourceStream($module)
+                $hash=[Security.Cryptography.SHA256]::Create()
+                try {
+                    $expected=[Convert]::ToBase64String($hash.ComputeHash($resource))
+                    $actual=[Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes("$dir\$module")))
+                    Require ($actual -eq $expected) "Upgrade did not refresh $module"
+                } finally { $resource.Dispose(); $hash.Dispose() }
+            }
             $entry=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash(
                 [IO.File]::ReadAllBytes("$dir\Entry.exe")))
             Require ((Get-ItemProperty $config).EntryHash -eq $entry -and $prior -ne $entry -and
                      (Get-Item $vault).LastWriteTimeUtc -eq $saved -and (Read-OptOut) -eq 0) 'Notice upgrade failed'
             Report 'PASS desktop notice upgrade kept password timestamp and ARSO preference'
         }
-        if ($Case -eq 'ownerarsopause') {
+        if ($Case -eq 'ownerarsopause' -or $PauseTrial) {
             Require ((Get-ItemProperty $config).UpdateMode -eq 1) 'Expected major build setting'
             $os=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
             Set-ItemProperty $config CurrentBuild ([string]([int]$os.CurrentBuild - 1))
@@ -572,6 +588,7 @@ try {
         Require ($ui['status'].Text -eq 'Enabled on every boot' -and $ui['remove'].Visible -and
                  $ui['password'].Visible -and !$ui['password'].TextLength -and $ui['disable'].Visible -and
                  $settings.SignInMode -eq 0 -and $null -eq $settings.TrialBoot -and
+                 $null -eq $settings.TrialBootUtc -and
                  $boot.Count -eq 4 -and [long]$boot[3] -gt 0) 'Recurring state missing'
         if ($Case -eq 'owneroff') {
             Require ($boot[2] -eq '320') 'Windows did not prepare sign-in'
@@ -592,12 +609,16 @@ try {
             Report 'PASS every removed and account ARSO off'
         }
     } elseif ($Case -in 'ownerremove','ownersafe') {
-        Require ($ui['status'].Text -eq 'Trial ended' -and $ui['remove'].Visible -and
+        $status=if ($PauseTrial) { 'Automatic sign-in paused' } else { 'Trial ended' }
+        Require ($ui['status'].Text -eq $status -and $ui['remove'].Visible -and
                  $ui['password'].Visible -and !$ui['password'].TextLength -and $ui['primary'].Visible -and
                  !(Test-Path "$dir\armed") -and !(Test-Path $vault) -and
                  (Get-ItemProperty $config).SignInMode -eq 2) 'Expected a spent trial'
         Report 'PASS spent trial disarmed and password absent'
-        if ((Get-ItemProperty $config).ArsoEvent -eq 320) {
+        if ($PauseTrial) {
+            Require ((Test-Path "$dir\paused") -and (Get-ItemProperty $config).ArsoEvent -eq 320) 'Expected an ARSO pause'
+            Report 'PASS update warning retained after ARSO ended the trial'
+        } elseif ((Get-ItemProperty $config).ArsoEvent -eq 320) {
             Require ($ui['help'].Text -like 'Windows prepared automatic sign-in*') 'Missing Windows restart status'
             Report 'PASS Windows prepared sign-in and the service skipped the app password'
         }
