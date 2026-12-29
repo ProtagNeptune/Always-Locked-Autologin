@@ -51,7 +51,7 @@ Before each reply, the service checks the script assignment, both copies of the 
 
 ## One-boot trial
 
-The manager saves the latest Kernel-Boot event 27 record number when it schedules the trial. A trial requires a full or Fast Startup boot whose preceding boot record matches the saved number. Missing or inconsistent evidence prevents submission. This relies on the event history Windows supplies. It cannot count a reset that Windows did not record.
+The manager saves the record number and UTC time of the latest Kernel-Boot event 27 when it schedules the trial. On a full or Fast Startup boot, the preceding boot record must match both values. The current record must have a higher number and a later time. Missing or inconsistent evidence prevents submission. This relies on the event history Windows supplies. It cannot count a reset that Windows did not record.
 
 The provider first claims the ordinary per-boot attempt. It then changes the trial setting from pending to spent, flushes the registry key and removes the activation file. It requires all three operations before checking the service or reading the password. A spent trial cannot offer another sign-in. This also applies after a password rejection or timeout.
 

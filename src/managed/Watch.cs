@@ -73,7 +73,17 @@ class Watch : ServiceBase
                 if (decision == Decision.Remove)
                 {
                     removing = true;
-                    GuestSetup.Remove(true);
+                    try { GuestSetup.Remove(true); }
+                    catch (GuestSetup.RemovedWithWarning warning)
+                    {
+                        // The service registration is already gone. There may
+                        // not be a console session to receive the warning yet.
+                        removing = false;
+                        try { SendNotice(LabSession.ConsoleId(), warning.Message); }
+                        finally { Stop(); }
+                        return;
+                    }
+                    removing = false;
                     notice = null;
                     Bench.Note("Watch version uninstalled");
                     Stop();
@@ -178,6 +188,15 @@ class Watch : ServiceBase
         }
     }
 
+    static void SendNotice(int sid, string message)
+    {
+        if (sid <= 0) return;
+        int result;
+        bool sent = WTSSendMessage(IntPtr.Zero, sid, GuestSetup.Title, GuestSetup.Title.Length * 2,
+                                   message, message.Length * 2, 0x30, 0, out result, false);
+        Bench.Note("Watch version notice=" + sent);
+    }
+
     protected override void OnSessionChange(SessionChangeDescription d)
     {
         int sid = d.SessionId;
@@ -199,10 +218,7 @@ class Watch : ServiceBase
             string message = notice;
             if (message != null)
             {
-                int result;
-                bool sent = WTSSendMessage(IntPtr.Zero, sid, GuestSetup.Title, GuestSetup.Title.Length * 2,
-                                           message, message.Length * 2, 0x30, 0, out result, false);
-                Bench.Note("Watch version notice=" + sent);
+                SendNotice(sid, message);
                 return;
             }
             Interlocked.Exchange(ref lastLogonUtc, DateTime.UtcNow.Ticks);

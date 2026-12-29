@@ -442,7 +442,8 @@ try {
         } else {
             $beforeVault=if ($Case -eq 'ownerupgrade') { $legacyVault } else { $vault }
             Check-Enabled $beforeVault
-            Require ($ui['primary'].Text -eq 'Save changes' -and
+            $action=if ($Case -eq 'ownerupgrade') { 'Update app' } else { 'Save changes' }
+            Require ($ui['primary'].Text -eq $action -and
                      $ui['status'].Text -eq 'Enabled on every boot') 'Missing active controls'
             # Only SYSTEM can read the contents. Check metadata and exercise
             # the saved password on the following cold boot.
@@ -467,7 +468,8 @@ try {
                 $ui['updates'].SelectedIndex=$choice
                 Press primary
                 Check-Enabled
-                Require ($ui['updates'].SelectedIndex -eq $choice -and (Get-ItemProperty $config).UpdateMode -eq $choice -and
+                Require ($ui['primary'].Text -eq 'Save changes' -and
+                         $ui['updates'].SelectedIndex -eq $choice -and (Get-ItemProperty $config).UpdateMode -eq $choice -and
                          (Get-Item $vault).LastWriteTimeUtc -eq $old -and (Read-OptOut) -eq 0) 'Save changed password or preference'
             }
             Report 'PASS saved major build preference without password'
@@ -528,10 +530,12 @@ try {
             $form.Activate()
             Pump 2000
             $ui=$form.Controls
-            Require ($ui['primary'].Text -eq 'Save changes' -and !$ui['password'].TextLength -and
+            Require ($ui['primary'].Text -eq 'Update app' -and !$ui['password'].TextLength -and
                      $ui['updates'].SelectedIndex -eq 1) 'Expected major build setting in the new installer'
             Press primary
             Check-Enabled
+            Require ($ui['primary'].Text -eq 'Save changes' -and
+                     $ui['feedback'].Text -like 'App updated*') 'Missing upgrade confirmation'
             foreach ($module in 'Watch.exe','Entry.exe','Helper.exe','LabView.dll') {
                 $resource=$assembly.GetManifestResourceStream($module)
                 $hash=[Security.Cryptography.SHA256]::Create()

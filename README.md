@@ -7,6 +7,20 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **The app's fallback signs in before it locks.** The desktop can be visible and input can resume during that gap. This is experimental software. We run installation and sign-in tests in disposable QEMU virtual machines.
 
+## How do I update the app?
+
+Open the latest EXE from the account that set up automatic sign-in. If the blue button says **Update app**, click it. Leave the password blank and keep the selected Windows update option. You do not need to uninstall first.
+
+After **App updated** appears, the button changes to **Save changes**. Opening the EXE alone does not install an update.
+
+| What you see | What to do |
+| --- | --- |
+| **Save changes** | The installed files already match this EXE. You can close it. |
+| **Automatic sign-in paused** | Check why it paused. To resume, enter your Windows password and choose **Enable every boot**. |
+| **Upgrade from an earlier trial** | Choose **Uninstall**, then open the new EXE and set up sign-in again. |
+
+[How the app checks for different files](docs/WindowsTrial.md#update-the-app)
+
 ## What can I do with the app?
 
 The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\windows\Always Locked Autologin.exe`. You can keep the same desktop shortcut when you rebuild.
@@ -18,7 +32,7 @@ Open the EXE as the signed-in administrator. Enter your Windows password, choose
 - **Save changes** lets you change the update setting without entering your password again. To replace the saved password, enter your current Windows password before saving.
 - **Disable** removes the saved password and turns off Windows restart sign-in for your account. The app stays installed.
 
-The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. If you turn it off later, the app skips sign-in. Choose **Save changes** in every-boot mode to turn the log back on. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
+The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. If you turn it off later, the app skips sign-in. In every-boot mode, **Save changes** or **Update app** turns it back on. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
 
 Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone.
 
@@ -31,19 +45,17 @@ Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It lea
 | After the one-boot trial ends | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |
 | After uninstall | The app turns off ARSO for your account. You sign in manually | Windows controls sign-in |
 
-**Uninstall turns off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator.
+**Uninstall asks Windows to turn off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator. [If removal stops or Windows keeps a setting](docs/WindowsTrial.md#removal-and-windows-settings)
 
 ## How do I keep automatic sign-in after minor updates?
 
-Under **After a Windows update**, choose **Pause on major build changes**. During setup, enter your Windows password and click **Enable every boot**. If the screen already says **Enabled on every boot**, leave the password blank and click **Save changes**.
+Under **After a Windows update**, choose **Pause on major build changes**. During setup, enter your Windows password and click **Enable every boot**. If the screen already says **Enabled on every boot**, leave the password blank. Click **Save changes** or **Update app**, whichever appears.
 
 The app compares the number before the dot. For example, it keeps working from `26300.9457` to `26300.10251`. It pauses if `26300` changes.
 
 **What if the update uses ARSO?** Windows can still sign you in and lock the session. Your startup apps can run while the screen is locked. The [pause warning](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused) appears on the desktop after you unlock or sign in manually.
 
 **What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
-
-**Already enabled on every boot?** Open the latest EXE, keep your update choice, leave the password blank and click **Save changes** to update the installed components.
 
 See the [trial, upgrade and removal checks](tests/qemu/README.md#trial-upgrade-and-removal-checks) for the changes under review. The earlier QEMU results below cover the previous build.
 

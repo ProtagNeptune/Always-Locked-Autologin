@@ -12,6 +12,14 @@ The project targets Windows PCs. We run the tests in [disposable QEMU guests](..
 - **Recovery.** Keep the EXE on a local disk. Make sure you know the account password. Safe Mode requires a way to sign in as an administrator before you can open the uninstaller. A separate recovery administrator is useful if the main account becomes inaccessible.
 - **Exposure.** The app's fallback starts an unlocked session. Input blocking can end early and a person nearby may see the screen. A Windows administrator can recover the saved password. Read [Security limits](Security.md).
 
+## Removal and Windows settings
+
+If removal stops, open the EXE again and choose **Uninstall**. A retry uses the original account identifier when it is still available. This also covers a previous release that removed the service before it could turn off Windows restart sign-in.
+
+Windows can refuse a setting change even after the app has removed its files. If the warning says the app is gone, check the named setting in Windows Settings or Event Viewer. Automatic removal can show this warning only if a console session can receive it.
+
+If a paused trial cannot delete its password, the service tries again the next time it starts while the trial remains paused. The trial stays inactive.
+
 ## Build
 
 Use the [Windows build tools](../tests/qemu/README.md#build-the-media-for-the-original-script) and PowerShell 7. Set `$Zig` to the compiler path. Run this command from the repository root.
@@ -60,7 +68,13 @@ These choices control the app. If the app cannot verify the version or setting, 
 
 With **Enable every boot**, a pause keeps your saved password. With **Test on next boot**, the service ends a paused trial and tries to delete the password. The app checks both the event number and UTC time of the boot when you scheduled the trial. A reused event number alone cannot confirm that boot.
 
-With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Saving also updates the installed components, including the desktop warning. Opening the EXE alone leaves the installation unchanged.
+## Update the app
+
+Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the four installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files.
+
+Choose **Update app** to install this copy. The app keeps the saved password if you leave the field blank. Enter your current Windows password to replace it. The button also saves your selected Windows update option. After a successful update, look for **App updated** and **Save changes**.
+
+If automatic sign-in is off, updating does not start on its own. Set up a new trial or enable every boot when you want to use the app again. For **Upgrade from an earlier trial**, uninstall first and set up again with the latest EXE. Safe Mode still offers removal only.
 
 The first save on the previous every-boot release updates the service and sign-in provider. It moves the encrypted file from the old installation folder to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). This move requires both locations to be on the same volume. Keep the new EXE for removal. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
 
