@@ -76,7 +76,9 @@ Choose **Update app** to install this copy. The app keeps the saved password if 
 
 If automatic sign-in is off, updating does not start on its own. Set up a new trial or enable every boot when you want to use the app again. For **Upgrade from an earlier trial**, uninstall first and set up again with the latest EXE. Safe Mode still offers removal only.
 
-The first save on the previous every-boot release updates the service and sign-in provider. It moves the encrypted file from the old installation folder to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). This move requires both locations to be on the same volume. Keep the new EXE for removal. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
+If the earlier version stored your encrypted password in the installation folder, **Update app** moves it to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). Both folders must be on the same volume. Keep the new EXE for removal.
+
+If the manager says the update disabled automatic sign-in, enter your Windows password and choose **Enable every boot** to set it up again. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
 
 To switch modes, enter the current Windows password and choose **Test on next boot** or **Enable every boot**. After a pause, check compatibility before enabling the app again. Enabling records the current Windows version for future comparisons.
 
