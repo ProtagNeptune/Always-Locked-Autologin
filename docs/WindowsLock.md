@@ -30,7 +30,7 @@ A pause between the observer's and helper's sign-in notifications can still trig
 
 ## QEMU tests
 
-The runs below predate the revised registry cleanup and observer timing. The current build still needs a QEMU run. We have not observed the provider deleting a remaining request in a live guest.
+The [Full run on the revised candidate](Full20.md) covers registry cleanup, observer timing and recovery. The input helper cleared an abandoned request after a simulated provider exit. We have not observed the provider itself deleting a remaining request in a live guest. The runs below used earlier builds.
 
 We tested a local account on Windows 11 Home x64 26300.10251. The guest used two test programs in the Run key and the Startup folder. These tests did not use a Microsoft account, a Windows Hello PIN or a physical PC.
 

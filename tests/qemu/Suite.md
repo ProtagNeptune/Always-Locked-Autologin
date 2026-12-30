@@ -1,6 +1,6 @@
 # Running the QEMU suites
 
-Use **Quick** for a development check, **Standard** for most pull requests and **Full** for a release or any change to lock or timeout behaviour. The time ranges are planning targets. We have only exercised the coordinator with synthetic captures so far.
+Use **Quick** for a development check, **Standard** for most pull requests and **Full** for a release or any change to lock or timeout behaviour. The time ranges are planning targets. In the [first Full run](../../docs/Full20.md), the shared sequence took 18 minutes 41 seconds. With retries, the automated checks alone took about 64 minutes. Allow extra time for the six investigations.
 
 | Plan | What it runs | Target |
 | --- | --- | --- |

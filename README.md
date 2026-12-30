@@ -7,7 +7,7 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **The app cannot guarantee a continuous lock.** Windows can report an unlocked session during sign-in. The desktop can be visible and input can resume before the lock takes effect.
 
-In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer. The latest cleanup changes still need a QEMU test.
+In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer. In [two tests where the sign-in provider stopped unexpectedly](docs/Full20.md#provider-exit), the app cleared the setting but locked the session again after manual sign-in.
 
 ## How do I update the app?
 
@@ -114,7 +114,7 @@ In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in 
 
 In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review), we updated from v0.1.0 without retyping the password. Both startup programs ran while Windows was locked. We unlocked the session and uninstalled with the new EXE.
 
-In [three tests of an earlier v0.2.0 candidate](docs/WindowsLock.md#long-freezes-during-sign-in), we paused QEMU for 95, 125 and 240 seconds after password submission. Each time, the helper confirmed the lock before releasing input. Both test programs started while locked. Windows initially reported an unlocked session in the 125-second test.
+In the [v0.2.0 Full test](docs/Full20.md), the helper confirmed the lock before releasing input after freezes of 95, 125 and 240 seconds. After a **310-second freeze**, the helper timed out and released input before we could confirm a lock. Both test programs started while locked in all four cases.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
@@ -136,6 +136,6 @@ The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)
 
-The new [Quick, Standard and Full QEMU plans](tests/qemu/Suite.md) reuse one installation for routine checks. The coordinator checks the log before asking for manual input. It waits for a new observation after unlocking, reports timing differences for review and checks that a simulated crash produced a new event. We have tested the sequence with simulated logs. Guest validation and timing measurements are still pending.
+The [QEMU suite guide](tests/qemu/Suite.md) explains how to repeat the tests. The [Full results](docs/Full20.md) cover the automated checks, retries and separate recovery tests.
 
 The Windows app uses Microsoft's [Fluent Disguised Face emoji](https://github.com/microsoft/fluentui-emoji/tree/main/assets/Disguised%20face) under the [MIT license](src/managed/FluentEmoji.LICENSE.txt).
