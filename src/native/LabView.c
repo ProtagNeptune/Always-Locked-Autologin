@@ -23,6 +23,7 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 #include <winsvc.h>
 #include "shared.h"
 #include "Scope.h"
+#include "WindowsLock.h"
 #include <wincrypt.h>
 typedef ICredentialProviderCredential2 Tile;
 typedef ICredentialProvider View;
@@ -476,6 +477,7 @@ static void finishInputAttempt(BOOL cancelled)
     CloseHandle(event);
 }
 
+static DWORD inputHelper;
 static BOOL startHelpers(void)
 {
     HANDLE event = CreateEventW(NULL, TRUE, FALSE, INPUT_CANCEL_EVENT);
@@ -510,6 +512,8 @@ static BOOL startHelpers(void)
             record("Trial", "creation_error", GetLastError());
             return FALSE;
         }
+        if (helpers[j].role == L'4')
+            inputHelper = pi.dwProcessId;
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -527,63 +531,95 @@ static BOOL startHelpers(void)
 }
 
 // Winlogon may consume this undocumented machine-wide hint during sign-in.
-// Never change an existing value or use the hint as proof of a lock.
-static const WCHAR lockValue[] = L"ForceAutoLockOnLogon";
-static HKEY lockKey;
+// Serialise the handle and its timestamp as a pair across provider callbacks.
+static SRWLOCK requestGuard = SRWLOCK_INIT;
+static HKEY lockKey, receiptKey;
 static FILETIME lockStamp;
 
-static LONG lastWrite(HKEY key, FILETIME *stamp)
+static void clearRequest(void)
 {
-    return RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, stamp);
+    if (!lockKey)
+        return;
+    removeWindowsLock(lockKey, &lockStamp, "Trial");
+    RegDeleteValueW(receiptKey, LOCK_RECEIPT);
+    RegCloseKey(receiptKey);
+    RegCloseKey(lockKey);
+    lockKey = receiptKey = NULL;
+}
+
+static void finishWindowsLock(void)
+{
+    AcquireSRWLockExclusive(&requestGuard);
+    clearRequest();
+    ReleaseSRWLockExclusive(&requestGuard);
 }
 
 static void requestWindowsLock(void)
 {
-    HKEY key;
-    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
-                            0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+    AcquireSRWLockExclusive(&requestGuard);
+    clearRequest();
+    HKEY key = NULL, session = NULL;
+    WCHAR path[100];
+    wsprintfW(path, SESSION_FMT, pendingSession);
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, LOCK_ACCESS, &session);
+    if (!rc)
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
+    // Check access to the timestamp before changing anything.
+    if (!rc)
+        rc = lastWrite(key, &lockStamp);
     if (rc)
     {
         record("Trial", "native_open_error", rc);
-        return;
+        goto done;
     }
-    rc = RegQueryValueExW(key, lockValue, NULL, NULL, NULL, NULL);
+    rc = RegQueryValueExW(key, LOCK_VALUE, NULL, NULL, NULL, NULL);
     if (rc != ERROR_FILE_NOT_FOUND)
     {
         record("Trial", "native_skip", rc);
-        RegCloseKey(key);
-        return;
+        goto done;
     }
     DWORD one = 1;
-    rc = RegSetValueExW(key, lockValue, 0, REG_DWORD, (BYTE *)&one, sizeof(one));
-    if (rc || (rc = lastWrite(key, &lockStamp)) != ERROR_SUCCESS)
+    rc = RegSetValueExW(key, LOCK_VALUE, 0, REG_DWORD, (BYTE *)&one, sizeof(one));
+    if (rc)
     {
         record("Trial", "native_error", rc);
-        RegCloseKey(key);
-        return;
+        goto done;
+    }
+    // A transient query error must not strand the request. Retry immediately,
+    // before logging or publishing it. Never guess ownership on a later boot.
+    rc = lastWrite(key, &lockStamp);
+    if (rc)
+        rc = lastWrite(key, &lockStamp);
+    if (rc)
+    {
+        DWORD data = 0, size = sizeof(data);
+        LONG rollback = RegGetValueW(key, NULL, LOCK_VALUE, RRF_RT_REG_DWORD, NULL, &data, &size);
+        if (!rollback && size == sizeof(data) && data == one)
+            rollback = RegDeleteValueW(key, LOCK_VALUE);
+        else if (!rollback)
+            rollback = ERROR_INVALID_DATA;
+        record("Trial", "native_stamp_error", rc);
+        record("Trial", "native_rollback", rollback);
+        goto done;
+    }
+    LockReceipt receipt = {lockStamp, GetCurrentProcessId(), inputHelper};
+    rc = RegSetValueExW(session, LOCK_RECEIPT, 0, REG_BINARY, (BYTE *)&receipt, sizeof(receipt));
+    if (rc)
+    {
+        removeWindowsLock(key, &lockStamp, "Trial");
+        record("Trial", "native_receipt_error", rc);
+        goto done;
     }
     lockKey = key;
+    receiptKey = session;
+    key = session = NULL;
     record("Trial", "native_requested", 1);
-}
-
-// ReportResult can precede a lock notification. Release only our outstanding
-// request. A later write to Winlogon makes ownership ambiguous.
-static void finishWindowsLock(void)
-{
-    HKEY key = InterlockedExchangePointer((PVOID volatile *)&lockKey, NULL);
-    if (!key)
-        return;
-    DWORD value = 0, type = 0, size = sizeof(value);
-    FILETIME stamp;
-    LONG rc = RegQueryValueExW(key, lockValue, NULL, &type, (BYTE *)&value, &size);
-    if (rc == ERROR_FILE_NOT_FOUND)
-        record("Trial", "native_absent", 1);
-    else if (!rc && type == REG_DWORD && size == sizeof(value) && value == 1 &&
-             !lastWrite(key, &stamp) && CompareFileTime(&stamp, &lockStamp) == 0)
-        record("Trial", "native_cleanup", RegDeleteValueW(key, lockValue));
-    else
-        record("Trial", "native_changed", rc);
-    RegCloseKey(key);
+done:
+    if (session)
+        RegCloseKey(session);
+    if (key)
+        RegCloseKey(key);
+    ReleaseSRWLockExclusive(&requestGuard);
 }
 
 static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
@@ -768,6 +804,7 @@ static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DW
 {
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
+    finishWindowsLock();
     note("SetUsageScenario", s);
     offer = FALSE;
     InterlockedExchange(&hybridGrant, 0);

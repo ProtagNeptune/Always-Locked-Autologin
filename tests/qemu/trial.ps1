@@ -53,7 +53,16 @@ function Report([string]$message) {
 function Require([bool]$ok,[string]$reason) { if (!$ok) { throw $reason } }
 function Snapshot {
     $p=Get-ItemProperty $policy
+    $root=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    $key=$root.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon')
+    try {
+        $name='ForceAutoLockOnLogon'
+        $request=if ($key.GetValueNames() -contains $name) {
+            [ordered]@{kind=$key.GetValueKind($name).ToString();value=$key.GetValue($name,$null,'DoNotExpandEnvironmentNames')}
+        }
+    } finally { if ($key) { $key.Dispose() }; $root.Dispose() }
     [ordered]@{
+        windowsLock=$request
         lsa=(Get-WinEvent -ListLog $historyLog).IsEnabled
         sync=$p.RunLogonScriptSync
         arso=$p.DisableAutomaticRestartSignOn

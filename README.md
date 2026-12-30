@@ -7,7 +7,7 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **The app cannot guarantee a continuous lock.** Windows can report an unlocked session during sign-in. The desktop can be visible and input can resume before the lock takes effect.
 
-In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
+In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer. The latest cleanup changes still need a QEMU test.
 
 ## How do I update the app?
 
@@ -104,7 +104,7 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 ## Is the screen always locked?
 
-**We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
+**We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
@@ -114,7 +114,7 @@ In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in 
 
 In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review), we updated from v0.1.0 without retyping the password. Both startup programs ran while Windows was locked. We unlocked the session and uninstalled with the new EXE.
 
-In [three v0.2.0 tests](docs/WindowsLock.md#long-freezes-during-sign-in), we paused QEMU for 95, 125 and 240 seconds after password submission. Each time, the helper confirmed the lock before releasing input. Both test programs started while locked. Windows initially reported an unlocked session in the 125-second test.
+In [three tests of an earlier v0.2.0 candidate](docs/WindowsLock.md#long-freezes-during-sign-in), we paused QEMU for 95, 125 and 240 seconds after password submission. Each time, the helper confirmed the lock before releasing input. Both test programs started while locked. Windows initially reported an unlocked session in the 125-second test.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |

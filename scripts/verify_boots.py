@@ -72,7 +72,7 @@ def input_check(events, logon, errors, measures, *, paused=False):
     # Use the helper's own phase boundary when we have both notifications.
     # analyse() still requires a separate lock report from the guest service.
     notices = [(stamp, m) for stamp, m in events
-               if m in (f"Input WTS=5 pid={pid}", f"Input WTS=7 pid={pid}")]
+               if m.startswith(("Input WTS=5 ", "Input WTS=7 "))]
     if notices:
         if [m for _, m in notices] != [f"Input WTS=5 pid={pid}", f"Input WTS=7 pid={pid}"]:
             errors.append("missing or reordered input helper notifications")
@@ -120,21 +120,85 @@ def input_check(events, logon, errors, measures, *, paused=False):
     measures["input_to_release_ms"] = offsets[-1]
 
 
+def windows_request(events, required, errors, measures):
+    """Absence at ReportResult cannot establish what caused the lock."""
+    native = [(i, m) for i, (_, m) in enumerate(events) if m.startswith("Trial native_")]
+    if not native and not required:
+        return
+    steps = [(i, match[1]) for i, (_, m) in enumerate(events)
+             if (match := re.fullmatch(r"Trial submitted=1 pid=(\d+)", m))]
+    if len(steps) != 1:
+        errors.append("missing unique Windows lock submission")
+        return
+    submit, pid = steps[0]
+    approvals = [i for i, (_, m) in enumerate(events) if m == f"Trial watch_ok=1 pid={pid}"]
+    results = [i for i, (_, m) in enumerate(events) if m == f"Trial status=0 pid={pid}"]
+    if len(approvals) != 2 or len(results) != 1 or not native:
+        errors.append("missing Windows lock request or provider checks")
+        return
+    request, action = native[0]
+    status = results[0]
+    order = [approvals[-1], request, submit, status]
+    if action == f"Trial native_skip=0 pid={pid}" and len(native) == 1:
+        outcome = "skipped"
+    elif action == f"Trial native_requested=1 pid={pid}" and len(native) == 2:
+        finish, message = native[1]
+        order.insert(3, finish)
+        outcome = {f"Trial native_absent=1 pid={pid}": "absent",
+                   f"Trial native_cleanup=0 pid={pid}": "removed"}.get(message)
+    else:
+        outcome = None
+    stamps = [elapsed(events[order[0]][0], events[i][0]) for i in order]
+    if not outcome or order != sorted(order) or stamps != sorted(stamps) or stamps[-1] >= 3_600_000:
+        errors.append("inconsistent Windows lock request or cleanup")
+        return
+    measures["windows_request"] = outcome
+    if required and outcome != "absent":
+        errors.append("expected a Windows lock request absent at the password result")
+
+
+def check_release(events, sid, lock, errors, measures):
+    releases = [stamp for stamp, m in events if m.startswith("Input released=1 ")]
+    if len(releases) != 1:
+        return
+    release = releases[0]
+
+    def relative(stamp):
+        return (elapsed(release, stamp) + 43_200_000) % 86_400_000 - 43_200_000
+
+    measures["release_to_observer_lock_ms"] = relative(lock)
+    for stamp, line in events:
+        if not re.match(rf"Gauge (?:n=1|WTS=5) sid={sid} user=LabSeat state=1\b", line):
+            continue
+        query = re.search(rf" sample=({CLOCK})/({CLOCK})$", line)
+        if query:
+            start, end = map(relative, query.groups())
+            if not start <= end <= relative(stamp):
+                errors.append("inconsistent observer query times")
+            elif start > 0:
+                errors.append("observer sampled an unlocked session after input release")
+            elif end >= 0:
+                errors.append("unlocked sample overlaps input release, timing inconclusive")
+        elif relative(stamp) >= 0:
+            errors.append("unlocked report after input release without query timing, inconclusive")
+
+
 def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False,
-            owner=False, paused=False):
+            owner=False, paused=False, require_windows_lock=False):
     errors = []
 
     def result():
         return {"pass": not errors, "errors": errors, **measures}
 
     measures = {}
+    windows_request(events, require_windows_lock, errors, measures)
     starts = [(i, t, m) for i, (t, m) in enumerate(events)
               if m.startswith("Gauge WTS=5 ")]
     if not starts:
         errors.append("missing logon")
         return result()
     index, logon, detail = starts[0]
-    user = re.fullmatch(r"Gauge WTS=5 sid=(\d+) user=LabSeat state=[01]", detail)
+    user = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user=LabSeat state=[01](?: sample={CLOCK}/{CLOCK})?", detail)
     if not user:
         errors.append("unexpected first user")
         return result()
@@ -196,6 +260,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     if not lock:
         errors.append("missing lock notification before unlock or logoff")
         return result()
+    check_release(events[:end], sid, lock, errors, measures)
     measures["lock_ms"] = elapsed(logon, lock)
     allowance = measures.get("input_post_stall_ms", 0)
     if measures["lock_ms"] >= 30_000 + allowance:
@@ -261,8 +326,9 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     return result()
 
 
-def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False, *, reset=False):
-    reports = [analyse(events, require_app, require_hybrid, require_vault, reset=reset)
+def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False, *, reset=False, require_windows_lock=False):
+    reports = [analyse(events, require_app, require_hybrid, require_vault, reset=reset,
+                       require_windows_lock=require_windows_lock)
                for events in sessions(text)]
     if reset:
         count = sum("BdsDxe: starting Boot" in line and "Windows Boot Manager" in line
@@ -275,7 +341,7 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
 
 def provider_attempt(first, *, owner, recurring=False, paused=False, require_windows_lock=False):
     """Verify one provider attempt, including both watchdog approvals."""
-    result = analyse(first, owner=owner, paused=paused)
+    result = analyse(first, owner=owner, paused=paused, require_windows_lock=require_windows_lock)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
         errors.append("expected exactly one sign-in on the provider boot")
@@ -295,24 +361,6 @@ def provider_attempt(first, *, owner, recurring=False, paused=False, require_win
         if times != sorted(times) or times[steps.index("submitted")] >= 30_000:
             errors.append("inconsistent provider event times")
         vault = steps.index("vault_ready")
-        # Older logs contain no native_* records. A successful request alone
-        # never replaces the independent lock and input checks in analyse().
-        native = [m for _, m in first if m.startswith("Trial native_")]
-        if require_windows_lock or native:
-            pid = trace[0][1][2]
-            messages = [m for _, m in first]
-            request = f"Trial native_requested=1 pid={pid}"
-            skipped = f"Trial native_skip=0 pid={pid}"
-            start = max(i for i, m in enumerate(messages) if m == f"Trial watch_ok=1 pid={pid}")
-            submit = messages.index(f"Trial submitted=1 pid={pid}")
-            status = messages.index(f"Trial status=0 pid={pid}")
-            if native == [skipped] and not require_windows_lock:
-                if skipped not in messages[start + 1:submit]:
-                    errors.append("unexpected Windows lock skip order")
-            elif (len(native) != 2 or native[0] != request or request not in messages[start + 1:submit]
-                  or native[1] not in (f"Trial native_absent=1 pid={pid}", f"Trial native_cleanup=0 pid={pid}")
-                  or native[1] not in messages[submit + 1:status]):
-                errors.append("missing or inconsistent Windows lock request or cleanup")
         for stamp, message in first:
             if message.startswith("Input held=1 ") and not times[vault] <= elapsed(trace[0][0], stamp) <= times[vault+1]:
                 errors.append("input block outside the two service checks")
@@ -320,21 +368,21 @@ def provider_attempt(first, *, owner, recurring=False, paused=False, require_win
     return result
 
 
-def analyse_trial(text, *, owner=False):
+def analyse_trial(text, *, owner=False, require_windows_lock=False):
     """Two boots on one disk, followed by the recovery account's spent check."""
     text = re.sub(r"(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) QA ", r"\1.000 QA ", text)
     groups = list(sessions(text))
     if len(groups) != 2 or text.count('BdsDxe: starting Boot') != 2:
         return {"pass": False, "errors": ["expected trial boot and follow-up boot"]}
     first, second = groups
-    result = provider_attempt(first, owner=owner)
+    result = provider_attempt(first, owner=owner, require_windows_lock=require_windows_lock)
     errors = result["errors"]
     if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready=",
                          "Trial native_", "Trial spent=", "Trial once=")) for _, m in second):
         errors.append("second boot attempted automatic sign-in or blocked input")
     logons = [m for _, m in second if m.startswith("Gauge WTS=5 ")]
     user = "LabSeat" if owner else "other"
-    recovery = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user={user} state=[01]", logons[0]) if len(logons) == 1 else None
+    recovery = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user={user} state=[01](?: sample={CLOCK}/{CLOCK})?", logons[0]) if len(logons) == 1 else None
     if not recovery or (not owner and not any(m == f"Watch manual sid={recovery.group(1)}" for _, m in second)):
         errors.append("expected one manual recovery session on the second boot")
     checks = (("QA opened Trial ended", "QA PASS ownerremove") if owner else
@@ -346,7 +394,7 @@ def analyse_trial(text, *, owner=False):
     return result
 
 
-def analyse_fallback(text):
+def analyse_fallback(text, *, require_windows_lock=False):
     """Check that the Windows trial can still run after an unprepared boot."""
     boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
     if len(boots) < 3 or "QA ARSO baseline=" in "".join(boots[:-2]):
@@ -355,7 +403,7 @@ def analyse_fallback(text):
     groups = list(sessions(restart))
     if len(groups) != 1:
         return {"pass": False, "errors": ["expected one fallback boot"]}
-    result = provider_attempt(groups[0], owner=True)
+    result = provider_attempt(groups[0], owner=True, require_windows_lock=require_windows_lock)
     errors = result["errors"]
     before = re.findall(r"QA ARSO baseline=(\d+) policy=\[([01]?)\]", setup)
     after = re.findall(r"Gauge LSA320 (?:record=(\d+) |absent)", restart)
@@ -433,7 +481,7 @@ def check_native_boot(restart, errors):
                 errors.append(f"expected exactly one locked {app} launch in the console session")
 
 
-def analyse_every_boot(text):
+def analyse_every_boot(text, *, require_windows_lock=False):
     """One installation, Windows first, then fallback boots with the account opted out."""
     boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
     if len(boots) not in (6, 7):
@@ -472,7 +520,7 @@ def analyse_every_boot(text):
         if len(groups) != 1:
             errors.append(f"{label}: expected one provider boot")
             continue
-        result = provider_attempt(groups[0], owner=True, recurring=True)
+        result = provider_attempt(groups[0], owner=True, recurring=True, require_windows_lock=require_windows_lock)
         errors.extend(f"{label}: {error}" for error in result["errors"])
         if result["pass"]:
             timings[label] = result["lock_ms"]
@@ -487,7 +535,7 @@ def analyse_every_boot(text):
                 "QA PASS ownerend" not in hybrid):
             errors.append("missing verified Fast Startup or account opt-out")
         events = [m.groups() for line in hybrid.splitlines() if (m := EVENT.match(line))]
-        result = provider_attempt(events, owner=True, recurring=True)
+        result = provider_attempt(events, owner=True, recurring=True, require_windows_lock=require_windows_lock)
         errors.extend(f"hybrid: {error}" for error in result["errors"])
         if result["pass"]:
             timings["hybrid"] = result["lock_ms"]
@@ -502,6 +550,8 @@ def analyse_every_boot(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--require-windows-lock", action="store_true",
+                        help="Require a fallback lock request absent when Windows reports the password result")
     parser.add_argument("--require-app", action="store_true")
     trials = parser.add_mutually_exclusive_group()
     trials.add_argument("--trial", action="store_true",
@@ -524,6 +574,9 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
+    if args.arso and args.require_windows_lock:
+        parser.error("--require-windows-lock applies to app fallback boots, not --arso")
+    strict = args.require_windows_lock
     if args.trial or args.owner_trial or args.arso or args.fallback or args.every_boot or args.paused_boot:
         if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
             parser.error("Trial verification takes boot logs without other options")
@@ -534,22 +587,24 @@ def main():
                 groups = list(sessions(text))
                 if len(groups) != 1:
                     parser.error("--paused-boot requires one isolated boot per log")
-                reports.append(provider_attempt(groups[0], owner=True, recurring=True, paused=True))
+                reports.append(provider_attempt(groups[0], owner=True, recurring=True, paused=True,
+                                                require_windows_lock=strict))
             elif args.every_boot:
-                reports.append(analyse_every_boot(text))
+                reports.append(analyse_every_boot(text, require_windows_lock=strict))
             elif args.fallback:
-                reports.append(analyse_fallback(text))
+                reports.append(analyse_fallback(text, require_windows_lock=strict))
             elif args.arso:
                 reports.append(analyse_arso(text))
             else:
-                reports.append(analyse_trial(text, owner=args.owner_trial))
+                reports.append(analyse_trial(text, owner=args.owner_trial, require_windows_lock=strict))
         print(json.dumps(reports, indent=2))
         return sys.exit(int(not all(r["pass"] for r in reports)))
     if args.reset and (args.require_hybrid or args.require_app or args.require_vault):
         parser.error("--reset checks only through Explorer startup. Use separate logs for full checks.")
     reports = [item for path in args.logs
                for item in analyse_log(path.read_text(encoding="utf-8", errors="replace"),
-                                       args.require_app, args.require_hybrid, args.require_vault, reset=args.reset)]
+                                       args.require_app, args.require_hybrid, args.require_vault, reset=args.reset,
+                                       require_windows_lock=strict)]
     print(json.dumps(reports, indent=2))
     if not reports or (args.boots is not None and len(reports) != args.boots):
         raise SystemExit("Unexpected boot count")

@@ -1,6 +1,8 @@
 """Synthetic event streams and FAT image checks, with no Windows setup."""
 
 import hashlib
+import io
+import json
 from pathlib import Path
 import struct
 import sys
@@ -11,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import build, compile_lab, media, package_lab, package_manager
 from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
-                          analyse_log, analyse_trial, provider_attempt, sessions)
+                          analyse_log, analyse_trial, main, provider_attempt, sessions)
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -53,6 +55,8 @@ class BootTests(unittest.TestCase):
 
         self.assertTrue(passes(events))
         self.assertFalse(passes(events.replace("Input WTS=7 pid=402", "Input WTS=7 pid=405")))
+        unrelated = events.replace("Input WTS=5 pid=402", "Input WTS=5 pid=405")
+        self.assertFalse(passes(unrelated.replace("Input WTS=7 pid=402", "Input WTS=7 pid=405")))
         self.assertFalse(passes(events.replace("02.190 Input", "02.199 Input")))
         self.assertFalse(passes(events.replace("Gauge WTS=7", "Gauge WTS=8")))
 
@@ -67,7 +71,9 @@ class BootTests(unittest.TestCase):
                                     require_windows_lock=required)["pass"]
 
         self.assertTrue(passes(trace))
-        self.assertTrue(passes(trace.replace("native_absent=1", "native_cleanup=0")))
+        removed = trace.replace("native_absent=1", "native_cleanup=0")
+        self.assertFalse(passes(removed))
+        self.assertTrue(passes(removed, False))
         skipped = trace.replace("native_requested=1", "native_skip=0").replace(result, "")
         self.assertTrue(passes(skipped, False))
         self.assertFalse(passes(skipped))
@@ -76,10 +82,48 @@ class BootTests(unittest.TestCase):
                 (request, ""), (result, ""), (request, request * 2),
                 ("native_requested=1 pid=401", "native_requested=1 pid=999"),
                 ("native_absent=1", "native_cleanup=5"),
-                ("Gauge WTS=7", "Gauge WTS=8"), ("Input held=1", "Input held=0"),
-                ("Input locked=1", "Input timeout=1")]:
+                ("00.018 Trial native", "00.021 Trial native"),
+                ("Gauge WTS=7", "Gauge WTS=8")]:
             self.assertFalse(passes(trace.replace(before, after)), before)
         self.assertFalse(passes(request + trace.replace(request, "")))
+
+    def test_strict_paused_cli_checks_request_and_result(self):
+        prefix, rest = RECURRING.split("12:00:00.040")
+        log = (prefix.replace("12:00:00.", "11:59:08.") + "12:00:00.040" + rest).replace(
+            "12:00:02.199 Input released", "12:00:02.199 Input stall_ms=51000 pid=402\n"
+            "12:00:02.199 Input released")
+        log = log.replace("11:59:08.020", "11:59:08.018 Trial native_requested=1 pid=401\n11:59:08.020")
+
+        def verify(outcome, strict=True):
+            args = ["verify_boots", "--paused-boot", "guest.log"]
+            if strict:
+                args.append("--require-windows-lock")
+            data = log.replace("12:00:00.040", "12:00:00.039 Trial " + outcome + " pid=401\n12:00:00.040")
+            if not outcome:
+                data = log.replace("11:59:08.018 Trial native_requested=1 pid=401\n", "")
+            with patch.object(sys, "argv", args), patch.object(Path, "read_text", return_value=data), \
+                    patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as exit:
+                main()
+            result = json.loads(out.getvalue())[0]
+            self.assertEqual(exit.exception.code, int(not result["pass"]))
+            return result
+
+        self.assertTrue(verify("native_absent=1")["pass"])
+        self.assertFalse(verify("")["pass"])
+        self.assertTrue(verify("", False)["pass"])
+        self.assertFalse(verify("native_cleanup=0")["pass"])
+        self.assertEqual(verify("native_cleanup=0", False)["windows_request"], "removed")
+
+    def test_observer_query_at_release(self):
+        def passes(timing):
+            sample = "12:00:03.000 Gauge n=1 sid=1 user=LabSeat state=1" + timing + "\n"
+            data = RECURRING.replace("12:00:02.201 Gauge", sample + "12:00:03.500 Gauge")
+            return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
+
+        self.assertTrue(passes(" sample=12:00:02.100/12:00:02.101"))
+        self.assertFalse(passes(" sample=12:00:02.200/12:00:02.201"))
+        self.assertFalse(passes(" sample=12:00:02.100/12:00:02.210"))
+        self.assertFalse(passes(""))
 
     def test_long_stall_after_logon_still_needs_lock_before_release(self):
         prefix, rest = RECURRING.split("12:00:02.201")

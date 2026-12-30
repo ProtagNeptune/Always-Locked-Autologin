@@ -10,11 +10,25 @@ The request uses the undocumented `ForceAutoLockOnLogon` value under the 64-bit 
 
 The provider writes a DWORD of 1 only when it finds no value. If it finds an existing value or cannot write, the app continues with its own safeguards.
 
-When Windows reports the password result, the provider checks the value again. It removes a remaining DWORD of 1 only if the key's last write time still matches. This check cannot prevent concurrent changes. A crash, another registry write or an error can leave the value in place. A later sign-in could then lock unexpectedly.
+The provider checks the key's last write time before the write and records it again afterwards. If both attempts to read the new timestamp fail, it immediately tries to undo the write while the value still reads DWORD 1.
+
+The provider checks for a remaining request when Windows reports the password result or starts another sign-in cycle. It removes a remaining DWORD of 1 only if the key's last write time still matches. It also saves the timestamp and process IDs in the automatic session's temporary registry key. After releasing input, the matching helper checks once for a request from a provider process that has exited. It applies the same value and timestamp checks.
+
+These checks cannot prevent concurrent changes. A crash before the provider saves the timestamp, a change to the key or a failed deletion can leave the value behind. A later sign-in could then lock unexpectedly. Uninstall does not delete this machine-wide setting.
 
 The setting does not prove that the screen stayed locked. The input helper checks for a lock notification and a locked session. Its time limit still allows input to return if the lock takes too long. [Security limits](Security.md)
 
+## Checking the logs
+
+For a paused fallback boot, run `./scripts/lab.ps1 verify --paused-boot --require-windows-lock boot.log`. The strict option requires a request and an absent value at the password result. Absence does not prove that Windows acted on the request. The verifier still checks the helper and the independent observer.
+
+Without that option, the verifier accepts older logs without request records. When records exist, it distinguishes an absent value, removal by the provider and a skipped request. The observer now records the start and end of unlocked state queries. A query after input release fails verification. An overlapping query or a late unlocked report without query times makes the result inconclusive.
+
+A pause between the observer's and helper's sign-in notifications can still trigger a late-lock error. Inspect both timelines and repeat an ambiguous run. Do not count it as a pass.
+
 ## QEMU tests
+
+The runs below predate the revised registry cleanup and observer timing. The current build still needs a QEMU run. We have not observed the provider deleting a remaining request in a live guest.
 
 We tested a local account on Windows 11 Home x64 26300.10251. The guest used two test programs in the Run key and the Startup folder. These tests did not use a Microsoft account, a Windows Hello PIN or a physical PC.
 
@@ -49,7 +63,7 @@ We also changed the guest password outside the app. Windows rejected the saved p
 
 ### Long freezes during sign-in
 
-We tested the same v0.2.0 candidate on three fresh copies of the guest with ARSO off. On each boot, we paused the whole VM after password submission, before Windows reported the result. We checked QEMU's pause duration against the helper's timestamps.
+We tested the candidate from `ca3c730` on three fresh copies of the guest with ARSO off. The EXE's SHA-256 was `e5007b9d2ed591def7b7417d689e7a113d177a45e73ab279ae8a8287ac81bc34`. On each boot, we paused the whole VM after password submission, before Windows reported the result. We checked QEMU's pause duration against the helper's timestamps.
 
 | Measured pause | Session at the observer's first sign-in report | Helper's lock check to input release | Observer's lock notification to Explorer start |
 | --- | --- | --- | --- |

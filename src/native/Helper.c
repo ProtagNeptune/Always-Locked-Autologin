@@ -4,10 +4,44 @@
 #include <wtsapi32.h>
 #include "shared.h"
 #include "Scope.h"
+#include "WindowsLock.h"
 DWORD _tls_index;
 static const char *role;
 static DWORD sid;
 static volatile DWORD fired, locked, loggedOff;
+
+// One bounded recovery check after releasing input. Never race a live
+// provider or delay the lock while waiting for registry access.
+static void recoverAbandonedRequest(void)
+{
+    WCHAR path[100];
+    wsprintfW(path, SESSION_FMT, sid);
+    LockReceipt receipt;
+    DWORD size = sizeof(receipt);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, path, LOCK_RECEIPT, RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
+                     NULL, &receipt, &size) || size != sizeof(receipt) ||
+        receipt.helper != GetCurrentProcessId() || !receipt.provider)
+        return;
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, receipt.provider);
+    if (process)
+    {
+        DWORD status = WaitForSingleObject(process, 0);
+        CloseHandle(process);
+        if (status != WAIT_OBJECT_0)
+            return;
+    }
+    else if (GetLastError() != ERROR_INVALID_PARAMETER)
+        return;
+    HKEY key;
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
+    if (rc)
+        record(role, "native_open_error", rc);
+    else
+    {
+        removeWindowsLock(key, &receipt.stamp, role);
+        RegCloseKey(key);
+    }
+}
 
 static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
 {
@@ -157,6 +191,7 @@ void WINAPI WinMainCRTStartup(void)
         }
         record(role, "released", released);
         record(role, "elapsed", GetTickCount() - began);
+        recoverAbandonedRequest();
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
     }

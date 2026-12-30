@@ -52,8 +52,12 @@ class Gauge : ServiceBase
     {
         if ((int)d.Reason == 5)
             sid = d.SessionId;
-        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" +
-                   LabSession.ConsoleUser(d.SessionId) + " state=" + LabSession.State(d.SessionId));
+        string user = LabSession.ConsoleUser(d.SessionId);
+        string start = Bench.Time();
+        int state = LabSession.State(d.SessionId);
+        string end = Bench.Time();
+        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
+                   " state=" + state + ((int)d.Reason == 5 && state == 1 ? " sample=" + start + "/" + end : ""));
     }
 
     static void Arso()
@@ -210,12 +214,15 @@ class Gauge : ServiceBase
 
                 if (timer.ElapsedMilliseconds >= due)
                 {
-                    string line = "Gauge n=" + Bench.Trial() + " sid=" + id +
-                                  " user=" + LabSession.ConsoleUser(id) + " state=" + LabSession.State(id) +
-                                  Apps(id);
+                    string prefix = "Gauge n=" + Bench.Trial() + " sid=" + id + " user=" + LabSession.ConsoleUser(id);
+                    string start = Bench.Time();
+                    int state = LabSession.State(id);
+                    string end = Bench.Time();
+                    string line = prefix + " state=" + state + Apps(id);
                     if (line != prev || timer.ElapsedMilliseconds > beat)
                     {
-                        Bench.Note(line);
+                        // Process enumeration can delay the log timestamp past input release.
+                        Bench.Note(line + (state == 1 ? " sample=" + start + "/" + end : ""));
                         prev = line;
                         beat = timer.ElapsedMilliseconds + 9000;
                     }
