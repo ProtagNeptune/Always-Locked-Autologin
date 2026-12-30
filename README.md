@@ -11,7 +11,7 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 Open the latest EXE from the account that set up automatic sign-in. If the blue button says **Update app**, click it. Leave the password blank and keep the selected Windows update option. You do not need to uninstall first.
 
-After **App updated** appears, the button changes to **Save changes**. Opening the EXE alone does not install an update.
+After **App updated** appears, the button changes to **Save changes**. Opening the EXE alone does not install an update. Keep the new EXE for removal. The v0.1.0 uninstaller cannot remove the new `Notice.exe` file.
 
 | What you see | What to do |
 | --- | --- |

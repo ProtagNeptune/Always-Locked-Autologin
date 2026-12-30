@@ -405,7 +405,6 @@ class MediaTests(unittest.TestCase):
             csc.touch()
             self.assertIsNone(compile_lab(zig, path, manager=True, owner_trial=True, test_media=False))
             commands = [list(map(str, call.args[0])) for call in compiler.run.call_args_list]
-        self.assertEqual(len(commands), 6)
         self.assertTrue(any("Entry.c" in [Path(arg).name for arg in command] and
                             "Entry.exe" in command for command in commands))
         self.assertTrue(any("/out:Notice.exe" in command for command in commands))

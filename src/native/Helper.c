@@ -171,7 +171,7 @@ void WINAPI WinMainCRTStartup(void)
             postLogon = TRUE;
             charged = 0;
         }
-        if (id != 3 && (locked || charged >= (postLogon ? 15000u : 32000u)))
+        if (id != 3 && (locked || charged >= (postLogon ? 15000u : 92000u)))
             break;
         if (now - prev > worst)
             worst = now - prev;

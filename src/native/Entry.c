@@ -60,6 +60,10 @@ void WINAPI WinMainCRTStartup(void)
         ExitProcess(0);
     if (!automaticSession(session))
     {
+        if (GetFileAttributesW(FILE_AT(L"installed")) == INVALID_FILE_ATTRIBUTES ||
+            (GetFileAttributesW(FILE_AT(L"armed")) == INVALID_FILE_ATTRIBUTES &&
+             GetFileAttributesW(FILE_AT(L"paused")) == INVALID_FILE_ATTRIBUTES))
+            ExitProcess(0);
         STARTUPINFOW si = {0};
         PROCESS_INFORMATION pi;
         si.cb = sizeof(si);

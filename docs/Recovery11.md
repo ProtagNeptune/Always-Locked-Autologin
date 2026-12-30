@@ -6,7 +6,7 @@ The fallback still signs in before locking. The changes give Windows more time t
 
 1. **Separate waits before and after sign-in.** The input helper starts a new 25-second wait at sign-in. It no longer spends that time waiting for Windows to accept the password. Each component counts up to one second per check. A long pause consumes less of the wait. The input helper still stops at the next check after five minutes of elapsed time. This limit allows recovery if Windows remains responsive while the helper runs slowly.
 2. **Retry a lock request.** Windows can accept a request before the lock takes effect. Both helpers can retry while the session reports an unlocked state. They stop after a lock notification, sign-out or their time limit.
-3. **Check for an interrupted sign-in.** The service checks whether the process that submitted the password disappeared without reporting a result. It checks again after five seconds of counted time with an empty console before removing the pending marker. This check cannot prove that authentication stopped.
+3. **Keep the lock request active during slow sign-in.** The two lock helpers wait up to 92 counted seconds for sign-in. The input helper still has its own 30-second limit before sign-in. If the provider exits without reporting a result, Windows may still finish signing in. The app keeps the automatic sign-in marker. A manual sign-in in the same session may then lock again.
 4. **Cancel all helpers.** Before sign-in, all three helpers listen for the provider's cancellation signal. This includes a rejected password.
 5. **Start the backup sooner.** The Windows package now uses a native sign-in program. The service wakes on session changes. The update warning runs separately in `Notice.exe`. The app adds this file when you update from v0.1.0.
 
@@ -14,7 +14,7 @@ The fallback still signs in before locking. The changes give Windows more time t
 
 The automated tests cover the Windows package layout and the log verifier. They cannot establish that input stayed blocked during a real sign-in.
 
-We built the Windows package and ran 23 automated tests. In a disposable Windows 11 Home 26300.10251 guest, setup rejected an incorrect password without changing the saved settings. We then enabled every-boot sign-in and turned off Windows restart sign-in for the guest account.
+We ran 23 automated tests. The following QEMU checks used the first v0.1.1 candidate, before the review changes to the lock helpers, session marker and notice. In a disposable Windows 11 Home 26300.10251 guest, setup rejected an incorrect password without changing the saved settings. We then enabled every-boot sign-in and turned off Windows restart sign-in for the guest account.
 
 After Windows reported sign-in, we asked QEMU to pause for 125 seconds. The host logged 127 seconds between stop and resume. The first helper requested a lock before the pause and retried after it. The input helper recorded the lock and released input 18 ms after the independent observer received its lock notification. Explorer started 6.185 seconds after that notification. Both startup probes ran while locked. The test password unlocked the same session.
 
@@ -22,4 +22,4 @@ The test used the Windows build and independent guest probes. The timing include
 
 We then changed the guest password outside the app. Windows rejected the saved password on the next boot. Both lock helpers recorded their exit paths within 20 ms of the rejection report. The input helper reported release 26 ms after that report. The next two samples showed one helper and then none. We selected the Windows password option and signed in manually with the new password.
 
-We have not yet tested the new interrupted-submission cleanup with a terminated sign-in process, an upgrade from v0.1.0 or a failure of both lock helpers in this build.
+We have not yet tested a terminated sign-in process, an upgrade from v0.1.0 or a failure of both lock helpers in this build.

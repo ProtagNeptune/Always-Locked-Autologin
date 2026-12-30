@@ -119,37 +119,6 @@ class Watch : ServiceBase
     static readonly AutoResetEvent changed = new AutoResetEvent(false);
     static long active, previousTick;
     static long start = -1;
-    static int orphanSid, orphanPid;
-    static long orphanSince;
-
-    // Only retire a pending submission after its process has gone and the
-    // console stays empty. An accepted attempt no longer has this value.
-    static void CheckAbandoned(int id, string user)
-    {
-        int pid = id > 0 && user == "empty" && logon != id ? Scope.SubmittingProcess(id) : 0;
-        if (pid == 0) { orphanPid = 0; return; }
-        try
-        {
-            using (var process = Process.GetProcessById(pid))
-                if (!process.HasExited) { orphanPid = 0; return; }
-        }
-        catch (ArgumentException) { } // PID no longer present
-        if (pid != orphanPid || id != orphanSid)
-        {
-            orphanSid = id;
-            orphanPid = pid;
-            orphanSince = active;
-            return;
-        }
-        if (active - orphanSince >= 5000 && LabSession.ConsoleId() == id &&
-            LabSession.ConsoleUser(id) == "empty" && logon != id &&
-            Scope.SubmittingProcess(id) == pid && !Scope.Confirmed(id))
-        {
-            Scope.End(id);
-            orphanPid = 0;
-            Bench.Note("Watch abandoned sid=" + id);
-        }
-    }
     static long lastLogonUtc;
     static long bootRecord;
 
@@ -372,7 +341,6 @@ class Watch : ServiceBase
                     CheckRequest(id, user == "empty", ref verified, ref signedout);
                     if (user == "empty") CheckBackup();
                 }
-                if (n > 0) CheckAbandoned(id, user);
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {
                     // A settings change can restart the watchdog after the

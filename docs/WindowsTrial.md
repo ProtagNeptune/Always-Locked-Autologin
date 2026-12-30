@@ -72,7 +72,7 @@ With **Enable every boot**, a pause keeps your saved password. With **Test on ne
 
 ## Update the app
 
-Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the five installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files.
+Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the five installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files. After updating to v0.1.1, keep the new EXE for removal. The v0.1.0 uninstaller does not recognise `Notice.exe` and can stop before it finishes. If that happens, run **Uninstall** again with the v0.1.1 EXE.
 
 An interrupted update can leave a temporary `.new` file beside an installed component. **Update app** removes these temporary copies even when all five installed files already match.
 
