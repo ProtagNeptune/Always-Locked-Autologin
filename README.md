@@ -9,9 +9,13 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
 
+The [v0.2.1 test plan](tests/qemu/Suite.md#continuous-lock-goal-for-v021) describes how we will check for an unlocked desktop, unwanted input and unexpected locks after a crash. The warning above still applies.
+
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## How do I update the app?
+
+The version at the top right identifies the EXE you opened. The installed files may still be from an earlier release.
 
 Open the latest EXE from the account that set up automatic sign-in. If the blue button says **Update app**, click it. Leave the password blank and keep the selected Windows update option. You do not need to uninstall first.
 
