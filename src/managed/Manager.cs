@@ -20,7 +20,7 @@ internal sealed class Manager : Form
     bool busy, confirming, installed, canTest;
 #if OWNER_TRIAL
     readonly Button disable = new Button();
-    bool keepPassword;
+    bool keepPassword, appUpdate;
 #endif
 
     [STAThread]
@@ -141,7 +141,7 @@ internal sealed class Manager : Form
         installed = GuestSetup.Installed();
 #if OWNER_TRIAL
         Controls["lab"].Text = "WINDOWS   /   Sign-in options";
-        disable.Visible = keepPassword = false;
+        disable.Visible = keepPassword = appUpdate = false;
         canTest = false;
 #else
         Controls["lab"].Text = "QEMU TEST   /   Windows 11 Home";
@@ -289,6 +289,13 @@ internal sealed class Manager : Form
             var user = OwnerTrial.Current();
             if (installed)
             {
+                if (GuestSetup.LegacyTrial())
+                {
+                    state.Text = "Upgrade from an earlier trial";
+                    state.ForeColor = warning;
+                    help.Text = "Choose Uninstall first. Then open this EXE again, enter your Windows password and choose a sign-in mode.";
+                    return;
+                }
                 if (!GuestSetup.Complete() || GuestSetup.AccountSid() != user.Sid)
                     throw new InvalidOperationException("Only a complete installation for the signed-in account can be edited. Uninstall is still available.");
                 int launch = GuestSetup.SignInMode();
@@ -302,11 +309,23 @@ internal sealed class Manager : Form
                 using (var svc = new ServiceController("BenchWatch"))
                     running = svc.Status == ServiceControllerStatus.Running;
                 active = running && GuestSetup.CanKeepPassword();
-                if (active)
+                appUpdate = active && GuestSetup.NeedsUpdate();
+                if (appUpdate) Controls["lab"].Text = "WINDOWS   /   App update";
+                if (active && !RestartSignOn.HistoryEnabled())
+                {
+                    state.Text = "Windows sign-in log is off";
+                    state.ForeColor = warning;
+                    help.Text = appUpdate
+                        ? "Choose Update app to turn the log back on. Leave the password blank to keep your saved password."
+                        : "The app cannot verify restart sign-in. Choose Save changes to turn the log back on and keep your saved password.";
+                }
+                else if (active)
                 {
                     state.Text = "Enabled on every boot";
                     state.ForeColor = Color.FromArgb(15, 113, 75);
-                    help.Text = "Leave the password blank to save the update setting. Disable removes the saved password and turns off Windows restart sign-in.";
+                    help.Text = appUpdate
+                        ? "Choose Update app to install this copy. Leave the fields as they are to keep your password and settings. No uninstall needed."
+                        : "Leave the password blank to save the update setting. Disable removes the saved password and turns off Windows restart sign-in.";
                 }
                 else if (pending && running)
                 {
@@ -359,7 +378,8 @@ internal sealed class Manager : Form
             return;
         }
         Controls["accountLabel"].Text = "Signed-in Windows account";
-        field.Text = active ? "&Windows password  (optional for Save changes, never a PIN)" :
+        field.Text = appUpdate ? "&Windows password  (leave blank to keep it, never a PIN)" :
+                     active ? "&Windows password  (optional for Save changes, never a PIN)" :
                               "&Windows password  (never enter a Windows Hello PIN)";
         Controls["accountLabel"].Visible = accounts.Visible = password.Visible = field.Visible = true;
         Controls["updateLabel"].Visible = updates.Visible = true;
@@ -370,7 +390,7 @@ internal sealed class Manager : Form
         secondary.Text = "Test on next boot";
         secondary.Visible = secondary.Enabled = canTest = true;
         primary.BackColor = blue;
-        primary.Text = active ? "Save changes" : "Enable every boot";
+        primary.Text = appUpdate ? "Update app" : active ? "Save changes" : "Enable every boot";
         primary.Visible = primary.Enabled = true;
     }
 #endif
@@ -435,13 +455,16 @@ internal sealed class Manager : Form
         if (Recovery.SafeMode) return;
         var account = (GuestAccount)accounts.SelectedItem;
         var mode = (UpdateMode)updates.SelectedIndex;
+        string success = null;
 #if OWNER_TRIAL
         if (!canTest || account == null) return;
+        if (appUpdate && !once) success = "App updated. Windows password verified and saved.";
         if (!once && keepPassword && password.TextLength == 0)
         {
-            Run("Saving the update setting...", delegate {
+            Run(appUpdate ? "Updating the app..." : "Saving the update setting...", delegate {
                 GuestSetup.Enable(account, null, mode, false);
-            }, "Update setting saved. Your saved password is unchanged.");
+            }, appUpdate ? "App updated. Settings saved. Your saved password is unchanged." :
+                           "Update setting saved. Your saved password is unchanged.");
             return;
         }
 #endif
@@ -455,7 +478,7 @@ internal sealed class Manager : Form
         }
         Run("Checking the password and configuring the service...", delegate {
             using (secret) GuestSetup.Enable(account, secret, mode, once);
-        });
+        }, success);
     }
 
     void Run(string progress, Action action, string success = null)

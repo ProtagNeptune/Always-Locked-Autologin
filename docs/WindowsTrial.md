@@ -6,11 +6,21 @@ The project targets Windows PCs. We run the tests in [disposable QEMU guests](..
 
 ## What to check first
 
-- **Windows.** This build targets native x64 Windows 10 version 1511 or later and Windows 11 with .NET Framework 4.x. The version check is a minimum requirement. See the [tested configuration](#tested-configuration) below.
+- **Windows.** This build targets native x64 Windows 10 version 1709 or later and Windows 11 with .NET Framework 4.x. Setup checks the processor architecture with [IsWow64Process2](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2). See the [tested configuration](#tested-configuration) below.
 - **Account.** Use the active console session. Windows must resolve your account to a local user and accept its password for interactive sign-in. Setup checks that your session, the elevated process and the verified password all identify the same user. It refuses to select another administrator during elevation.
 - **Microsoft accounts.** A linked account can have a local Windows name. Seeing that name in setup does not prove that the password will work at boot. We have not tried this with a Microsoft account. If Windows rejects the password, stop. Repeated attempts can lock the account.
 - **Recovery.** Keep the EXE on a local disk. Make sure you know the account password. Safe Mode requires a way to sign in as an administrator before you can open the uninstaller. A separate recovery administrator is useful if the main account becomes inaccessible.
 - **Exposure.** The app's fallback starts an unlocked session. Input blocking can end early and a person nearby may see the screen. A Windows administrator can recover the saved password. Read [Security limits](Security.md).
+
+## Removal and Windows settings
+
+If removal stops, Windows restart sign-in can stay on even after the app deletes its password. If you recognise an unrelated file in the private folder, move it to a safe place. Leave files you do not recognise alone. Open the EXE again and choose **Uninstall**. [Recovery test results](UpgradeTests.md#recovery-checks)
+
+A retry uses the original account identifier when it is still available. This also covers a previous release that removed the service before it could turn off Windows restart sign-in.
+
+Windows can refuse a setting change even after the app has removed its files. If the warning says the app is gone, check the named setting in Windows Settings or Event Viewer. Automatic removal can show this warning only if a console session can receive it.
+
+If a paused trial cannot delete its password, the service tries again the next time it starts while the trial remains paused. The trial stays inactive.
 
 ## Build
 
@@ -56,11 +66,23 @@ Open the latest EXE from the account that set up automatic sign-in. Under **Afte
 | Continue automatically | Keeps trying on new Windows versions, including untested builds. |
 | Uninstall on version change | Removes the app and saved password without another prompt when the service starts after a build or revision change. |
 
-These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause keeps your saved password and leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
+These choices control the app. If the app cannot verify the version or setting, it skips automatic sign-in. A pause leaves your Windows restart sign-in setting alone. If Windows prepared ARSO for the update, Windows can still sign you in and lock the session. A later boot without ARSO requires manual sign-in while the app stays paused.
 
-With **Enabled on every boot**, choose **Save changes**. Leave the password blank to keep it. Enter the current Windows password to replace the saved copy. Saving also updates the installed components, including the desktop warning. Opening the EXE alone leaves the installation unchanged.
+With **Enable every boot**, a pause keeps your saved password. With **Test on next boot**, the service ends a paused trial and tries to delete the password. The app checks both the event number and UTC time of the boot when you scheduled the trial. A reused event number alone cannot confirm that boot.
 
-The first save on the previous every-boot release updates the service and sign-in provider. It moves the encrypted file from the old installation folder to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). This move requires both locations to be on the same volume. Keep the new EXE for removal. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
+## Update the app
+
+Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the four installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files.
+
+An interrupted update can leave a temporary `.new` file beside an installed component. **Update app** removes these temporary copies even when all four installed files already match.
+
+Choose **Update app** to install this copy. The app keeps the saved password if you leave the field blank. Enter your current Windows password to replace it. The button also saves your selected Windows update option. After a successful update, look for **App updated** and **Save changes**.
+
+If automatic sign-in is off, updating does not start on its own. Set up a new trial or enable every boot when you want to use the app again. For **Upgrade from an earlier trial**, uninstall first and set up again with the latest EXE. Safe Mode still offers removal only.
+
+If the earlier version stored your encrypted password in the installation folder, **Update app** moves it to [the private folder in ProgramData](Security.md#where-the-windows-app-saves-the-password). Both folders must be on the same volume. Keep the new EXE for removal.
+
+If the manager says the update disabled automatic sign-in, enter your Windows password and choose **Enable every boot** to set it up again. If you already uninstalled the previous version, choose your update setting during setup and enter your password again.
 
 To switch modes, enter the current Windows password and choose **Test on next boot** or **Enable every boot**. After a pause, check compatibility before enabling the app again. Enabling records the current Windows version for future comparisons.
 

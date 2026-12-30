@@ -67,7 +67,8 @@ void WINAPI WinMainCRTStartup(void)
         ExitProcess(6);
     }
     // Before sign-in the provider can cancel. After sign-in wait for a lock
-    // notification and a locked state. Keep the 30 s limit on either path.
+    // notification and a locked state. A long scheduling gap can otherwise
+    // consume the entire input timeout before Windows delivers logon.
     if (id == 4)
     {
         if (!exists(L"service.ok") || inputDesk() != 0)
@@ -87,17 +88,29 @@ void WINAPI WinMainCRTStartup(void)
         if (!held)
             ExitProcess(8);
         mark(L"input.ok");
-        BOOL cancelled = FALSE;
-        while (GetTickCount() - began < 30000)
+        BOOL cancelled = FALSE, timedOut = FALSE;
+        DWORD previous = began, charged = 0;
+        for (;;)
         {
             MSG msg;
-            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            for (int i = 0; i < 64 && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE); ++i)
                 DispatchMessageW(&msg);
+            // Count the last gap even if the lock arrived during a pause.
+            DWORD now = GetTickCount(), gap = now - previous;
+            previous = now;
+            charged += gap > 1000 ? 1000 : gap;
             if (loggedOff)
                 break;
             if (locked && flags() == 0)
             {
                 record(role, "locked", 1);
+                break;
+            }
+            // Charge at most one second per poll. Even repeated stalls
+            // cannot extend the deadline past 90 s of elapsed time.
+            if (charged >= 30000 || now - began >= 90000)
+            {
+                timedOut = TRUE;
                 break;
             }
             DWORD count = fired ? 0 : 1;
@@ -112,8 +125,10 @@ void WINAPI WinMainCRTStartup(void)
         CloseHandle(cancel);
         if (cancelled)
             record(role, "cancelled", 1);
-        else if (!locked && !loggedOff)
+        else if (timedOut)
             record(role, "timeout", 1);
+        if (previous - began > charged)
+            record(role, "stall_ms", previous - began - charged);
         record(role, "released", released);
         record(role, "elapsed", GetTickCount() - began);
         WTSUnRegisterSessionNotification(win);

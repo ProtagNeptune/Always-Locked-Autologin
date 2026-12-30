@@ -386,7 +386,7 @@ internal static class GuestSetup
 #if OWNER_TRIAL
         if (UsesProgramData() && Directory.Exists(LabVault.Folder))
         {
-            LabVault.CheckFolder(LabVault.Folder);
+            LabVault.PrepareForRemoval();
             File.Delete(LabVault.Store + ".new");
             File.Delete(LabVault.Store);
         }
@@ -476,26 +476,62 @@ internal static class GuestSetup
             return key == null ? 0 : (key.GetValue("ArsoEvent") as int? ?? 0);
     }
 
+    internal static bool LegacyTrial()
+    {
+        string version = File.ReadAllText(Root + "owner");
+        return version == OldOwner || version == "One-boot owner trial 2";
+    }
+
+    static bool ModuleMatches(string name, Stream source)
+    {
+        string target = Root + name;
+        Require((File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0,
+                "The installation path changed. Uninstall before continuing.");
+        using (var hash = SHA256.Create())
+        using (var file = File.OpenRead(target))
+            return Convert.ToBase64String(hash.ComputeHash(file)) ==
+                   Convert.ToBase64String(hash.ComputeHash(source));
+    }
+
+    // Compare the files in the EXE the user opened. No network or version ordering.
+    internal static bool NeedsUpdate()
+    {
+        if (!UsesProgramData()) return true;
+        foreach (string name in Modules)
+            using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+                if (!ModuleMatches(name, source) || File.Exists(Root + name + ".new")) return true;
+        return false;
+    }
+
     // Upgrade the service and provider together while disarmed.
     static void RefreshModule(string name)
     {
         string target = Root + name;
         using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
-        using (var hash = SHA256.Create())
         {
-            Require((File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0,
-                    "The installation path changed. Uninstall before continuing.");
-            using (var file = File.OpenRead(target))
-                if (Convert.ToBase64String(hash.ComputeHash(file)) ==
-                    Convert.ToBase64String(hash.ComputeHash(source))) return;
-            source.Position = 0;
+            bool matches = ModuleMatches(name, source);
             string staged = target + ".new";
-            using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))
+            File.Delete(staged);
+            if (matches) return;
+            source.Position = 0;
+            try
             {
-                source.CopyTo(file);
-                file.Flush(true);
+                using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))
+                {
+                    source.CopyTo(file);
+                    file.Flush(true);
+                }
+                // The desktop notice can still be running from Entry.exe.
+                // Keep the old image under a unique name until Windows lets it go.
+                string retired = RetiredName();
+                try { File.Replace(staged, target, retired); }
+                catch
+                {
+                    if (!File.Exists(target) && File.Exists(retired)) File.Move(retired, target);
+                    throw;
+                }
+                DeleteModule(retired);
             }
-            try { File.Replace(staged, target, null); }
             finally { File.Delete(staged); }
         }
     }
@@ -520,16 +556,33 @@ internal static class GuestSetup
                 RestartSignOn.BeginBoot(key, boot, occupied);
                 return;
             }
-            if (mode != 1 ||
-                (key.GetValue("TrialBoot") as long?) == boot) return;
+            if (mode != 1 || Compatibility.ScheduledHere(key)) return;
             int change = RestartSignOn.Change(key);
             if (!occupied && change == 0) return;
-            key.SetValue("SignInMode", 2);
-            key.SetValue("ArsoEvent", change);
-            key.Flush();
-            File.Delete(Root + "armed");
-            Forget();
+            EndTrial(key, change);
         }
+    }
+
+    internal static void ExpirePausedTrial()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(Lab, true))
+        {
+            if (key == null) return;
+            var mode = key.GetValue("SignInMode") as int?;
+            if (mode == 1) EndTrial(key, RestartSignOn.Change(key));
+            // EndTrial commits the spent state before deleting the password.
+            // A previous deletion may have failed. Never rearm the trial.
+            else if (mode == 2) Forget();
+        }
+    }
+
+    static void EndTrial(RegistryKey key, int change)
+    {
+        key.SetValue("SignInMode", 2);
+        key.SetValue("ArsoEvent", change);
+        key.Flush();
+        File.Delete(Root + "armed");
+        Forget();
     }
 #endif
 
@@ -566,6 +619,7 @@ internal static class GuestSetup
             if (!fresh)
             {
                 RefreshModule("Watch.exe");
+                RefreshModule("Helper.exe");
                 RefreshModule("LabView.dll");
                 if (!UsesProgramData()) UpgradeStore(keep);
                 RefreshModule("Entry.exe");
@@ -588,8 +642,19 @@ internal static class GuestSetup
 #else
                 if (fresh) lab.SetValue("EntryHash", EntryHash());
 #endif
-                if (once) lab.SetValue("TrialBoot", Compatibility.LastBoot(), RegistryValueKind.QWord);
-                else lab.DeleteValue("TrialBoot", false);
+                if (once)
+                {
+                    long boot = Compatibility.LastBoot();
+                    lab.SetValue("TrialBoot", boot, RegistryValueKind.QWord);
+#if OWNER_TRIAL
+                    lab.SetValue("TrialBootUtc", Compatibility.BootTime(boot), RegistryValueKind.QWord);
+#endif
+                }
+                else
+                {
+                    lab.DeleteValue("TrialBoot", false);
+                    lab.DeleteValue("TrialBootUtc", false);
+                }
                 // 0 recurring, 1 pending trial, 2 spent.
                 lab.SetValue("SignInMode", once ? 1 : 0);
                 using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
@@ -651,6 +716,7 @@ internal static class GuestSetup
         using (var lab = Registry.LocalMachine.OpenSubKey(Lab, true))
         {
             lab.DeleteValue("TrialBoot", false);
+            lab.DeleteValue("TrialBootUtc", false);
             lab.DeleteValue("SignInMode", false);
             lab.Flush();
         }
@@ -658,6 +724,11 @@ internal static class GuestSetup
 #if OWNER_TRIAL
         RestartSignOn.SetEnabled(AccountSid(), false);
 #endif
+    }
+
+    static string RecoverySid()
+    {
+        return Marked("recovery.sid") ? File.ReadAllText(Root + "recovery.sid", Encoding.Unicode) : AccountSid();
     }
 
     static string Restore(bool service)
@@ -681,7 +752,7 @@ internal static class GuestSetup
         Forget();
         Registry.LocalMachine.DeleteSubKeyTree(Provider, false);
         Registry.LocalMachine.DeleteSubKeyTree(Com, false);
-        string sid = Marked("recovery.sid") ? File.ReadAllText(Root + "recovery.sid", Encoding.Unicode) : AccountSid();
+        string sid = RecoverySid();
         string user = Recovery.ResolveLocalUser(sid);
         if (user != null && ReadScript(user) == Script) SetScript(user, "");
         // Only older installations created a share. Never remove a later,
@@ -722,18 +793,28 @@ internal static class GuestSetup
 
     internal static void Remove() { Remove(false); }
 
+    internal sealed class RemovedWithWarning : InvalidOperationException
+    {
+        internal RemovedWithWarning(string message) : base(message) {}
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool MoveFileEx(string from, string to, int flags);
 
     // An in-use service image or provider can stay mapped until sign-out.
     // Queue only its unique, retired name so reinstalling is safe.
+    static string RetiredName()
+    {
+        return Path.Combine(Path.GetDirectoryName(Root.TrimEnd('\\')),
+                            "ArsoLab-" + Guid.NewGuid().ToString("N") + ".old");
+    }
+
     static void DeleteModule(string file)
     {
         try { File.Delete(file); return; }
         catch (IOException) {}
         catch (UnauthorizedAccessException) {}
-        string retired = Path.Combine(Path.GetDirectoryName(Root.TrimEnd('\\')),
-                                      "ArsoLab-" + Guid.NewGuid().ToString("N") + ".old");
+        string retired = RetiredName();
         File.Move(file, retired);
         if (!MoveFileEx(retired, null, 4))
         {
@@ -754,14 +835,18 @@ internal static class GuestSetup
         File.Delete(Root + "installed");
         string sid = Marked("journal") ? Restore(service) : null;
 #if OWNER_TRIAL
+        // Previous releases could finish Restore before the data folder was
+        // removed. An explicit retry still targets the original account.
+        if (!rollback && sid == null && (Marked("recovery.sid") || Marked("TestSid")))
+            sid = RecoverySid();
         if (UsesProgramData() && Directory.Exists(LabVault.Folder))
         {
-            LabVault.CheckFolder(LabVault.Folder);
+            LabVault.PrepareForRemoval();
             Directory.Delete(LabVault.Folder);
         }
         File.Delete(Root + "owner.new");
         // Failure to change a Windows preference must never block removal.
-        bool preferenceFailed = false, logFailed = false;
+        bool preferenceFailed = !rollback && sid == null, logFailed = false;
         if (!rollback && sid != null)
         {
             try { RestartSignOn.SetEnabled(sid, false); }
@@ -771,30 +856,43 @@ internal static class GuestSetup
         {
             try { RestartSignOn.SetHistoryEnabled(false); }
             catch (Exception) { logFailed = true; }
-            File.Delete(Root + RestoreLog);
+            if (!logFailed) File.Delete(Root + RestoreLog);
         }
 #endif
         foreach (string name in Modules) DeleteModule(Root + name);
 #if OWNER_TRIAL
-        File.Delete(Root + "Watch.exe.new");
-        File.Delete(Root + "Entry.exe.new");
-        File.Delete(Root + "LabView.dll.new");
+        foreach (string name in Modules) File.Delete(Root + name + ".new");
 #endif
         foreach (string name in UndoPolicies) File.Delete(Root + name);
         for (int i = 0; i < Folders.Length; ++i) File.Delete(Root + "folder" + i);
-        foreach (string name in new[] { "TestSid", "recovery.sid", "case.1", "provider.log", "trace.log", "paused" })
+        foreach (string name in new[] { "case.1", "provider.log", "trace.log", "paused" })
             File.Delete(Root + name);
         if (Directory.Exists(Root + "Store")) Directory.Delete(Root + "Store");
-        Require(Directory.GetFileSystemEntries(Root).Length == 1, "Unrecognized files remain in the installation folder.");
+        // Retain the recovery identity through any failure above, including
+        // an unrelated file that stops removal of our directory.
+        foreach (string path in Directory.GetFileSystemEntries(Root))
+        {
+#if OWNER_TRIAL
+            if (logFailed && Path.GetFileName(path) == RestoreLog) continue;
+#endif
+            string name = Path.GetFileName(path);
+            Require(name == "owner" || name == "TestSid" || name == "recovery.sid",
+                    "Unrecognized files remain in the installation folder.");
+        }
+        File.Delete(Root + "TestSid");
+        File.Delete(Root + "recovery.sid");
+#if OWNER_TRIAL
+        if (logFailed) File.Delete(Root + RestoreLog);
+#endif
         File.Delete(Root + "owner");
         Directory.Delete(Root);
 #if OWNER_TRIAL
         if (logFailed)
-            throw new InvalidOperationException(preferenceFailed
+            throw new RemovedWithWarning(preferenceFailed
                 ? "Removed. Check restart sign-in and the LSA Operational log. Windows could not restore both settings."
                 : "Removed. Windows could not turn the LSA Operational log back off. Check Event Viewer.");
         if (preferenceFailed)
-            throw new InvalidOperationException("Uninstalled. Turn off restart sign-in in Windows Settings for the original account.");
+            throw new RemovedWithWarning("Uninstalled. Turn off restart sign-in in Windows Settings for the original account.");
 #endif
     }
 }

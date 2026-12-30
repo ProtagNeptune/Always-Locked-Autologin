@@ -7,6 +7,20 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **The app's fallback signs in before it locks.** The desktop can be visible and input can resume during that gap. This is experimental software. We run installation and sign-in tests in disposable QEMU virtual machines.
 
+## How do I update the app?
+
+Open the latest EXE from the account that set up automatic sign-in. If the blue button says **Update app**, click it. Leave the password blank and keep the selected Windows update option. You do not need to uninstall first.
+
+After **App updated** appears, the button changes to **Save changes**. Opening the EXE alone does not install an update.
+
+| What you see | What to do |
+| --- | --- |
+| **Save changes** | The installed files already match this EXE. You can close it. |
+| **Automatic sign-in paused** | Check why it paused. To resume, enter your Windows password and choose **Enable every boot**. |
+| **Upgrade from an earlier trial** | Choose **Uninstall**, then open the new EXE and set up sign-in again. |
+
+[How the app checks for different files](docs/WindowsTrial.md#update-the-app)
+
 ## What can I do with the app?
 
 The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\windows\Always Locked Autologin.exe`. You can keep the same desktop shortcut when you rebuild.
@@ -14,11 +28,11 @@ The [Windows build](docs/WindowsTrial.md#build) saves the app at `artifacts\wind
 Open the EXE as the signed-in administrator. Enter your Windows password, choose what happens after a Windows update and select a sign-in mode.
 
 - **Enable every boot** keeps the encrypted password until you disable or uninstall the app. The app can sign you in once each time Windows starts.
-- **Test on next boot** gives the app one boot to try. It then tries to delete the saved password, even if Windows handled sign-in.
+- **Test on next boot** gives the app one boot to try. It tries to delete the saved password even if Windows handles sign-in. This also applies when an update pauses the trial.
 - **Save changes** lets you change the update setting without entering your password again. To replace the saved password, enter your current Windows password before saving.
 - **Disable** removes the saved password and turns off Windows restart sign-in for your account. The app stays installed.
 
-The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
+The app checks the **LSA Operational** event log to see whether Windows prepared automatic sign-in. Setup turns this log on if needed. If you turn it off later, the app skips sign-in. In every-boot mode, **Save changes** or **Update app** turns it back on. Uninstall turns it back off if setup turned it on. [How the app uses the log](docs/WindowsTrial.md#the-windows-sign-in-log)
 
 Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It leaves your Startup folder alone.
 
@@ -31,11 +45,11 @@ Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It lea
 | After the one-boot trial ends | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |
 | After uninstall | The app turns off ARSO for your account. You sign in manually | Windows controls sign-in |
 
-**Uninstall turns off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator.
+**Uninstall asks Windows to turn off ARSO for your account even if it was already on before setup.** Open the EXE and choose **Uninstall**. Safe Mode offers only removal. You must still be able to sign in as an administrator. [If removal stops or Windows keeps a setting](docs/WindowsTrial.md#removal-and-windows-settings)
 
 ## How do I keep automatic sign-in after minor updates?
 
-Under **After a Windows update**, choose **Pause on major build changes**. During setup, enter your Windows password and click **Enable every boot**. If the screen already says **Enabled on every boot**, leave the password blank and click **Save changes**.
+Under **After a Windows update**, choose **Pause on major build changes**. During setup, enter your Windows password and click **Enable every boot**. If the screen already says **Enabled on every boot**, leave the password blank. Click **Save changes** or **Update app**, whichever appears.
 
 The app compares the number before the dot. For example, it keeps working from `26300.9457` to `26300.10251`. It pauses if `26300` changes.
 
@@ -43,15 +57,13 @@ The app compares the number before the dot. For example, it keeps working from `
 
 **What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
 
-**Already enabled on every boot?** Open the latest EXE, keep your update choice, leave the password blank and click **Save changes** to update the installed components.
-
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 
 ## Where is my password saved?
 
 Windows encrypts the password and saves it in `%ProgramData%\Always Locked Autologin\seat.bin`. Explorer normally hides ProgramData. Windows file permissions restrict access to the encrypted file to SYSTEM. A local administrator can still recover the password.
 
-**Disable** deletes the password. **Uninstall** also removes the app's data folder. [How password storage works](docs/Security.md#where-the-windows-app-saves-the-password)
+**Disable** deletes the password. **Uninstall** also removes the app's data folder. If [removal stops](docs/UpgradeTests.md#recovery-checks), Windows restart sign-in can stay on until you finish uninstalling. [How password storage works](docs/Security.md#where-the-windows-app-saves-the-password)
 
 ## Does a planned restart use Windows' own automatic sign-in?
 
@@ -63,17 +75,25 @@ The [Windows update and recovery tests](docs/UpdateTests.md) cover an actual upd
 
 ## What happens when Windows starts?
 
-We tested [**Enable every boot** on Windows 11 Home 26300.10251 in QEMU](docs/WindowsTrial.md#every-boot-and-manual-arso-opt-out). Windows handled the first restart. Then we turned off ARSO in Windows Settings and kept the same installation for the rest of the test.
+We tested **Enable every boot** on Windows 11 Home 26300.10251 in QEMU. The [revised build](docs/UpgradeTests.md#follow-up-checks) signed in and locked on all ten normal boots. Both startup programs reported a locked session on nine boots. On the first boot we restarted Windows before the second program reported.
+
+The table shows examples from the [earlier build](docs/UpgradeTests.md). The times measure the interval from sign-in to lock.
 
 | How Windows started | Who handled sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
-| Planned restart with ARSO | Windows | Windows handled the lock | Already locked at first check |
-| Same restart with ARSO switched off | The app | Yes | Locked after 1.06 s |
-| Restart after a simulated crash | The app | Yes | Locked after 0.96 s |
-| Power on after a full shutdown | The app | Yes | Locked after 1.18 s |
-| Power on with Fast Startup | The app | Yes | Locked after 2.00 s |
+| Prepared restart with ARSO | Windows | Windows handled the lock | Locked at first check |
+| Restart with ARSO off after a simulated minor update | The app | Yes | Locked after 2.69 s |
+| Restart after a simulated crash | The app | Yes | Locked after 1.33 s |
+| Power on after a full shutdown | The app | Yes | Locked after 1.26 s |
+| Power on with Fast Startup | The app | Yes | Locked after 3.78 s |
 
-**Both startup probes ran while Windows was locked on all five boots.** Each time measures one run from sign-in to lock. The app left the Windows switch off. Uninstall removed the saved password.
+Both test programs started while Windows was locked in all five examples.
+
+**[Ten normal boots on the earlier build](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
+
+In the follow-up tests, the app kept working when Windows dropped the old event. The input helper also waited for the lock through a separate [VM pause](docs/UpgradeTests.md#pausing-qemu-during-sign-in). **Update app** removed a leftover temporary file even when the installed files already matched.
+
+### Earlier tests
 
 - In the [one-boot tests](docs/WindowsTrial.md#windows-trial-with-arso), Windows handled both the Start menu restart and `shutdown /g`. A simulated crash with the trial ready used the fallback. A crash [after the trial ended](docs/TrialTests.md) led to manual sign-in.
 - In a [separate test with automatic sign-in on every boot](docs/TrialTests.md#t3-code-and-windows-hello), T3 Code opened once from the user's Startup folder while Windows was locked. A Windows Hello PIN unlocked the same session.
@@ -84,7 +104,9 @@ We tested [**Enable every boot** on Windows 11 Home 26300.10251 in QEMU](docs/Wi
 
 **We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
-One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or 30 seconds pass.
+One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [timeout](docs/Security.md#input-and-recovery) is normally 30 seconds. Long pauses can extend it to 90 seconds.
+
+**A long pause can leave input available before Windows locks.** After a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |

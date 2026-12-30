@@ -16,6 +16,14 @@ With **Enable every boot**, the service saves the latest Kernel-Boot record numb
 
 A fresh preparation or reported failure makes the service skip that boot. Restarting the service keeps the same decision. The app keeps the encrypted password for later boots. The next boot can use the fallback if the LSA record has stayed the same. The service checks the records again before the provider reads the password and before it submits the password.
 
+Windows can discard old records as the log fills. In every-boot mode the service also saves a newer LSA record when one is available. If the earlier preparation disappears, three checks must pass before the app can sign in.
+
+1. The oldest remaining record must have a higher number than the missing preparation.
+2. The service must still find the newer record with the same event number, record ID and UTC timestamp.
+3. No later record may report a preparation or failure. One query checks both conditions by asking Windows for the latest matching record.
+
+The service keeps both record identities for that boot. It repeats the checks before loading the password and before submitting it. Loss of the newer record at either check stops the attempt. Only a later boot can use the empty history as its starting point. A one-boot trial always skips sign-in if its saved preparation disappears.
+
 This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the app's attempt. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
 
 ### What the app does when Windows has not prepared sign-in
@@ -37,7 +45,7 @@ Windows still creates an unlocked session. A background process can run before E
 
 ## Input and recovery
 
-The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out or after a 30-second timeout.
+The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out. The usual timeout is 30 seconds. Each gap between checks counts for at most one second towards that timeout. A pause can extend the wait. Once 90 seconds have elapsed, the helper releases input as soon as it runs its next check.
 
 Before sign-in, the helper also waits for a cancellation signal. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
 
@@ -51,7 +59,7 @@ Before each reply, the service checks the script assignment, both copies of the 
 
 ## One-boot trial
 
-The manager saves the latest Kernel-Boot event 27 record number when it schedules the trial. A trial requires a full or Fast Startup boot whose preceding boot record matches the saved number. Missing or inconsistent evidence prevents submission. This relies on the event history Windows supplies. It cannot count a reset that Windows did not record.
+The manager saves the record number and UTC time of the latest Kernel-Boot event 27 when it schedules the trial. On a full or Fast Startup boot, the preceding boot record must match both values. The current record must have a higher number and a later time. Missing or inconsistent evidence prevents submission. This relies on the event history Windows supplies. It cannot count a reset that Windows did not record.
 
 The provider first claims the ordinary per-boot attempt. It then changes the trial setting from pending to spent, flushes the registry key and removes the activation file. It requires all three operations before checking the service or reading the password. A spent trial cannot offer another sign-in. This also applies after a password rejection or timeout.
 

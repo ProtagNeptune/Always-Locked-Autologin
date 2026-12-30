@@ -43,9 +43,9 @@ internal static class OwnerTrial
             throw new InvalidOperationException("Safe Mode allows removal only.");
         var version = Compatibility.Current();
         ushort machine, native;
-        if (version == null || version.Major < 10586 ||
+        if (version == null || version.Major < 16299 ||
             !IsWow64Process2(new IntPtr(-1), out machine, out native) || native != 0x8664 || machine != 0)
-            throw new InvalidOperationException("Setup needs native x64 Windows 10 (1511 or later) or Windows 11.");
+            throw new InvalidOperationException("Setup needs native x64 Windows 10 (1709 or later) or Windows 11.");
         // The backup logon script passes the quoted path to cmd.exe.
         if (Bench.Root.Length > 210 || Array.Exists(Bench.Root.ToCharArray(),
                 c => c > 127 || c == '%' || c == '!'))

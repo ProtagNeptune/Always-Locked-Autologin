@@ -16,7 +16,7 @@ Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#b
 
 For a prepared restart, use a fresh overlay from `ownerprep`. Run `trial.ps1 ownerarsopause`, enter the disposable guest password and choose **Enable every boot**. The fixture selects **Pause on major build changes**, changes only the saved build number and requests a restart with `shutdown /g`.
 
-To test an existing installation, include the Windows EXE from `e853a75` as `Prior.exe` and run `trial.ps1 ownerarsopause -UpgradeNotice`. The fixture installs that release first. It saves the same settings in the new manager with the password box empty. It checks the logon helper hash, password file timestamp and ARSO preference before the restart.
+To test an existing installation, include the Windows EXE from `e853a75` as `Prior.exe` and run `trial.ps1 ownerarsopause -UpgradeNotice`. The fixture installs that release first. It chooses **Update app** in the new manager with the password field empty. It checks the confirmation, **Save changes** button, all four installed files, password file timestamp and ARSO preference before the restart.
 
 Check for a new LSA 320 record and both startup probes running while locked. Check that the lock screen and password prompt are clear. Unlock and check the desktop warning and its 🥸 icon. Press Enter, close the warning with **X**, then lock and unlock again to check for duplicates.
 
@@ -182,3 +182,15 @@ Run this last on the disposable guest. Save the successful boot logs first. Sign
 Check the new boot separately. Look for `Trial vault_ready=0` and `Trial cancelled=1` from the same provider process. Wait at least 30 seconds. The console should stay empty with no input block, no credential submission and no automatic session. Then sign in manually as `LabSeat` and check for `Entry route=manual`. The usual log checker expects automatic sign-in, so this control needs a separate check.
 
 After testing, stop the guest and discard the writable disk, firmware copy and private test media.
+
+### Trial, upgrade and removal checks
+
+These checks need a fresh disposable Windows guest for each case. See the [Windows 11 Home results](../../docs/UpgradeTests.md) for the observed behaviour and the remaining limitations.
+
+1. Choose **Test on next boot**. Check the saved boot number and UTC time against the latest Kernel-Boot event 27. Change just the saved time in the guest. The app must skip its password on the next boot.
+2. Run `trial.ps1 ownerplan -PauseTrial` to simulate a build change. After a prepared restart, unlock and check the warning. Run `trial.ps1 ownerremove -PauseTrial` to check that the trial ended and the encrypted password is gone. Repeat with `ownerarsopause` and check that the recurring password remains.
+3. With the previous version installed, leave the desktop warning open. Resume on the new version and check the four installed files against the manager resources. Repeat with a leftover `Helper.exe.new` in the installation folder.
+4. Add a read permission for the guest administrator to the private folder. Check **Disable** and **Uninstall** separately. Confirm that each removes the encrypted password. Repeat removal in Safe Mode. Check that removal refuses redirected folders.
+5. Put an unrelated file in the private folder. Check that uninstall preserves it. Move the file out and retry. Verify that the original account has opted out of Windows restart sign-in.
+6. Repeat step 5 with the previous EXE for the first removal and the new EXE for the retry. Check the original account preference again.
+7. Hold the trial password file open without delete sharing during the first pause. Release the handle and restart the service. Check that the file disappears and the trial stays inactive.

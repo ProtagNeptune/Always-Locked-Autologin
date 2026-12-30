@@ -10,6 +10,7 @@ using Microsoft.Win32;
 internal static class RestartSignOn
 {
     const string Log = "Microsoft-Windows-LSA/Operational";
+    const string Preparations = "*[System[EventID=320 or EventID=322]]";
     const string Accounts = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\";
 
     // The Settings switch is per account. An administrator removing the
@@ -51,10 +52,14 @@ internal static class RestartSignOn
     // failed preparation (322) both rule out a second attempt by this app.
     internal static string Checkpoint()
     {
+        return Record(Preparations, true);
+    }
+
+    static string Record(string filter, bool reverse)
+    {
         if (!HistoryEnabled())
             throw new InvalidOperationException("Windows restart sign-in history is unavailable.");
-        var q = new EventLogQuery(Log, PathType.LogName, "*[System[EventID=320 or EventID=322]]")
-            { ReverseDirection = true };
+        var q = new EventLogQuery(Log, PathType.LogName, filter) { ReverseDirection = reverse };
         using (var reader = new EventLogReader(q))
         using (var last = reader.ReadEvent())
         {
@@ -91,10 +96,75 @@ internal static class RestartSignOn
     // the boot event's UTC time and persist the decision with that pair.
     const string History = "RecurringBoot";
 
+    // Save a second, more recent record from the same channel alongside
+    // the ARSO event. Read it first so it cannot cover a later preparation.
+    // Old installations have only the ARSO event and get no rollover exception.
+    static string RecurringCheckpoint()
+    {
+        string tail = Record("*", true);
+        string current = Checkpoint();
+        return current == "empty" || tail == current ? current : current + "|" + tail;
+    }
+
+    static long RecordNumber(string record)
+    {
+        string[] fields = record.Split('/');
+        long id, ticks;
+        return fields.Length == 3 &&
+            Int64.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0 &&
+            Int64.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out ticks) && ticks > 0
+            ? id : 0;
+    }
+
+    // Keep the proof in the same registry write as the boot decision.
+    // Only a later, distinct boot can use the new empty baseline.
+    const string Rolled = "rolled:";
+
+    internal static int DecideBoot(string previous, string current, Func<string, bool, string> read,
+                                   out string checkpoint)
+    {
+        if (previous.StartsWith(Rolled, StringComparison.Ordinal)) previous = "empty";
+        int decision = CompareRecurring(previous, current, read);
+        checkpoint = decision == 0 && current == "empty" && previous != "empty"
+            ? Rolled + previous : current;
+        return decision;
+    }
+
+    internal static int CompareRecurring(string saved, string current, Func<string, bool, string> read)
+    {
+        if (saved.StartsWith(Rolled, StringComparison.Ordinal))
+        {
+            // Even the original preparation reappearing contradicts the rollover.
+            if (current != "empty") return -1;
+            saved = saved.Substring(Rolled.Length);
+            if (saved.Split('|')[0] == "empty") return -1;
+        }
+        string[] prior = saved.Split('|');
+        int decision = Compare(prior[0], current.Split('|')[0]);
+        if (decision != -1 || prior.Length != 2 || current != "empty") return decision;
+
+        // A circular log can discard the old preparation between service
+        // startup and submission. Require a retained, identical later event
+        // and a log whose oldest record has advanced past the preparation.
+        // Recheck for new preparations after establishing continuity.
+        long old = RecordNumber(prior[0]), anchor = RecordNumber(prior[1]);
+        if ((!prior[0].StartsWith("320/", StringComparison.Ordinal) &&
+             !prior[0].StartsWith("322/", StringComparison.Ordinal)) ||
+            old == 0 || anchor <= old || RecordNumber(read("*", false)) <= old) return -1;
+        // Ask for the newest of the witness and all preparations together.
+        // A clear must not look like a successful empty preparation query.
+        string filter = "*[System[EventRecordID=" + anchor.ToString(CultureInfo.InvariantCulture) +
+                        " or EventID=320 or EventID=322]]";
+        string latest = read(filter, true);
+        if (latest.StartsWith("320/", StringComparison.Ordinal)) return 320;
+        if (latest.StartsWith("322/", StringComparison.Ordinal)) return 322;
+        return latest == prior[1] ? 0 : -1;
+    }
+
     internal static void Initialise(RegistryKey key)
     {
         long boot = Compatibility.LastBoot();
-        Save(key, boot, Compatibility.BootTime(boot), Checkpoint(), -1);
+        Save(key, boot, Compatibility.BootTime(boot), RecurringCheckpoint(), -1);
     }
 
     static void Save(RegistryKey key, long boot, long ticks, string checkpoint, int decision)
@@ -116,8 +186,8 @@ internal static class RestartSignOn
             throw new InvalidDataException("Cannot verify the previous boot.");
         if (ticks > previousTicks)
         {
-            string current = Checkpoint();
-            int decision = Compare(saved[1], current);
+            string current;
+            int decision = DecideBoot(saved[1], RecurringCheckpoint(), Record, out current);
             if (occupied && decision == 0) decision = -1;
             Save(key, boot, ticks, current, decision);
             if (!occupied && decision == 0) return;
@@ -136,6 +206,6 @@ internal static class RestartSignOn
         return key.GetValue("TrialBoot") == null && saved != null && saved.Length == 4 &&
                saved[0] == boot.ToString(CultureInfo.InvariantCulture) &&
                saved[3] == ticks.ToString(CultureInfo.InvariantCulture) &&
-               saved[2] == "0" && saved[1] == Checkpoint();
+               saved[2] == "0" && CompareRecurring(saved[1], Checkpoint(), Record) == 0;
     }
 }
