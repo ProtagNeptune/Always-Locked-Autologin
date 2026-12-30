@@ -57,15 +57,13 @@ The app compares the number before the dot. For example, it keeps working from `
 
 **What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
 
-See the [trial, upgrade and removal checks](tests/qemu/README.md#trial-upgrade-and-removal-checks) for the changes under review. The earlier QEMU results below cover the previous build.
-
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 
 ## Where is my password saved?
 
 Windows encrypts the password and saves it in `%ProgramData%\Always Locked Autologin\seat.bin`. Explorer normally hides ProgramData. Windows file permissions restrict access to the encrypted file to SYSTEM. A local administrator can still recover the password.
 
-**Disable** deletes the password. **Uninstall** also removes the app's data folder. [How password storage works](docs/Security.md#where-the-windows-app-saves-the-password)
+**Disable** deletes the password. **Uninstall** also removes the app's data folder. If [removal stops](docs/UpgradeTests.md#recovery-checks), Windows restart sign-in can stay on until you finish uninstalling. [How password storage works](docs/Security.md#where-the-windows-app-saves-the-password)
 
 ## Does a planned restart use Windows' own automatic sign-in?
 
@@ -77,17 +75,21 @@ The [Windows update and recovery tests](docs/UpdateTests.md) cover an actual upd
 
 ## What happens when Windows starts?
 
-We tested [**Enable every boot** on Windows 11 Home 26300.10251 in QEMU](docs/WindowsTrial.md#every-boot-and-manual-arso-opt-out). Windows handled the first restart. Then we turned off ARSO in Windows Settings and kept the same installation for the rest of the test.
+We tested **Enable every boot** on Windows 11 Home 26300.10251 in QEMU. The table shows one example of each boot type from the [latest tests](docs/UpgradeTests.md). The times measure the interval from sign-in to lock.
 
 | How Windows started | Who handled sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
-| Planned restart with ARSO | Windows | Windows handled the lock | Already locked at first check |
-| Same restart with ARSO switched off | The app | Yes | Locked after 1.06 s |
-| Restart after a simulated crash | The app | Yes | Locked after 0.96 s |
-| Power on after a full shutdown | The app | Yes | Locked after 1.18 s |
-| Power on with Fast Startup | The app | Yes | Locked after 2.00 s |
+| Prepared restart with ARSO | Windows | Windows handled the lock | Locked at first check |
+| Restart with ARSO off after a simulated minor update | The app | Yes | Locked after 2.69 s |
+| Restart after a simulated crash | The app | Yes | Locked after 1.33 s |
+| Power on after a full shutdown | The app | Yes | Locked after 1.26 s |
+| Power on with Fast Startup | The app | Yes | Locked after 3.78 s |
 
-**Both startup probes ran while Windows was locked on all five boots.** Each time measures one run from sign-in to lock. The app left the Windows switch off. Uninstall removed the saved password.
+Both test programs started while Windows was locked in all five examples.
+
+**[Ten normal boots](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
+
+### Earlier tests
 
 - In the [one-boot tests](docs/WindowsTrial.md#windows-trial-with-arso), Windows handled both the Start menu restart and `shutdown /g`. A simulated crash with the trial ready used the fallback. A crash [after the trial ended](docs/TrialTests.md) led to manual sign-in.
 - In a [separate test with automatic sign-in on every boot](docs/TrialTests.md#t3-code-and-windows-hello), T3 Code opened once from the user's Startup folder while Windows was locked. A Windows Hello PIN unlocked the same session.

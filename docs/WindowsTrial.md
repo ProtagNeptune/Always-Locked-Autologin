@@ -14,7 +14,9 @@ The project targets Windows PCs. We run the tests in [disposable QEMU guests](..
 
 ## Removal and Windows settings
 
-If removal stops, open the EXE again and choose **Uninstall**. A retry uses the original account identifier when it is still available. This also covers a previous release that removed the service before it could turn off Windows restart sign-in.
+If removal stops, Windows restart sign-in can stay on even after the app deletes its password. If you recognise an unrelated file in the private folder, move it to a safe place. Leave files you do not recognise alone. Open the EXE again and choose **Uninstall**. [Recovery test results](UpgradeTests.md#recovery-checks)
+
+A retry uses the original account identifier when it is still available. This also covers a previous release that removed the service before it could turn off Windows restart sign-in.
 
 Windows can refuse a setting change even after the app has removed its files. If the warning says the app is gone, check the named setting in Windows Settings or Event Viewer. Automatic removal can show this warning only if a console session can receive it.
 

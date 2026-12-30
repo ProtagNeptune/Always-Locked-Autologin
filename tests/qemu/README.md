@@ -185,7 +185,7 @@ After testing, stop the guest and discard the writable disk, firmware copy and p
 
 ### Trial, upgrade and removal checks
 
-These checks need a fresh disposable Windows guest for each case. They describe the expected results for this revision. Earlier QEMU results do not cover these changes.
+These checks need a fresh disposable Windows guest for each case. See the [Windows 11 Home results](../../docs/UpgradeTests.md) for the observed behaviour and the remaining limitations.
 
 1. Choose **Test on next boot**. Check the saved boot number and UTC time against the latest Kernel-Boot event 27. Change just the saved time in the guest. The app must skip its password on the next boot.
 2. Run `trial.ps1 ownerplan -PauseTrial` to simulate a build change. After a prepared restart, unlock and check the warning. Run `trial.ps1 ownerremove -PauseTrial` to check that the trial ended and the encrypted password is gone. Repeat with `ownerarsopause` and check that the recurring password remains.
