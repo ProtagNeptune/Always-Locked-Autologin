@@ -81,6 +81,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     libs = ["-lkernel32", "-luser32", "-ladvapi32"]
     if owner_trial:
         cc.append("-DOWNER_TRIAL")
+        run(*cc, NATIVE / "Entry.c", "-o", "Entry.exe", "-Wl,--entry,WinMainCRTStartup",
+            *libs, "-lwtsapi32")
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
         *libs, "-lwtsapi32", "-ldwmapi")
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
@@ -88,7 +90,7 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
     profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs", MANAGED / "RestartSignOn.cs"]
                if owner_trial else [])
-    components = ["Watch", "Entry"]
+    components = ["Watch", "Notice" if owner_trial else "Entry"]
     if test_media:
         run(*cs, *(["/define:OWNER_TRIAL"] if owner_trial else []),
             "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
@@ -101,7 +103,7 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
                  MANAGED / "Recovery.cs", *profile] if name == "Watch" else []
         if name == "Gauge":
             extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
-        if name == "Entry" and owner_trial:
+        if name == "Notice":
             extra = ["/platform:x64", "/define:OWNER_TRIAL", "/r:System.Windows.Forms.dll",
                      "/r:System.Drawing.dll", "/win32icon:" + str(MANAGED / "DisguisedFace.ico"),
                      MANAGED / "DesktopNotice.cs", MANAGED / "Compatibility.cs", MANAGED / "RestartSignOn.cs"]
@@ -112,6 +114,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
     if not manager:
         return package_lab(work)
     embedded = ("Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll")
+    if owner_trial:
+        embedded += ("Notice.exe",)
     run(*cs, "/platform:x64", "/out:Manager.exe", "/r:System.ServiceProcess.dll",
         "/r:System.Management.dll", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
         "/win32manifest:" + str(MANAGED / "Manager.manifest"),

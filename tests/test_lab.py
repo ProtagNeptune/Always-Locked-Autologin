@@ -41,6 +41,21 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_long_stall_after_logon_still_needs_lock_before_release(self):
+        prefix, rest = RECURRING.split("12:00:02.201")
+        prefix = prefix.replace("12:00:00.", "11:58:00.").replace("12:00:01.", "11:58:01.")
+        trace = (prefix + "12:00:02.201" + rest).replace(
+            "12:00:02.199 Input released", "12:00:02.199 Input stall_ms=119000 pid=402\n"
+            "12:00:02.199 Input released")
+
+        def verify(log):
+            return provider_attempt(next(sessions(log)), owner=True, recurring=True, paused=True)
+
+        self.assertTrue(verify(trace)["pass"])
+        self.assertTrue(verify(trace)["stall_after_logon"])
+        self.assertFalse(verify(trace.replace("02.199 Input released", "02.100 Input released"))["pass"])
+        self.assertFalse(verify(trace.replace("119000", "51000"))["pass"])
+
     def test_paused_boot_needs_a_matching_stall_before_logon(self):
         prefix, rest = RECURRING.split("12:00:00.040")
         trace = (prefix.replace("12:00:00.", "11:59:08.") + "12:00:00.040" + rest).replace(
@@ -54,6 +69,11 @@ class BootTests(unittest.TestCase):
         self.assertFalse(passes(trace, paused=False))
         self.assertFalse(passes(trace.replace("51000 pid=402", "51000 pid=403")))
         self.assertFalse(passes(trace.replace("11:59:08.", "11:58:08.")))
+        # A long pause must account for the extra elapsed time on the same helper.
+        longer = trace.replace("11:59:08.", "11:57:55.").replace("51000 pid=", "124000 pid=")
+        self.assertTrue(passes(longer))
+        self.assertFalse(passes(longer.replace("11:57:55.", "11:55:00.")
+                                .replace("124000 pid=", "299000 pid=")))
         self.assertFalse(passes(trace.replace("11:59:08.020", "12:00:00.020")))
         self.assertFalse(passes(trace.replace("Input released=1", "Input timeout=1")))
 
@@ -385,13 +405,16 @@ class MediaTests(unittest.TestCase):
             csc.touch()
             self.assertIsNone(compile_lab(zig, path, manager=True, owner_trial=True, test_media=False))
             commands = [list(map(str, call.args[0])) for call in compiler.run.call_args_list]
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 6)
+        self.assertTrue(any("Entry.c" in [Path(arg).name for arg in command] and
+                            "Entry.exe" in command for command in commands))
+        self.assertTrue(any("/out:Notice.exe" in command for command in commands))
         for command in commands:
             self.assertIn("-DOWNER_TRIAL" if command[0] == str(zig) else "/define:OWNER_TRIAL", command)
             self.assertFalse(any(Path(arg).name in ("Gauge.cs", "check.cs", "Exercises.cs", "trial.ps1")
                                  for arg in command))
         resources = [arg.split(",")[-1] for arg in commands[-1] if arg.startswith("/resource:")]
-        self.assertCountEqual(resources, ["Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll",
+        self.assertCountEqual(resources, ["Helper.exe", "Watch.exe", "Entry.exe", "LabView.dll", "Notice.exe",
                                           "FluentEmoji.LICENSE.txt"])
         icons = [Path(arg.split(":", 1)[1]) for arg in commands[-1] if arg.startswith("/win32icon:")]
         self.assertEqual(len(icons), 1)

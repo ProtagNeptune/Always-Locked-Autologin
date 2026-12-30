@@ -66,6 +66,9 @@ void WINAPI WinMainCRTStartup(void)
         record(role, "register_error", GetLastError());
         ExitProcess(6);
     }
+    HANDLE cancel = OpenEventW(SYNCHRONIZE, FALSE, INPUT_CANCEL_EVENT);
+    if (!cancel)
+        ExitProcess(9);
     // Before sign-in the provider can cancel. After sign-in wait for a lock
     // notification and a locked state. A long scheduling gap can otherwise
     // consume the entire input timeout before Windows delivers logon.
@@ -76,12 +79,6 @@ void WINAPI WinMainCRTStartup(void)
             record(role, "wrong_desktop", 1);
             ExitProcess(7);
         }
-        HANDLE cancel = OpenEventW(SYNCHRONIZE, FALSE, INPUT_CANCEL_EVENT);
-        if (!cancel)
-        {
-            record(role, "cancel_open_error", GetLastError());
-            ExitProcess(9);
-        }
         DWORD began = GetTickCount();
         BOOL held = BlockInput(TRUE);
         record(role, "held", held);
@@ -89,7 +86,8 @@ void WINAPI WinMainCRTStartup(void)
             ExitProcess(8);
         mark(L"input.ok");
         BOOL cancelled = FALSE, timedOut = FALSE;
-        DWORD previous = began, charged = 0;
+        DWORD previous = began, charged = 0, stalled = 0;
+        BOOL postLogon = FALSE, armed = FALSE;
         for (;;)
         {
             MSG msg;
@@ -99,6 +97,8 @@ void WINAPI WinMainCRTStartup(void)
             DWORD now = GetTickCount(), gap = now - previous;
             previous = now;
             charged += gap > 1000 ? 1000 : gap;
+            if (gap > 1000)
+                stalled += gap - 1000;
             if (loggedOff)
                 break;
             if (locked && flags() == 0)
@@ -106,9 +106,26 @@ void WINAPI WinMainCRTStartup(void)
                 record(role, "locked", 1);
                 break;
             }
-            // Charge at most one second per poll. Even repeated stalls
-            // cannot extend the deadline past 90 s of elapsed time.
-            if (charged >= 30000 || now - began >= 90000)
+            if (!fired && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0)
+            {
+                cancelled = TRUE;
+                break;
+            }
+            if (!fired && automaticSession(sid))
+                armed = TRUE;
+            else if (!fired && armed)
+            {
+                cancelled = TRUE;
+                break;
+            }
+            if (fired && !postLogon)
+            {
+                postLogon = TRUE;
+                charged = 0;
+            }
+            // Budget each phase separately. A slow helper does not prove that
+            // the entire OS froze, so keep an absolute recovery deadline.
+            if (charged >= (postLogon ? 25000u : 30000u) || now - began >= 300000)
             {
                 timedOut = TRUE;
                 break;
@@ -127,8 +144,8 @@ void WINAPI WinMainCRTStartup(void)
             record(role, "cancelled", 1);
         else if (timedOut)
             record(role, "timeout", 1);
-        if (previous - began > charged)
-            record(role, "stall_ms", previous - began - charged);
+        if (stalled)
+            record(role, "stall_ms", stalled);
         record(role, "released", released);
         record(role, "elapsed", GetTickCount() - began);
         WTSUnRegisterSessionNotification(win);
@@ -137,13 +154,25 @@ void WINAPI WinMainCRTStartup(void)
     record(role, "ready", c);
     mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
-    BOOL sent = FALSE;
-    while (GetTickCount() - start < 92000)
+    DWORD charged = 0, lastTry = 0;
+    BOOL postLogon = FALSE, standby = FALSE;
+    while (GetTickCount() - start < 300000)
     {
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
             DispatchMessageW(&msg);
         DWORD now = GetTickCount();
+        DWORD step = now - prev;
+        charged += step > 1000 ? 1000 : step;
+        if (loggedOff || (!fired && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0))
+            break;
+        if (fired && !postLogon)
+        {
+            postLogon = TRUE;
+            charged = 0;
+        }
+        if (id != 3 && (locked || charged >= (postLogon ? 15000u : 32000u)))
+            break;
         if (now - prev > worst)
             worst = now - prev;
         prev = now;
@@ -175,15 +204,22 @@ void WINAPI WinMainCRTStartup(void)
         }
         else if (fired)
         {
-            if (!sent && !automaticSession(sid))
+            if (!automaticSession(sid))
             {
                 record(role, "manual_sid", sid);
                 break;
             }
-            if (!sent && (id == 1 || now - fired > 240))
+            // An accepted request is not confirmation. Allow a second
+            // request if the same automatic session still needs a lock.
+            if ((id == 1 || now - fired > 240) && (!lastTry || now - lastTry >= 1000))
             {
-                sent = TRUE;
-                if (!exists(L"lock.sent") && flags() == 1)
+                lastTry = now;
+                if (id == 2 && !standby && exists(L"lock.sent"))
+                {
+                    standby = TRUE;
+                    record(role, "standby", 1);
+                }
+                else if (flags() == 1)
                 {
                     record(role, "desk", inputDesk());
                     BOOL ok = LockWorkStation();
@@ -191,13 +227,9 @@ void WINAPI WinMainCRTStartup(void)
                     if (ok)
                         mark(L"lock.sent");
                 }
-                else
-                    record(role, "standby", 1);
             }
-            if (now - fired > 8500)
-                break;
         }
-        MsgWaitForMultipleObjects(0, NULL, FALSE, now - start < 18000 ? 5 : 28, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(fired ? 0 : 1, &cancel, FALSE, now - start < 18000 ? 5 : 28, QS_ALLINPUT);
     }
     record(role, "finalgap", worst);
     WTSUnRegisterSessionNotification(win);

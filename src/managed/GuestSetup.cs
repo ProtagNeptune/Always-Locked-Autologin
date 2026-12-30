@@ -54,7 +54,11 @@ internal static class GuestSetup
     static readonly string[] Policies = LabPolicies;
     static readonly string[] UndoPolicies = LabPolicies;
 #endif
-    static readonly string[] Modules = { "Watch.exe", "Entry.exe", "Helper.exe", "LabView.dll" };
+    static readonly string[] Modules = { "Watch.exe", "Entry.exe", "Helper.exe", "LabView.dll",
+#if OWNER_TRIAL
+        "Notice.exe",
+#endif
+    };
     static readonly string Repl = Path.Combine(Environment.SystemDirectory, "Repl");
     static readonly string[] Folders = { Repl, Repl + @"\Imports", Repl + @"\Import",
                                         Repl + @"\Imports\Scripts", Repl + @"\Import\Scripts" };
@@ -241,7 +245,7 @@ internal static class GuestSetup
             editable |= marker == Previous;
 #endif
             return editable && Marked("installed") && Marked("journal") && Marked("TestSid") &&
-                   Array.TrueForAll(Modules, Marked) &&
+                   Array.TrueForAll(Modules, name => name == "Notice.exe" || Marked(name)) &&
                    HasKey(@"SYSTEM\CurrentControlSet\Services\" + Service) && BackupReady();
         }
         catch (Exception) { return false; } // Leave removal available after damage.
@@ -485,6 +489,8 @@ internal static class GuestSetup
     static bool ModuleMatches(string name, Stream source)
     {
         string target = Root + name;
+        // Versions before the native backup had no separate notice.
+        if (name == "Notice.exe" && !File.Exists(target)) return false;
         Require((File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0,
                 "The installation path changed. Uninstall before continuing.");
         using (var hash = SHA256.Create())
@@ -521,7 +527,12 @@ internal static class GuestSetup
                     source.CopyTo(file);
                     file.Flush(true);
                 }
-                // The desktop notice can still be running from Entry.exe.
+                if (name == "Notice.exe" && !File.Exists(target))
+                {
+                    File.Move(staged, target);
+                    return;
+                }
+                // The desktop notice can still be running.
                 // Keep the old image under a unique name until Windows lets it go.
                 string retired = RetiredName();
                 try { File.Replace(staged, target, retired); }
@@ -622,6 +633,7 @@ internal static class GuestSetup
                 RefreshModule("Helper.exe");
                 RefreshModule("LabView.dll");
                 if (!UsesProgramData()) UpgradeStore(keep);
+                RefreshModule("Notice.exe");
                 RefreshModule("Entry.exe");
             }
 #endif

@@ -643,6 +643,8 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
             && !DeleteFileW(FILE_AT(L"armed")))
             record("Trial", "pause_error", GetLastError());
     }
+    else
+        acceptedAttempt();
     record("Trial", "status", (DWORD)a);
     finishInputAttempt(FALSE);
     return S_OK;

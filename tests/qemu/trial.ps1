@@ -536,7 +536,7 @@ try {
             Check-Enabled
             Require ($ui['primary'].Text -eq 'Save changes' -and
                      $ui['feedback'].Text -like 'App updated*') 'Missing upgrade confirmation'
-            foreach ($module in 'Watch.exe','Entry.exe','Helper.exe','LabView.dll') {
+            foreach ($module in 'Watch.exe','Entry.exe','Helper.exe','LabView.dll','Notice.exe') {
                 $resource=$assembly.GetManifestResourceStream($module)
                 $hash=[Security.Cryptography.SHA256]::Create()
                 try {
