@@ -1,6 +1,7 @@
 """Replay a synthetic controller run without a VM, input or credentials."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -58,6 +59,36 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_pre_unlock_evidence_survives_replay(self):
+        sample = "12:00:47.002 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:00:47.000/12:00:47.001\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            prefix = paused(125)
+            path.write_text(prefix + sample)
+            self.assertTrue(suite.check(root, "pause125", record=True))
+            self.assertTrue(suite.check(root, "pause125", replay=True))
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            path.write_text(prefix + sample + UNLOCK)
+            self.assertEqual(suite.check(root, "pause125", replay=True), [])
+            self.assertEqual(suite.check(root, "unlock125", replay=True), [])
+            path.write_text(prefix.replace("First ready", "First error") + UNLOCK)
+            self.assertTrue(suite.check(root, "pause125", replay=True))
+
+    def test_fresh_reset_and_session_boundaries(self):
+        parts = dict(captures())
+        text = "".join(parts[s] for s in ("owneralways", "native", "owneroff", "reset"))
+        self.assertTrue(suite.check_main(text.replace("record=88", "absent"), "reset"))
+        stale = text.replace(parts["reset"], "Boot event=41 record=88\n" + parts["reset"])
+        self.assertTrue(suite.check_main(stale, "reset"))
+        other = "12:00:00.001 Gauge WTS=6 sid=9 user=other state=1\n"
+        self.assertEqual(suite.locked(other + FALLBACK), [])
+        self.assertTrue(suite.locked(other.replace("sid=9", "sid=1") + FALLBACK))
+        rejected = parts["rejection"].replace("native_result_absent=1", "native_cleanup=0")
+        self.assertEqual(suite.rejection(rejected, False), [])
+        self.assertTrue(suite.rejection(rejected.replace("native_cleanup=0", "native_cleanup=5"), False))
+
     def test_shared_disk_and_recovery(self):
         main = ""
         for step, evidence in captures():

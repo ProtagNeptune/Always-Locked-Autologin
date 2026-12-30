@@ -1,5 +1,6 @@
 """Plan or replay serial evidence for one disposable QEMU guest at a time."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -13,6 +14,9 @@ PROFILES = ("quick", "standard", "full")
 # These need separate observations. Never award a pass from normal boot traces.
 REVIEWS = ("timeout310", "provider-exit", "both-helpers", "safe-mode",
            "major-change", "between-logon-and-lock")
+# The next controller action asks for an unlock or a manual sign-in.
+CHECKPOINTS = {"reset-trial", "native", "reset", "cold", "hybrid", "rejection",
+               "pause95", "pause125", "pause240"}
 
 
 def plan(profile):
@@ -26,15 +30,16 @@ def plan(profile):
     return steps
 
 
-def locked(boot, *, native=False, trial=False, pause=0, unlock=False):
+def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False):
     """Check before asking for input and again after the operator unlocks."""
     errors = []
     events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
     if native:
         v.check_native_boot(boot, errors)
     else:
-        result = v.provider_attempt(events, owner=True, recurring=not trial,
-                                    paused=bool(pause), require_windows_lock=True)
+        # Quick already validates the trial attempt in analyse_fallback.
+        result = trial_report if trial_report is not None else v.provider_attempt(
+            events, owner=True, recurring=True, paused=bool(pause), require_windows_lock=True)
         errors.extend(result["errors"])
         for role in ("First", "Second"):
             if len(re.findall(rf" {role} ready=1 pid=\d+", boot)) != 1:
@@ -50,14 +55,19 @@ def locked(boot, *, native=False, trial=False, pause=0, unlock=False):
     if not sid or len(set(sid)) != 1:
         return errors + ["expected one locked console with Explorer"]
     sid = sid[0]
-    window = re.split(r"Gauge WTS=(?:6|8) ", boot, maxsplit=1)[0]
-    if not trial and re.findall(r" VAULT sid=(\d+) read=(\w+) write=(\w+)", window) != [(sid, "denied", "denied")]:
+    boundary = rf"Gauge WTS=(?:6|8) sid={sid}\b"
+    window = re.split(boundary, boot, maxsplit=1)[0]
+    if trial_report is None and re.findall(r" VAULT sid=(\d+) read=(\w+) write=(\w+)", window) != [(sid, "denied", "denied")]:
         errors.append("expected read and write denials before unlock")
     if unlock:
-        if re.findall(r"Gauge WTS=8 sid=(\d+) user=LabSeat state=1\b", boot) != [sid]:
+        notices = re.findall(rf"Gauge WTS=([68]) sid={sid}\b", boot)
+        if (not notices or notices[0] != "8" or notices.count("8") != 1 or
+                not re.search(rf"Gauge WTS=8 sid={sid} user=LabSeat state=1\b", boot)):
             errors.append("expected manual unlock of the same session")
-    elif re.search(r"Gauge WTS=(?:6|8) ", boot):
+    elif re.search(boundary, boot):
         errors.append("premature unlock or logoff")
+    elif native and re.search(rf"Gauge n=1 sid={sid} user=LabSeat state=1 .*?explorer=", boot):
+        errors.append("unlocked Explorer before manual unlock")
     return errors
 
 
@@ -73,8 +83,8 @@ def rejection(boot, recovered):
     if checks != [(key, "1", pid) for key in ("watch_ok", "vault_ready", "watch_ok")]:
         errors.append("missing provider checks on rejected sign-in")
     steps = re.findall(r"Trial (native_\w+|submitted|status)=(\d+) pid=(\d+)", boot)
-    if (steps[:3] != [("native_requested", "1", pid), ("submitted", "1", pid),
-                      ("native_result_absent", "1", pid)] or len(steps) != 4 or
+    if (len(steps) != 4 or steps[:2] != [("native_requested", "1", pid), ("submitted", "1", pid)] or
+            steps[2] not in (("native_result_absent", "1", pid), ("native_cleanup", "0", pid)) or
             steps[3] not in [("status", str(code), pid) for code in (0xC000006D, 0xC000006A)]):
         errors.append("expected password rejection and registry cleanup")
     trace = re.findall(r"Input (held|cancelled|release_begin|released|timeout)=(\d+) pid=(\d+)", boot)
@@ -113,8 +123,8 @@ def check_main(text, step):
     if len(boots) == 1:
         return errors
     if quick:
-        errors.extend(v.analyse_fallback(text, require_windows_lock=True)["errors"])
-        return errors + locked(boots[1], trial=True, unlock=step == "unlock-trial")
+        report = v.analyse_fallback(text, require_windows_lock=True)
+        return errors + locked(boots[1], trial_report=report, unlock=step == "unlock-trial")
 
     for i, label in enumerate(("native", "off", "reset", "cold", "hybrid"), 1):
         if i >= len(boots):
@@ -130,8 +140,8 @@ def check_main(text, step):
             errors.append("unexpected restart preparation after opt-out")
     if len(boots) >= 3 and "QA PASS owneroff" not in boots[1]:
         errors.append("missing opt-out")
-    if len(boots) >= 4 and "Boot event=41 " not in boots[3]:
-        errors.append("missing unexpected shutdown")
+    if len(boots) >= 4 and not v.fresh_reset(boots[2], boots[3]):
+        errors.append("missing fresh unexpected shutdown record")
     for marker, index in (("ownerpower", 3), ("ownerhybrid", 4)):
         if (step == marker or len(boots) > index + 1) and "QA PASS " + marker not in boots[index]:
             errors.append("missing " + marker)
@@ -143,21 +153,41 @@ def check_main(text, step):
     return errors
 
 
-def check(folder, step):
+def check(folder, step, *, record=False, replay=False):
     freeze = re.fullmatch(r"(pause|unlock)(\d+)", step)
     stem = "pause" + freeze[2] if freeze else "main"
     path = folder / (stem + ".log")
     if not path.is_file():
         return ["waiting for " + path.name]
-    text = path.read_text(encoding="utf-8", errors="replace")
+    data = path.read_bytes()
+    checkpoint = folder / (step + ".checkpoint")
+    if replay and step in CHECKPOINTS:
+        # Validate precisely the bytes observed before the controller
+        # requested input. A later WTS unlock cannot excuse an earlier poll.
+        if not checkpoint.is_file():
+            return ["missing pre-input checkpoint"]
+        saved = re.fullmatch(rb"([0-9]{1,18}) ([a-f0-9]{64})", checkpoint.read_bytes())
+        if not saved or not 0 < int(saved[1]) <= len(data):
+            return ["invalid checkpoint length"]
+        data = data[:int(saved[1])]
+        if hashlib.sha256(data).hexdigest().encode() != saved[2]:
+            return ["capture changed before checkpoint"]
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
     if "QA FAIL" in text:
         return ["guest fixture failed"]
-    if not freeze:
-        return check_main(text, step)
-    boots = FIRMWARE.split(text)[1:]
-    if len(boots) != 1:
-        return ["expected one isolated pause boot"]
-    return locked(boots[0], pause=int(freeze[2]), unlock=freeze[1] == "unlock")
+    if freeze:
+        boots = FIRMWARE.split(text)[1:]
+        if len(boots) != 1:
+            return ["expected one isolated pause boot"]
+        errors = locked(boots[0], pause=int(freeze[2]), unlock=freeze[1] == "unlock")
+    else:
+        errors = check_main(text, step)
+    if record and step in CHECKPOINTS and not errors:
+        if not data.endswith(b"\n"):
+            return ["waiting for complete serial line"]
+        with checkpoint.open("xb") as out:
+            out.write(f"{len(data)} {hashlib.sha256(data).hexdigest()}".encode())
+    return errors
 
 
 def main():
@@ -165,20 +195,23 @@ def main():
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("folder", nargs="?", type=Path, help="Omit for a dry run")
     parser.add_argument("--step", help="Return the outstanding evidence for a live step as JSON")
+    parser.add_argument("--record", action="store_true", help="Save a successful pre-input checkpoint")
     args = parser.parse_args()
     steps = plan(args.profile)
     reviews = REVIEWS if args.profile == "full" else ()
     if args.step:
         if not args.folder or args.step not in steps:
             parser.error("Choose a step in this profile and supply its capture folder")
-        print(json.dumps(check(args.folder, args.step)))
+        print(json.dumps(check(args.folder, args.step, record=args.record)))
         return 0
+    if args.record:
+        parser.error("--record needs --step")
     if not args.folder:
         print(json.dumps(dict(steps=steps, separate_reviews=reviews), indent=2))
         return 0
     # Always replay the final evidence. A live checkpoint may have missed late events.
-    final = [s for s in steps if s.startswith("unlock") or s == "ownerrecover"]
-    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s)]
+    final = [s for s in steps if s in CHECKPOINTS or s.startswith("unlock") or s == "ownerrecover"]
+    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s, replay=True)]
     print(json.dumps(dict(automated_checks="failed" if errors else "passed",
                           errors=errors, separate_reviews=reviews), indent=2))
     return int(bool(errors))

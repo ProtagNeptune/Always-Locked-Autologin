@@ -140,6 +140,8 @@ class BootTests(unittest.TestCase):
         late = RECURRING.replace("12:01:00.200 Gauge", "12:01:00.100 " + observed +
                                  "12:01:00.001/12:01:00.002\n12:01:00.200 Gauge")
         self.assertTrue(passes(late))
+        self.assertTrue(self.check(late)["pass"])
+        self.assertFalse(self.check(late.replace("12:01:00.001/12:01:00.002", "12:00:38.001/12:00:38.002"))["pass"])
         self.assertFalse(passes(late.replace("Gauge WTS=8", "Gauge WTS=6")))
         self.assertFalse(passes(late.replace("12:01:00.001/12:01:00.002", "12:00:02.200/12:00:02.201")))
 
@@ -381,6 +383,7 @@ QA PASS ownerremove
             ("state=0 shell=False", "state=0 shell=True"),
             ("lock-confirmed", "lock-requested"),
             ("RUN state=0", "RUN state=1"),
+            ("RUN state=0", "RUN state=1 pid=70 app=RUN sid=1 born=1\n12:00:30.405 RUN state=0"),
             ("STARTUP state=0", "STARTUP state=1"),
             ("T3-WINDOW state=0", "T3-WINDOW state=1"),
             ("@12:00:04.200", "@12:00:01.500"),

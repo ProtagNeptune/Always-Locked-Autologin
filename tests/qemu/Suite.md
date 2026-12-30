@@ -21,13 +21,15 @@ From PowerShell 7 at the repository root, print the plan or check an existing ca
 
 The verifier needs an append-only `main.log` with every Windows Boot Manager firmware banner, including setup. Record each freeze separately as `pause95.log`, `pause125.log` or `pause240.log`. Use a new folder for each run. Keep captures and disks private.
 
+Keep the `*.checkpoint` files with the logs. Before requesting manual input, the coordinator checks the locked session or password rejection and records the length and SHA-256 of the capture so far. Replay checks those same bytes before evaluating the completed log. A later manual unlock cannot excuse an earlier unlocked sample. The checkpoint marks when the controller requested input. It cannot establish the exact moment someone touched the keyboard.
+
 A failure returns a nonzero exit code. **An automated pass covers only the serial checks.** Full lists outstanding investigations even on success. Record their outcomes separately, along with the EXE hash, Windows build, controller pause durations and elapsed time. Missing evidence stays unverified.
 
 ## Running with a lab controller
 
 Prepare a powered-off [ownerprep guest](README.md#windows-installer) and the matching read-only test drive. Use a disposable local account. Enable hibernation and Fast Startup in the guest for Standard and Full. Match disk and firmware copies. Never share writable state or start a second VM.
 
-`Invoke-Suite.ps1` schedules each action once. It checks new serial data every half second and advances when the evidence arrives. It stops on a guest fixture failure or timeout and rechecks the completed logs after closing the VM. The default timeout is ten minutes per automated step. The controller must bound its own calls because the coordinator cannot interrupt a blocked controller.
+`Invoke-Suite.ps1` schedules each action once. It checks new serial data every half second and advances when the evidence arrives. It stops on a guest fixture failure or timeout and rechecks the completed logs after closing the VM. The ten-minute evidence timeout starts when the controller returns. Total runtime includes controller and operator time. The controller must bound its own calls because the coordinator cannot interrupt a blocked controller.
 
 The lab supplies the `-Control` script block. It receives the fixed action name and the absolute serial file path. The coordinator has no machine-specific QEMU launcher, keyboard mapping or passwords. To run with an operator, use this adapter and perform the actions below in your existing isolated lab. Replace the prompt with your own controller calls to automate guest input and power operations.
 
@@ -66,16 +68,18 @@ The controller must check that the lab is idle before starting, append serial ou
 | rejection | Power on the same child and wait for Windows to reject the saved password and the helper to release input. |
 | ownerrecover | Sign in manually with the new password. Run `trial.ps1 ownerrecover` to check the rejection marker, cancellation, uninstall, password removal and original settings. Shut down before starting any other child. |
 | pauseN | Start a fresh child of the powered-off parent. Pause QEMU for N seconds after submission and before the result, resume and wait for locked startup. Compare the controller's actual pause with the guest stall. |
-| unlockN | Unlock the same session and close this child before the next action. |
+| unlockN | Unlock the same session. Wait for its `Gauge WTS=8` entry in the capture before closing the child. |
 
-On successful fallback boots the verifier checks both service approvals, both backup helpers' readiness, the protected password load, the [Windows request and release interval](../../docs/WindowsLock.md#checking-the-logs), independent lock evidence, Explorer timing and locked Run and Startup launches. Readiness alone cannot prove a backup would work. Recurring boots also require the startup probe to report denied read and write access. The one-boot trial deletes its password before startup. On native ARSO the app must stay out of authentication.
+If a pause misses its window, keep the parent and the completed captures. Repeat only that pause on a fresh child. In a separate capture folder, check the locked log with `./scripts/lab.ps1 suite full $Retry --step pause125 --record` before unlocking. Substitute the required duration. Wait for an empty error list, unlock, and confirm the matching unlock notification. Copy the replacement log and checkpoint together into a new replay folder with the other completed evidence. Repeat any remaining pauses before replaying the folder.
+
+On successful fallback boots the verifier checks both service approvals, both backup helpers' readiness, the protected password load, the [Windows request and release interval](../../docs/WindowsLock.md#checking-the-logs), independent lock evidence, Explorer timing and exactly one locked launch each for Run and Startup. A rejected password can leave the Windows value absent or require the provider to delete it. The recovery step checks the original settings after removal. Readiness alone cannot prove a backup would work. Recurring boots also require the startup probe to report denied read and write access. The one-boot trial deletes its password before startup. On native ARSO the app must stay out of authentication.
 
 ### Separate Full investigations
 
 Each action must finish on its own disposable copy before the next starts. The automatic verifier cannot decide these outcomes.
 
-- **timeout310** exceeds the 300 s input limit. Observe timeout, input recovery, desktop state and manual access. Never count this as an ordinary protected freeze.
-- **provider-exit** checks whether the helper survives provider termination and cleans up an outstanding request. Inspect the registry before and after the attempt.
+- **timeout310** exceeds the 300 s input limit. Require an actual `Input timeout=1` before crediting timeout recovery. The helper can observe a lock first on resume. Record input recovery, desktop state and manual access. Never count this as an ordinary protected freeze.
+- **provider-exit** checks whether the helper survives provider termination and cleans up an outstanding request. Inspect the registry before and after the attempt. Only `Input native_cleanup=0` confirms helper deletion. With `Input native_absent=1` the value was already gone.
 - **both-helpers** checks recovery when both backup lock helpers fail. Record who locked the session and when input returned.
 - **safe-mode** uses the [ownersafe and ownerverify procedure](README.md#windows-installer) on a fresh trial copy.
 - **major-change** uses the [update fixture](README.md) on a separate guest and checks the pause and recovery.

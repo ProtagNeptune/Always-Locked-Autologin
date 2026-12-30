@@ -183,14 +183,19 @@ def check_release(events, sid, lock, errors, measures, *, manual_unlock, require
     cutoff = None
     if manual_unlock:
         launches = [relative(lock)]
-        for label in (["RUN", "STARTUP", "T3-WINDOW"] if require_app else ["RUN", "STARTUP"]):
+        for label in ("RUN", "STARTUP"):
             observed = [relative(t) for t, m in events
                         if re.match(rf"{label} state=0 .* sid={sid}(?: |$)", m)]
             if not observed:
                 break
             launches.extend(observed)
         else:
-            cutoff = max(launches)
+            # The window probe reports a PID only. analyse() has already
+            # matched it to a locked process in the target session.
+            if not require_app:
+                cutoff = max(launches)
+            elif "window_after_lock_ms" in measures:
+                cutoff = max(*launches, relative(lock) + measures["window_after_lock_ms"])
     for stamp, line in events:
         if not re.match(rf"Gauge (?:n=1|WTS=5) sid={sid} user=LabSeat state=1\b", line):
             continue
@@ -289,8 +294,6 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         errors.append("missing lock notification before unlock or logoff")
         return result()
     manual_unlock = not reset and end < len(events) and " WTS=8 " in events[end][1]
-    check_release(events[:end], sid, lock, errors, measures, manual_unlock=manual_unlock,
-                  require_app=require_app)
     measures["lock_ms"] = elapsed(logon, lock)
     allowance = measures.get("input_post_stall_ms", 0)
     if measures["lock_ms"] >= 30_000 + allowance:
@@ -303,8 +306,11 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         ("script release before shell", r"^Entry released state=0 shell=False"),
     ]
     if not reset:
-        expected.extend([("Run probe", rf"^RUN state=0 .* sid={sid} "),
-                         ("Startup probe", rf"^STARTUP state=0 .* sid={sid} ")])
+        for label in ("RUN", "STARTUP"):
+            launches = [(i, m) for i, (_, m) in enumerate(events[:end]) if m.startswith(label + " state=")]
+            if (len(launches) != 1 or launches[0][0] < index or
+                    not re.match(rf"{label} state=0 pid=\d+ app={label} sid={sid}\b", launches[0][1])):
+                errors.append(f"expected exactly one locked {label} launch in the console session")
     for title, pattern in expected:
         if not first(pattern):
             errors.append(f"missing {title}")
@@ -353,6 +359,8 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
                 break
         else:
             errors.append("missing locked app window for a matching process")
+    check_release(events[:end], sid, lock, errors, measures, manual_unlock=manual_unlock,
+                  require_app=require_app)
     return result()
 
 
@@ -491,7 +499,11 @@ def check_native_boot(restart, errors):
         errors.append("the app tried to handle the Windows restart")
     if "Gauge ready" not in restart or not re.search(r"Boot event=27 record=\d+", restart):
         errors.append("missing guest boot observations")
-    window = re.split(r"Gauge WTS=(?:6|8) ", restart, maxsplit=1)[0]
+    target = re.search(r"Gauge n=1 sid=(\d+) user=LabSeat state=0 .*?explorer=\d+@", restart)
+    if not target:
+        errors.append("missing locked Explorer on Windows restart")
+        return
+    window = re.split(rf"Gauge WTS=(?:6|8) sid={target[1]}\b", restart, maxsplit=1)[0]
     # Polling can observe the later manual unlock before WTS delivers its
     # notification. Check the samples through the last required launch.
     launches = list(re.finditer(r" (?:RUN|STARTUP) state=", window))
@@ -509,6 +521,12 @@ def check_native_boot(restart, errors):
             probes = re.findall(rf" {app} state=(\d+) pid=\d+ app={app} sid=(\d+) ", window)
             if probes != [("0", sid)]:
                 errors.append(f"expected exactly one locked {app} launch in the console session")
+
+
+def fresh_reset(previous, current):
+    pattern = r"Boot event=41 record=(\d+)\b"
+    records = re.findall(pattern, current)
+    return len(records) == 1 and records[0] not in re.findall(pattern, previous)
 
 
 def analyse_every_boot(text, *, require_windows_lock=False, password_change=False):
@@ -556,8 +574,7 @@ def analyse_every_boot(text, *, require_windows_lock=False, password_change=Fals
         errors.extend(f"{label}: {error}" for error in result["errors"])
         if result["pass"]:
             timings[label] = result["lock_ms"]
-    if (not re.search(r"Boot event=41 record=\d+", reset) or
-            re.findall(r"Boot event=41 record=(\d+)", reset) == re.findall(r"Boot event=41 record=(\d+)", off)):
+    if not fresh_reset(off, reset):
         errors.append("missing unexpected shutdown evidence")
     if hybrid is not None:
         # A resumed observer has no second "Gauge ready" message. The guest

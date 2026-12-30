@@ -24,7 +24,7 @@ For a paused fallback boot, run `./scripts/lab.ps1 verify --paused-boot --requir
 
 Strict checks require `native_result_absent` from the password callback and timestamps immediately before and after the input release call. Older logs can still be replayed without the option. Their `native_absent` events cannot identify the callback.
 
-The observer records the start and end of unlocked state queries. An unlocked query after release fails verification. A query that overlaps the release call or a late unlocked report without query times makes the result inconclusive. When an unlock notification follows startup, the verifier stops checking new queries after the lock report and the last required launch. This avoids counting a later manual unlock as an early release.
+The observer records the start and end of unlocked state queries. An unlocked query after release fails verification. A query that overlaps the release call or a late unlocked report without query times makes the result inconclusive. When an unlock notification follows startup, the verifier stops checking new queries after the lock report and the last required launch. This avoids counting a later manual unlock as an early release. Standalone logs cannot establish when someone requested the unlock. The [suite](../tests/qemu/Suite.md) separately saves and rechecks the capture up to the controller’s request for manual input.
 
 A pause between the observer's and helper's sign-in notifications can still trigger a late-lock error. Inspect both timelines and repeat an ambiguous run. Do not count it as a pass.
 
