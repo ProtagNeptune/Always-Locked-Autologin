@@ -21,7 +21,9 @@ From PowerShell 7 at the repository root, print the plan or check an existing ca
 
 The verifier needs an append-only `main.log` with every Windows Boot Manager firmware banner, including setup. Record each freeze separately as `pause95.log`, `pause125.log` or `pause240.log`. Use a new folder for each run. Keep captures and disks private.
 
-Keep the `*.checkpoint` files with the logs. Before requesting manual input, the coordinator checks the locked session or password rejection and records the length and SHA-256 of the capture so far. Replay checks those same bytes before evaluating the completed log. A later manual unlock cannot excuse an earlier unlocked sample. The checkpoint marks when the controller requested input. It cannot establish the exact moment someone touched the keyboard.
+Keep the `*.checkpoint` files with the logs. Before requesting manual input, the coordinator checks the locked session or password rejection and records the length and SHA-256 of the capture so far. Replay checks those same bytes before evaluating the completed log. The checkpoint cannot tell when someone touched the keyboard. A poll can also reach the log after the checkpoint even though it started earlier.
+
+The suite compares poll times against the guest's unlock notification, even for lines written after it. On fallback boots the interval starts when the helper begins releasing input. For ARSO it starts at the first observation of locked Explorer. An unlocked poll during this interval stops the run as inconclusive unless it already failed a stricter check. A legitimate unlock can precede its notification. Inspect the capture and repeat the affected test before claiming a pass.
 
 A failure returns a nonzero exit code. **An automated pass covers only the serial checks.** Full lists outstanding investigations even on success. Record their outcomes separately, along with the EXE hash, Windows build, controller pause durations and elapsed time. Missing evidence stays unverified.
 
@@ -29,7 +31,7 @@ A failure returns a nonzero exit code. **An automated pass covers only the seria
 
 Prepare a powered-off [ownerprep guest](README.md#windows-installer) and the matching read-only test drive. Use a disposable local account. Enable hibernation and Fast Startup in the guest for Standard and Full. Match disk and firmware copies. Never share writable state or start a second VM.
 
-`Invoke-Suite.ps1` schedules each action once. It checks new serial data every half second and advances when the evidence arrives. It stops on a guest fixture failure or timeout and rechecks the completed logs after closing the VM. The ten-minute evidence timeout starts when the controller returns. Total runtime includes controller and operator time. The controller must bound its own calls because the coordinator cannot interrupt a blocked controller.
+`Invoke-Suite.ps1` schedules each action once. It checks new serial data every half second and advances when the evidence arrives. It stops on a guest fixture failure or timeout and rechecks the completed logs after closing the VM. If the guest loses serial output, a required event may never arrive. Keep the partial log and start the shared sequence again on a fresh copy. The ten-minute evidence timeout starts when the controller returns. Total runtime includes controller and operator time. The controller must bound its own calls because the coordinator cannot interrupt a blocked controller.
 
 The lab supplies the `-Control` script block. It receives the fixed action name and the absolute serial file path. The coordinator has no machine-specific QEMU launcher, keyboard mapping or passwords. To run with an operator, use this adapter and perform the actions below in your existing isolated lab. Replace the prompt with your own controller calls to automate guest input and power operations.
 
@@ -49,7 +51,7 @@ The controller must check that the lab is idle before starting, append serial ou
 ### Quick
 
 1. **ownerreset** starts a clean copy. Run `trial.ps1 ownerreset` inside the guest, enter the disposable password and choose **Test on next boot**.
-2. **reset-trial** resets that VM through QEMU after the setup marker. Wait for the locked startup checks.
+2. **reset-trial** resets that VM through QEMU within 120 seconds of `PASS ownerreset ready`. The updated guest fixture records the latest Kernel-Power event 41 or confirms that none exists before the reset. A missing baseline or a repeated record cannot prove a new crash. Wait for the locked startup checks.
 3. **unlock-trial** unlocks the same session. Discard this copy.
 
 ### Standard and Full
@@ -57,7 +59,7 @@ The controller must check that the lab is idle before starting, append serial ou
 | Action | What the controller or operator does |
 | --- | --- |
 | owneralways | Start a clean copy. Run `trial.ps1 owneralways`, enter the disposable password and choose **Enable every boot**. The fixture checks the wrong password first, validates storage permissions, enables ARSO and requests a restart. |
-| native | Let Windows finish the prepared sign-in without touching the guest. Wait for locked startup. |
+| native | Let Windows finish the prepared sign-in without touching the guest. If setup has already restarted the VM, keep the same log and let this step verify the second boot. Wait for locked startup. |
 | owneroff | Unlock, turn off **Use my sign-in info** in the guest and run `trial.ps1 owneroff`. Wait for fallback startup after the restart. |
 | reset | Reset the still-locked VM through QEMU. Wait for event 41 and the next locked startup. |
 | ownerpower | Unlock and run `trial.ps1 ownerpower`. Wait for full shutdown. Keep this disk and firmware as the powered-off parent for the remaining copies. |
@@ -79,8 +81,8 @@ On successful fallback boots the verifier checks both service approvals, both ba
 Each action must finish on its own disposable copy before the next starts. The automatic verifier cannot decide these outcomes.
 
 - **timeout310** exceeds the 300 s input limit. Require an actual `Input timeout=1` before crediting timeout recovery. The helper can observe a lock first on resume. Record input recovery, desktop state and manual access. Never count this as an ordinary protected freeze.
-- **provider-exit** checks whether the helper survives provider termination and cleans up an outstanding request. Inspect the registry before and after the attempt. Only `Input native_cleanup=0` confirms helper deletion. With `Input native_absent=1` the value was already gone.
-- **both-helpers** checks recovery when both backup lock helpers fail. Record who locked the session and when input returned.
+- **provider-exit** checks whether the helper survives provider termination and cleans up an outstanding request. Use an isolated lab trigger after the request and before the password result. Verify the provider exited and inspect the registry before and after the attempt. Only `Input native_cleanup=0` confirms helper deletion. With `Input native_absent=1` the value was already gone.
+- **both-helpers** checks recovery when both backup lock helpers fail. Verify that only the two backup helpers failed. The existing combined exercise also stops the input helper and watchdog, so it cannot establish this result. Record who locked the session and when input returned.
 - **safe-mode** uses the [ownersafe and ownerverify procedure](README.md#windows-installer) on a fresh trial copy.
 - **major-change** uses the [update fixture](README.md) on a separate guest and checks the pause and recovery.
 - **between-logon-and-lock** needs a separate instrumented lab build. Require evidence of a signed-in, unlocked session and the helper's post-sign-in wait before pausing. If the lock wins the race, report a missed window. Keep this evidence separate from tests of the unmodified Windows EXE.

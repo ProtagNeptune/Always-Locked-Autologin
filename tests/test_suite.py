@@ -31,7 +31,7 @@ def captures():
 
     yield "owneralways", SETUP + "QA PASS owneralways ready\n"
     yield "native", boot(1) + "Gauge ready\n" + FALLBACK[FALLBACK.index("12:00:04.220"):]
-    yield "owneroff", decision(1, "owneroff") + boot(2) + FALLBACK
+    yield "owneroff", decision(1, "owneroff") + boot(2) + "Boot event=41 absent\n" + FALLBACK
     yield "reset", boot(3) + "Boot event=41 record=88\n" + FALLBACK
     yield "ownerpower", decision(3, "ownerpower")
     yield "cold", boot(4) + FALLBACK
@@ -67,11 +67,14 @@ class SuiteTests(unittest.TestCase):
             prefix = paused(125)
             path.write_text(prefix + sample)
             self.assertTrue(suite.check(root, "pause125", record=True))
-            self.assertTrue(suite.check(root, "pause125", replay=True))
+            self.assertEqual(suite.check(root, "pause125", replay=True), ["missing pre-input checkpoint"])
             path.write_text(prefix)
             self.assertEqual(suite.check(root, "pause125", record=True), [])
-            path.write_text(prefix + sample + UNLOCK)
-            self.assertEqual(suite.check(root, "pause125", replay=True), [])
+            for tail in (sample + UNLOCK, UNLOCK + sample.replace("12:00:47.002", "12:01:00.500")):
+                path.write_text(prefix + tail)
+                self.assertEqual(suite.check(root, "pause125", replay=True), [])
+                self.assertIn("inconclusive unlock timing", str(suite.check(root, "unlock125", replay=True)))
+            path.write_text(prefix + UNLOCK + sample.replace("12:00:47", "12:01:01"))
             self.assertEqual(suite.check(root, "unlock125", replay=True), [])
             path.write_text(prefix.replace("First ready", "First error") + UNLOCK)
             self.assertTrue(suite.check(root, "pause125", replay=True))
@@ -80,7 +83,7 @@ class SuiteTests(unittest.TestCase):
         parts = dict(captures())
         text = "".join(parts[s] for s in ("owneralways", "native", "owneroff", "reset"))
         self.assertTrue(suite.check_main(text.replace("record=88", "absent"), "reset"))
-        stale = text.replace(parts["reset"], "Boot event=41 record=88\n" + parts["reset"])
+        stale = text.replace("event=41 absent", "event=41 record=88")
         self.assertTrue(suite.check_main(stale, "reset"))
         other = "12:00:00.001 Gauge WTS=6 sid=9 user=other state=1\n"
         self.assertEqual(suite.locked(other + FALLBACK), [])
@@ -88,6 +91,17 @@ class SuiteTests(unittest.TestCase):
         rejected = parts["rejection"].replace("native_result_absent=1", "native_cleanup=0")
         self.assertEqual(suite.rejection(rejected, False), [])
         self.assertTrue(suite.rejection(rejected.replace("native_cleanup=0", "native_cleanup=5"), False))
+
+    def test_restart_can_overtake_setup_callback(self):
+        steps = dict(captures())
+        setup = steps["owneralways"]
+        self.assertEqual(suite.check_main(setup + BOOT, "owneralways"), [])
+        self.assertTrue(suite.check_main(setup + BOOT, "native"))
+        self.assertTrue(suite.check_main(setup + BOOT * 2, "owneralways"))
+        late = setup + steps["native"]
+        self.assertEqual(suite.check_main(late, "owneralways"), [])
+        self.assertEqual(suite.check_main(late, "native"), [])
+        self.assertTrue(suite.check_main(late.replace("PASS owneralways", "missing"), "owneralways"))
 
     def test_shared_disk_and_recovery(self):
         main = ""
@@ -103,20 +117,21 @@ class SuiteTests(unittest.TestCase):
     def test_pause_must_match_profile_and_phase(self):
         for profile in ("standard", "full"):
             self.assertEqual(suite.plan(profile).count("pause125"), 1)
-        self.assertIn("timeout310", suite.REVIEWS)
-        self.assertNotIn("pause310", suite.plan("full"))
+        self.assertTrue(suite.locked(paused(125), pause=95))
         for seconds in (95, 125, 240):
             log = paused(seconds)
             self.assertEqual(suite.locked(log, pause=seconds), [])
-            self.assertTrue(suite.locked(log, pause=seconds + 30))
             self.assertTrue(suite.locked(log + UNLOCK, pause=seconds))
             self.assertEqual(suite.locked(log + UNLOCK, pause=seconds, unlock=True), [])
 
     def test_quick_needs_trial_and_unlock(self):
-        setup = SETUP + "QA PASS ownerreset ready\n"
+        setup = SETUP + "QA Boot event=41 absent\nQA PASS ownerreset ready\n"
         trace = FALLBACK.replace("12:00:00.002", "12:00:00.001 Trial spent=1 pid=401\n12:00:00.002")
         trace = trace.replace("12:00:00.039", "12:00:00.030 Trial forgotten=1 pid=401\n12:00:00.039")
         main = setup + BOOT + trace + "Boot event=41 record=88\nGauge LSA320 record=7 when=now\n"
         self.assertEqual(suite.check_main(main, "reset-trial"), [])
+        for baseline in ("record=88", "error", ""):
+            self.assertTrue(suite.check_main(main.replace("absent", baseline, 1), "reset-trial"))
+        self.assertEqual(suite.check_main(main.replace("absent", "record=64", 1), "reset-trial"), [])
         self.assertTrue(suite.check_main(main, "unlock-trial"))
         self.assertEqual(suite.check_main(main + UNLOCK, "unlock-trial"), [])

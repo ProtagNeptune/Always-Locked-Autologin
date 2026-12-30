@@ -40,7 +40,7 @@ Start each case on a fresh copy of the renamed guest after `ownerprep`. Keep the
 | --- | --- |
 | `ownermenu` | The fixture starts with the account opted out of ARSO. After it exits, use **Start → Power → Restart** inside Windows. |
 | `ownerplan` | The fixture starts with the account opted in and requests a Windows restart with `shutdown /g`. |
-| `ownerreset` | Wait for `PASS ownerreset ready` and reset the disposable VM through QEMU. |
+| `ownerreset` | Use the updated test drive to record the crash history. Reset the disposable VM through QEMU within 120 seconds of `PASS ownerreset ready`. |
 | `ownerplain` | The fixture uses `shutdown /r` without requesting ARSO. |
 | `ownerpolicy` | The fixture disables ARSO in the guest before setup and uses `shutdown /g`. |
 

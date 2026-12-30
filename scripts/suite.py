@@ -30,6 +30,37 @@ def plan(profile):
     return steps
 
 
+def check_unlock_interval(events, sid, native, errors):
+    """Compare guest query times, including polls written after the unlock."""
+    start_pattern = (rf"Gauge n=1 sid={sid} user=LabSeat state=0 .*?explorer=\d+@"
+                     if native else r"Input release_begin=1 ")
+    start = next((t for t, m in events if re.match(start_pattern, m)), None)
+    ends = [t for t, m in events if m == f"Gauge WTS=8 sid={sid} user=LabSeat state=1"]
+    if not start or len(ends) != 1:
+        errors.append("missing timed lock or unlock evidence")
+        return
+
+    def relative(stamp):
+        return (v.elapsed(start, stamp) + 43_200_000) % 86_400_000 - 43_200_000
+
+    unlock = relative(ends[0])
+    if unlock <= 0:
+        errors.append("inconsistent guest unlock time")
+        return
+    for stamp, message in events:
+        if not re.match(rf"Gauge n=1 sid={sid} user=LabSeat state=1\b", message):
+            continue
+        query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
+        if not query or not relative(query[1]) <= relative(query[2]) <= relative(stamp):
+            errors.append("inconclusive unlock timing: missing or inconsistent poll times")
+            return
+        # A manual unlock can precede its notification. The controller's
+        # byte checkpoint cannot determine the instant of the keypress.
+        if relative(query[2]) >= 0 and relative(query[1]) <= unlock:
+            errors.append("inconclusive unlock timing: unlocked poll before or during notification")
+            return
+
+
 def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False):
     """Check before asking for input and again after the operator unlocks."""
     errors = []
@@ -64,6 +95,8 @@ def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False):
         if (not notices or notices[0] != "8" or notices.count("8") != 1 or
                 not re.search(rf"Gauge WTS=8 sid={sid} user=LabSeat state=1\b", boot)):
             errors.append("expected manual unlock of the same session")
+        else:
+            check_unlock_interval(events, sid, native, errors)
     elif re.search(boundary, boot):
         errors.append("premature unlock or logoff")
     elif native and re.search(rf"Gauge n=1 sid={sid} user=LabSeat state=1 .*?explorer=", boot):
@@ -111,6 +144,10 @@ def check_main(text, step):
     counts = dict(ownerreset=1, **{"reset-trial": 2, "unlock-trial": 2},
                   owneralways=1, native=2, owneroff=3, reset=4, ownerpower=4,
                   cold=5, ownerhybrid=5, hybrid=6, ownerchange=6, rejection=7, ownerrecover=7)
+    # Setup requests its own restart. The operator may return after the
+    # second firmware banner. The native step still checks that entire boot.
+    if step == "owneralways" and len(boots) == 2:
+        boots = boots[:1]
     if len(boots) != counts[step]:
         return [f"expected {counts[step]} firmware starts"]
     errors = []
@@ -120,6 +157,8 @@ def check_main(text, step):
                   "ownerreset ready" if quick else "owneralways ready"):
         if "QA PASS " + token not in setup:
             errors.append("missing setup evidence: " + token)
+    if quick and v.reset_history(setup) is None:
+        errors.append("missing pre-reset crash history")
     if len(boots) == 1:
         return errors
     if quick:
@@ -140,6 +179,8 @@ def check_main(text, step):
             errors.append("unexpected restart preparation after opt-out")
     if len(boots) >= 3 and "QA PASS owneroff" not in boots[1]:
         errors.append("missing opt-out")
+    if len(boots) >= 3 and v.reset_history(boots[2]) is None:
+        errors.append("missing pre-reset crash history")
     if len(boots) >= 4 and not v.fresh_reset(boots[2], boots[3]):
         errors.append("missing fresh unexpected shutdown record")
     for marker, index in (("ownerpower", 3), ("ownerhybrid", 4)):
@@ -175,6 +216,8 @@ def check(folder, step, *, record=False, replay=False):
     text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
     if "QA FAIL" in text:
         return ["guest fixture failed"]
+    if record and not data.endswith(b"\n"):
+        return ["waiting for complete serial line"]
     if freeze:
         boots = FIRMWARE.split(text)[1:]
         if len(boots) != 1:
@@ -183,10 +226,11 @@ def check(folder, step, *, record=False, replay=False):
     else:
         errors = check_main(text, step)
     if record and step in CHECKPOINTS and not errors:
-        if not data.endswith(b"\n"):
-            return ["waiting for complete serial line"]
-        with checkpoint.open("xb") as out:
-            out.write(f"{len(data)} {hashlib.sha256(data).hexdigest()}".encode())
+        try:
+            with checkpoint.open("xb") as out:
+                out.write(f"{len(data)} {hashlib.sha256(data).hexdigest()}".encode())
+        except FileExistsError:
+            return ["checkpoint already exists, use a fresh capture folder"]
     return errors
 
 

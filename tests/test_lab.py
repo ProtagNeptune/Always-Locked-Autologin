@@ -213,6 +213,8 @@ QA PASS owneralways ready
                 log += "Gauge ready\n" + TRACE[TRACE.index("12:00:04.220"):]
             else:
                 log += fallback
+            if case is None:
+                log += "Boot event=41 absent\n"
             if case == "ownerpower":
                 log += "Boot event=41 record=112\n"
             if case:
@@ -320,7 +322,7 @@ QA PASS ownerremove
 2026-01-01T13:02:13 QA PASS ownerremove
 """
         self.assertTrue(analyse_trial(owner, owner=True)["pass"])
-        reset = (boot + "QA ARSO baseline=12 policy=[]\nQA PASS ownerreset ready\n" +
+        reset = (boot + "QA ARSO baseline=12 policy=[]\nQA Boot event=41 absent\nQA PASS ownerreset ready\n" +
                  boot + owner.split(boot)[1] + "\nGauge LSA320 record=12 when=earlier\nBoot event=41 record=88\n")
         self.assertTrue(analyse_fallback(boot + reset)["pass"])
         disabled = reset.replace("reset ready", "policy").replace("policy=[]", "policy=[1]")

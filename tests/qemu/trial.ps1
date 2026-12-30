@@ -571,6 +571,21 @@ try {
             $Restart=$true
         }
         if ($Case -eq 'ownerreset') {
+            # Gauge starts on the next boot. Record the last crash here so
+            # a crash already in the base image cannot stand in for our reset.
+            $query=[System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
+                'System',[System.Diagnostics.Eventing.Reader.PathType]::LogName,
+                "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41]]")
+            $query.ReverseDirection=$true
+            $reader=[System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
+            try {
+                $previous=$reader.ReadEvent()
+                if ($null -eq $previous) { Report 'Boot event=41 absent' }
+                else {
+                    try { Report "Boot event=41 record=$($previous.RecordId)" }
+                    finally { $previous.Dispose() }
+                }
+            } finally { $reader.Dispose() }
             Report 'PASS ownerreset ready'
             Pump 120000
             throw 'Reset did not occur'

@@ -454,8 +454,8 @@ def analyse_fallback(text, *, require_windows_lock=False):
             errors.append("unexpected or unknown Windows preparation")
         if (case[0] == "policy") != (policy == "1"):
             errors.append("unexpected ARSO policy")
-        if case[0] == "reset ready" and not re.search(r"Boot event=41 record=\d+", restart):
-            errors.append("missing unexpected shutdown evidence")
+        if case[0] == "reset ready" and not fresh_reset(setup, restart):
+            errors.append("missing baseline or fresh unexpected shutdown record")
     result["pass"] = not errors
     return result
 
@@ -518,15 +518,22 @@ def check_native_boot(restart, errors):
         if re.search(r"Gauge n=1 sid=\d+ user=\S+ state=1 .*?explorer=", startup):
             errors.append("observed unlocked Explorer during startup")
         for app in ("RUN", "STARTUP"):
-            probes = re.findall(rf" {app} state=(\d+) pid=\d+ app={app} sid=(\d+) ", window)
+            probes = re.findall(rf" {app} state=(-?\d+) pid=\d+ app={app} sid=(\d+) ", window)
             if probes != [("0", sid)]:
                 errors.append(f"expected exactly one locked {app} launch in the console session")
 
 
+def reset_history(boot):
+    """Distinguish a known empty System log from missing or failed telemetry."""
+    entries = re.findall(r"Boot event=41 (\S+)", boot)
+    if len(entries) == 1 and re.fullmatch(r"absent|record=[1-9]\d*", entries[0]):
+        return entries[0]
+    return None
+
+
 def fresh_reset(previous, current):
-    pattern = r"Boot event=41 record=(\d+)\b"
-    records = re.findall(pattern, current)
-    return len(records) == 1 and records[0] not in re.findall(pattern, previous)
+    before, after = reset_history(previous), reset_history(current)
+    return before is not None and after not in (None, "absent", before)
 
 
 def analyse_every_boot(text, *, require_windows_lock=False, password_change=False):

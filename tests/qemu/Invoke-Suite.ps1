@@ -44,6 +44,9 @@ function Invoke-SerialPlan {
                         $missing=@(& $lab suite $Profile $Folder --step $step --record | ConvertFrom-Json)
                         if (!$missing.Count) { break }
                         if ('guest fixture failed' -in $missing) { throw "Guest fixture failed at $step" }
+                        if ($missing -match 'inconclusive unlock timing|checkpoint already exists') {
+                            throw "Stopped at $step. $($missing -join ', ')"
+                        }
                     }
                 }
                 Start-Sleep -Milliseconds 500
