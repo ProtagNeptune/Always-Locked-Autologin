@@ -53,8 +53,19 @@ class BootTests(unittest.TestCase):
 
         self.assertTrue(verify(trace)["pass"])
         self.assertTrue(verify(trace)["stall_after_logon"])
-        self.assertFalse(verify(trace.replace("02.199 Input released", "02.100 Input released"))["pass"])
+        # The 119-second stall and a longer wait before sign-in still fit.
+        self.assertTrue(verify(trace.replace("11:58:00.", "11:57:32."))["pass"])
         self.assertFalse(verify(trace.replace("119000", "51000"))["pass"])
+
+    def test_input_limits_are_separate_at_sign_in(self):
+        def passes(trace):
+            return provider_attempt(next(sessions(trace)), owner=True, recurring=True)["pass"]
+
+        # Almost 29 seconds to sign in, then just over 5 to release input.
+        trace = RECURRING.replace("12:00:00.", "11:59:28.").replace("12:00:01.", "11:59:57.")
+        self.assertTrue(passes(trace))
+        self.assertFalse(passes(trace.replace("11:59:28.", "11:59:26.")))
+        self.assertFalse(passes(trace.replace("11:59:57.", "11:59:37.")))
 
     def test_paused_boot_needs_a_matching_stall_before_logon(self):
         prefix, rest = RECURRING.split("12:00:00.040")
