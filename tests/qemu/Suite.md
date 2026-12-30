@@ -76,7 +76,9 @@ The controller must check that the lab is idle before starting, append serial ou
 | pauseN | Start a fresh child of the powered-off parent. Trigger the N-second pause on `Gauge automatic sid=` and resume. Wait for locked startup. Check that the pause fell between submission and the password result. Compare the controller's actual pause with the guest stall. |
 | unlockN | Unlock the same session. Keep the child running until the coordinator calls `close` after the follow-up poll. |
 
-The observer reports the automatic session marker when it first sees it appear. This is a cue to pause, not proof of submission. The provider saves the handoff time in memory and writes `Trial submitted=1` only when Windows reports the password result. Do not wait for that line to pause.
+The observer reports the automatic session marker when it first sees it appear. The marker alone cannot prove submission. The provider saves the handoff time in memory and writes `Trial submitted=1` only when Windows reports the password result. Do not wait for that line to pause.
+
+The verifier measures the interval from handoff to the `Trial status` log entry. The provider writes that entry after registry cleanup. A pause during cleanup can therefore pass the timing check even if Windows already returned the result. To establish that a pause preceded the callback, capture the time at callback entry in a diagnostic build.
 
 If a pause misses its window, keep the parent and the completed captures. Repeat only that pause on a fresh child. In a separate capture folder, check the locked log with `./scripts/lab.ps1 suite full $Retry --step pause125 --record` before unlocking. Substitute the required duration. Wait for an empty error list, unlock and run `./scripts/lab.ps1 suite full $Retry --step unlock125`. Wait for the follow-up poll and an empty error list before closing the guest. Copy the replacement log and checkpoint together into a new replay folder with the other completed evidence. Repeat any remaining pauses before replaying the folder.
 

@@ -30,7 +30,17 @@ In two instrumented runs we stopped the provider after it wrote the request and 
 
 **Recovery issue in the tested build.** The backup helpers remained active. After the first correct manual sign-in, the observer reported a lock 2.597 seconds later in one run and 1.871 seconds later in the other. In the second run, entering the password again restored desktop access.
 
-The provider had already marked the session as automatic. The revised provider waits until it finishes the Windows lock request before creating that marker. The registry cleanup and the session marker serve different purposes. Removing the Windows request alone did not stop the backup helpers. The [repeat test](../tests/qemu/Suite.md#separate-full-investigations) still needs a guest run on the revised build.
+The provider had already marked the session as automatic. Removing the Windows request alone did not stop the backup helpers. The revised provider waits until it finishes the Windows lock request before creating that marker. It also defers the log write until Windows reports the password result.
+
+**Focused retest on `0386803`.** We [repeated the exit](../tests/qemu/Suite.md#separate-full-investigations) on two fresh copies of the same recurring installation with ARSO off. The diagnostic build stopped the provider immediately after the Windows request returned, before it could create the session marker. Its EXE had SHA-256 `85832ba26564f0c69af02abe8823a4d77ae8b8a758afbff3627c996be89adfbf`.
+
+In both runs the replacement provider declined another automatic attempt. The input helper released input after 30.000 and 30.031 seconds and removed the request. We confirmed the request and marker were absent before entering the password once. Both original backup helpers reported the same manual session. The observer saw no second lock or sign-out over 91.7 and 60.4 seconds after sign-in. These runs cover the specific exit above. A crash after marker creation can still affect manual sign-in.
+
+**One-boot control on `0386803`.** We ran [Quick](../tests/qemu/Suite.md) on a fresh copy using the unmodified Windows EXE, SHA-256 `9da954ed6d1e7a30ea1fce30693136a10ca0a92a4047e275993132403c7bfccb`. We reset QEMU after setup. Windows recorded a new Kernel-Power event 41. The provider reported deleting the trial password before submission. The observer detected the automatic session marker.
+
+Windows initially reported an unlocked session. The observer received the lock notification 39 ms after the sign-in notification. The input helper reported releasing input 6 ms after its own lock confirmation. Both Run and Startup launched while locked. The password unlocked the same session and replay passed. These notification times do not measure exactly how long the desktop was accessible.
+
+We limited this retest to the two provider exits and the one-boot control. We did not repeat the Full suite or use the new marker signal to trigger a freeze.
 
 ### Both backup helpers stopped
 

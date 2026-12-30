@@ -9,7 +9,7 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
 
-If the sign-in provider stops during setup, wait for input to return and sign in manually. The [recovery change](docs/Full20.md#provider-exit) delays marking the session as automatic. If the screen locks again, enter your password again to unlock it.
+If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## How do I update the app?
 
