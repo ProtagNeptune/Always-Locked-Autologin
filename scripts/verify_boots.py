@@ -72,25 +72,36 @@ def input_check(events, logon, errors, measures, *, paused=False):
     if offsets != sorted(offsets) or offsets[-1] >= 300_000:
         errors.append("inconsistent input helper timing")
         return
-    if paused:
-        stalls = [int(match[1]) for _, message in events
-                  if (match := re.fullmatch(rf"Input stall_ms=(\d+) pid={pid}", message))]
-        # A pause can happen on either side of the session notification.
-        before = offsets[1] - offsets[0]
-        after = offsets[2] - offsets[1]
-        if (len(stalls) != 1 or not 50_000 <= stalls[0] <= offsets[-1] or
-                max(before, after) < 50_000):
-            errors.append("missing or inconsistent long pause during sign-in")
-            return
-        measures["input_stall_ms"] = stalls[0]
-        if after >= 50_000:
-            measures["stall_after_logon"] = True
-    # The helper reports one total for stalls. Each millisecond can offset
-    # only one phase. Check whether both waits fit their separate limits.
     pre = offsets[1]
     post = offsets[-1] - pre
-    required = max(0, pre - 29_999) + max(0, post - 24_999)
-    if required > measures.get("input_stall_ms", 0):
+    pre_stall = post_stall = 0
+    if paused:
+        def readings(label):
+            return [int(match[1]) for _, message in events
+                    if (match := re.fullmatch(rf"Input {label}=(\d+) pid={pid}", message))]
+
+        totals = readings("stall_ms")
+        later = readings("stall_post_ms")
+        if len(totals) != 1 or len(later) > 1 or not 50_000 <= totals[0] <= offsets[-1]:
+            errors.append("missing or inconsistent long pause during sign-in")
+            return
+        total = totals[0]
+        if later:
+            post_stall = later[0]
+            pre_stall = total - post_stall
+        else:
+            # Earlier builds logged one total. Credit only time that could
+            # not have occurred in the opposite phase.
+            pre_stall = max(0, total - post)
+            post_stall = max(0, total - pre)
+        if (not 0 <= pre_stall <= pre or post_stall > post or
+                max(pre - offsets[0], offsets[2] - pre) < 50_000):
+            errors.append("inconsistent sign-in stall timing")
+            return
+        measures["input_stall_ms"] = total
+        measures["input_post_stall_ms"] = post_stall
+        measures["stall_after_logon"] = post_stall >= 50_000
+    if pre - pre_stall >= 30_000 or post - post_stall >= 25_000:
         errors.append("input helper exceeded a sign-in phase limit")
     measures["input_before_submission_ms"] = offsets[0]
     measures["input_to_release_ms"] = offsets[-1]
@@ -173,7 +184,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         errors.append("missing lock notification before unlock or logoff")
         return result()
     measures["lock_ms"] = elapsed(logon, lock)
-    allowance = measures["input_stall_ms"] if measures.get("stall_after_logon") else 0
+    allowance = measures.get("input_post_stall_ms", 0)
     if measures["lock_ms"] >= 30_000 + allowance:
         errors.append("late lock or inconsistent clock")
     # The Windows components never write to a physical serial port. Observe

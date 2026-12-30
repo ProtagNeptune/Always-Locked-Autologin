@@ -86,7 +86,7 @@ void WINAPI WinMainCRTStartup(void)
             ExitProcess(8);
         mark(L"input.ok");
         BOOL cancelled = FALSE, timedOut = FALSE;
-        DWORD previous = began, charged = 0, stalled = 0;
+        DWORD previous = began, charged = 0, stalled = 0, postStall = 0;
         BOOL postLogon = FALSE, armed = FALSE;
         for (;;)
         {
@@ -98,7 +98,13 @@ void WINAPI WinMainCRTStartup(void)
             previous = now;
             charged += gap > 1000 ? 1000 : gap;
             if (gap > 1000)
+            {
                 stalled += gap - 1000;
+                // A notification first seen during this poll cannot establish
+                // that the preceding gap occurred after sign-in.
+                if (postLogon)
+                    postStall += gap - 1000;
+            }
             if (loggedOff)
                 break;
             if (locked && flags() == 0)
@@ -145,7 +151,10 @@ void WINAPI WinMainCRTStartup(void)
         else if (timedOut)
             record(role, "timeout", 1);
         if (stalled)
+        {
             record(role, "stall_ms", stalled);
+            record(role, "stall_post_ms", postStall);
+        }
         record(role, "released", released);
         record(role, "elapsed", GetTickCount() - began);
         WTSUnRegisterSessionNotification(win);
