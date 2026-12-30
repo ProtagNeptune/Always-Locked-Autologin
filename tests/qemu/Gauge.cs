@@ -20,7 +20,34 @@ class Gauge : ServiceBase
         if (File.Exists(@"C:\Program Files\HomeLabProbes\personal") && Recovery.HasLabFirmware())
             new Thread(ObserveApp) { IsBackground = true }.Start();
         new Thread(Exercises.Run) { IsBackground = true }.Start();
+        new Thread(ObserveMarker) { IsBackground = true }.Start();
         new Thread(Loop) { IsBackground = true }.Start();
+    }
+
+    // Live cue for the host only. Replay checks the provider timestamps to
+    // reject pauses that missed the handoff or the password result.
+    static void ObserveMarker()
+    {
+        try
+        {
+            int absent = 0;
+            var timer = Stopwatch.StartNew();
+            while (timer.ElapsedMilliseconds < 90000)
+            {
+                int sid = LabSession.ConsoleId();
+                if (sid > 0 && !Scope.Automatic(sid))
+                    absent = sid;
+                else if (sid > 0 && sid == absent)
+                {
+                    Bench.Note("Gauge automatic sid=" + sid);
+                    return;
+                }
+                else
+                    absent = 0;
+                Thread.Sleep(10);
+            }
+        }
+        catch (Exception e) { Bench.Note("Gauge marker error " + e.GetType().Name); }
     }
 
     // Count launches separately from Electron child processes. Record no
@@ -52,8 +79,12 @@ class Gauge : ServiceBase
     {
         if ((int)d.Reason == 5)
             sid = d.SessionId;
-        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" +
-                   LabSession.ConsoleUser(d.SessionId) + " state=" + LabSession.State(d.SessionId));
+        string user = LabSession.ConsoleUser(d.SessionId);
+        string start = Bench.Time();
+        int state = LabSession.State(d.SessionId);
+        string end = Bench.Time();
+        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
+                   " state=" + state + ((int)d.Reason == 5 && state == 1 ? " sample=" + start + "/" + end : ""));
     }
 
     static void Arso()
@@ -210,12 +241,15 @@ class Gauge : ServiceBase
 
                 if (timer.ElapsedMilliseconds >= due)
                 {
-                    string line = "Gauge n=" + Bench.Trial() + " sid=" + id +
-                                  " user=" + LabSession.ConsoleUser(id) + " state=" + LabSession.State(id) +
-                                  Apps(id);
-                    if (line != prev || timer.ElapsedMilliseconds > beat)
+                    string prefix = "Gauge n=" + Bench.Trial() + " sid=" + id + " user=" + LabSession.ConsoleUser(id);
+                    string start = Bench.Time();
+                    int state = LabSession.State(id);
+                    string end = Bench.Time();
+                    string line = prefix + " state=" + state + Apps(id);
+                    if (state == 1 || line != prev || timer.ElapsedMilliseconds > beat)
                     {
-                        Bench.Note(line);
+                        // Process enumeration can delay the log timestamp past input release.
+                        Bench.Note(line + (state == 1 ? " sample=" + start + "/" + end : ""));
                         prev = line;
                         beat = timer.ElapsedMilliseconds + 9000;
                     }

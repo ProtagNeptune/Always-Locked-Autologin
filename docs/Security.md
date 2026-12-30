@@ -4,6 +4,8 @@
 
 Both Windows setup options give [Windows Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) priority. Windows controls authentication and locking on that path. The app does not read the credentials Windows prepares. Its input helper protects only the app's own sign-in attempt.
 
+On a fallback boot, the provider also requests a [Windows lock during sign-in](WindowsLock.md). The setting affects the whole computer. A provider crash can leave it set for a later sign-in. The app still requires a separate lock confirmation.
+
 ### How the app detects a prepared restart
 
 At setup, [RestartSignOn](../src/managed/RestartSignOn.cs) records the most recent event 320 or 322 from the Windows LSA Operational log. It saves the event number, record ID and UTC timestamp, or an empty-history marker. This lets the service distinguish an earlier restart from a new preparation.

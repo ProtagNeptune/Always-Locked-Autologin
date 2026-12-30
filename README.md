@@ -5,7 +5,11 @@ The goal is to **sign you in automatically once per boot** so your usual apps ca
 For example, after a crash, Windows can sign you in and open T3 Code from the Startup folder. When you return, you unlock Windows with your password or Windows Hello PIN.
 
 > [!WARNING]
-> **The app's fallback signs in before it locks.** The desktop can be visible and input can resume during that gap. This is experimental software. We run installation and sign-in tests in disposable QEMU virtual machines.
+> **The app cannot guarantee a continuous lock.** Windows can report an unlocked session during sign-in. The desktop can be visible and input can resume before the lock takes effect.
+
+In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
+
+If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## How do I update the app?
 
@@ -39,7 +43,7 @@ Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It lea
 | What happens next? | Who signs you in? | Who locks the screen? |
 | --- | --- | --- |
 | Windows prepares a planned restart | Windows uses ARSO | Windows handles the lock |
-| Crash, power-on or restart without ARSO preparation | The app tries once if enabled | The app asks Windows to block input before sign-in and lock afterwards |
+| Crash, power-on or restart without ARSO preparation | The app tries once if enabled | The app blocks input, requests a Windows lock and keeps its backup locks ready |
 | You turn off ARSO in Windows Settings | The app can still sign you in on every boot | The app uses the same input block and lock |
 | Windows reports a preparation failure or the app cannot verify the boot | The app steps aside. You may need to sign in | Windows controls sign-in |
 | After the one-boot trial ends | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |
@@ -102,7 +106,7 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 ## Is the screen always locked?
 
-**We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
+**We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
@@ -111,6 +115,8 @@ One helper blocks input while two others ask Windows to lock. The block normally
 In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in two 95-second tests. Input still returned too early after a longer pause.
 
 In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review), we updated from v0.1.0 without retyping the password. Both startup programs ran while Windows was locked. We unlocked the session and uninstalled with the new EXE.
+
+In the [v0.2.0 Full test](docs/Full20.md), the helper confirmed the lock before releasing input after freezes of 95, 125 and 240 seconds. After a **310-second freeze**, the helper timed out and released input before we could confirm a lock. Both test programs started while locked in all four cases.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
@@ -131,5 +137,7 @@ The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)
+
+The [QEMU suite guide](tests/qemu/Suite.md) explains how to repeat the tests. The [Full results](docs/Full20.md) cover the automated checks, retries and separate recovery tests.
 
 The Windows app uses Microsoft's [Fluent Disguised Face emoji](https://github.com/microsoft/fluentui-emoji/tree/main/assets/Disguised%20face) under the [MIT license](src/managed/FluentEmoji.LICENSE.txt).

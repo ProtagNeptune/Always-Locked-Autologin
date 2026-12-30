@@ -4,7 +4,7 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
                     'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy',
-                    'owneralways','owneroff','ownerpower','ownerhybrid','ownerend',
+                    'owneralways','owneroff','ownerpower','ownerhybrid','ownerend','ownerchange','ownerrecover',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
       [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial)
@@ -53,7 +53,16 @@ function Report([string]$message) {
 function Require([bool]$ok,[string]$reason) { if (!$ok) { throw $reason } }
 function Snapshot {
     $p=Get-ItemProperty $policy
+    $root=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    $key=$root.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon')
+    try {
+        $name='ForceAutoLockOnLogon'
+        $request=if ($key.GetValueNames() -contains $name) {
+            [ordered]@{kind=$key.GetValueKind($name).ToString();value=$key.GetValue($name,$null,'DoNotExpandEnvironmentNames')}
+        }
+    } finally { if ($key) { $key.Dispose() }; $root.Dispose() }
     [ordered]@{
+        windowsLock=$request
         lsa=(Get-WinEvent -ListLog $historyLog).IsEnabled
         sync=$p.RunLogonScriptSync
         arso=$p.DisableAutomaticRestartSignOn
@@ -562,6 +571,21 @@ try {
             $Restart=$true
         }
         if ($Case -eq 'ownerreset') {
+            # Gauge starts on the next boot. Record the last crash here so
+            # a crash already in the base image cannot stand in for our reset.
+            $query=[System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
+                'System',[System.Diagnostics.Eventing.Reader.PathType]::LogName,
+                "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41]]")
+            $query.ReverseDirection=$true
+            $reader=[System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
+            try {
+                $previous=$reader.ReadEvent()
+                if ($null -eq $previous) { Report 'Boot event=41 absent' }
+                else {
+                    try { Report "Boot event=41 record=$($previous.RecordId)" }
+                    finally { $previous.Dispose() }
+                }
+            } finally { $reader.Dispose() }
             Report 'PASS ownerreset ready'
             Pump 120000
             throw 'Reset did not occur'
@@ -585,7 +609,13 @@ try {
                      (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Log or settings not restored'
             Report 'PASS fallback and removal restored disabled log'
         }
-    } elseif ($Case -in 'owneroff','ownerpower','ownerhybrid','ownerend') {
+    } elseif ($Case -eq 'ownerrecover') {
+        Require ((Test-Path "$dir\rejected") -and !(Test-Path "$dir\armed") -and
+                 (Read-OptOut) -eq 1) 'Expected rejected password and manual recovery'
+        Remove-Manager
+        Require ((Read-OptOut) -eq 1 -and (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal failed'
+        Report 'PASS every removed and account ARSO off'
+    } elseif ($Case -in 'owneroff','ownerpower','ownerhybrid','ownerend','ownerchange') {
         Check-Enabled
         $settings=Get-ItemProperty $config
         $boot=$settings.RecurringBoot
@@ -607,7 +637,13 @@ try {
                  $latest.TimeCreated.ToUniversalTime().Ticks -eq [long]$boot[3]) 'Service used stale boot evidence'
         Report "verified boot=$($latest.RecordId) type=$($latest.Properties[0].Value)"
         Report "every decision=$($boot[2]) boot=$($boot[0]) opt-out=1 armed"
-        if ($Case -eq 'ownerend') {
+        if ($Case -eq 'ownerchange') {
+            Require ($latest.Properties[0].Value -eq 1) 'Expected Fast Startup before password change'
+            Report 'Enter a different disposable password for manual recovery'
+            $secure=ConvertTo-SecureString (Read-TestPassword) -AsPlainText -Force
+            try { Set-LocalUser -Name $testName -Password $secure } finally { $secure.Dispose() }
+            Report 'PASS changed guest password outside the app'
+        } elseif ($Case -eq 'ownerend') {
             Remove-Manager
             Require ((Read-OptOut) -eq 1 -and (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Removal failed'
             Report 'PASS every removed and account ARSO off'

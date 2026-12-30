@@ -1,6 +1,8 @@
 """Synthetic event streams and FAT image checks, with no Windows setup."""
 
 import hashlib
+import io
+import json
 from pathlib import Path
 import struct
 import sys
@@ -11,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import build, compile_lab, media, package_lab, package_manager
 from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
-                          analyse_log, analyse_trial, provider_attempt, sessions)
+                          analyse_log, analyse_trial, main, provider_attempt, sessions)
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -21,6 +23,7 @@ TRACE = """12:00:00.000 Gauge ready
 12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1
 12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0
 12:00:02.198 Input locked=1 pid=402
+12:00:02.198 Input release_begin=1 pid=402
 12:00:02.199 Input released=1 pid=402
 12:00:02.204 Watch lock-confirmed sid=1 state=0
 12:00:03.011 Entry route=automatic sid=1 n=1
@@ -41,6 +44,107 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_input_helper_receives_lock_before_independent_observer(self):
+        events = RECURRING.replace("12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1",
+                                   "12:00:02.200 Gauge WTS=5 sid=1 user=LabSeat state=0")
+        events = events.replace("12:00:02.198 Input locked",
+                                "12:00:02.170 Input WTS=5 pid=402\n"
+                                "12:00:02.190 Input WTS=7 pid=402\n12:00:02.198 Input locked")
+
+        def passes(trace):
+            return provider_attempt(next(sessions(trace)), owner=True, recurring=True)["pass"]
+
+        self.assertTrue(passes(events))
+        self.assertFalse(passes(events.replace("Input WTS=7 pid=402", "Input WTS=7 pid=405")))
+        unrelated = events.replace("Input WTS=5 pid=402", "Input WTS=5 pid=405")
+        self.assertFalse(passes(unrelated.replace("Input WTS=7 pid=402", "Input WTS=7 pid=405")))
+        self.assertFalse(passes(events.replace("02.190 Input", "02.199 Input")))
+        self.assertFalse(passes(events.replace("Gauge WTS=7", "Gauge WTS=8")))
+
+    def test_windows_lock_request_does_not_replace_lock_evidence(self):
+        request = "12:00:00.018 Trial native_requested=1 pid=401\n"
+        result = "12:00:00.039 Trial native_result_absent=1 pid=401\n"
+        trace = RECURRING.replace("12:00:00.020", request + "12:00:00.020").replace(
+            "12:00:00.040", result + "12:00:00.040")
+
+        def passes(log, required=True):
+            return provider_attempt(next(sessions(log)), owner=True, recurring=True,
+                                    require_windows_lock=required)["pass"]
+
+        self.assertTrue(passes(trace))
+        self.assertFalse(passes(trace.replace("native_result_absent", "native_absent")))
+        self.assertFalse(passes(trace.replace("Input release_begin", "Old release_begin")))
+        removed = trace.replace("native_result_absent=1", "native_cleanup=0")
+        self.assertFalse(passes(removed))
+        self.assertTrue(passes(removed, False))
+        skipped = trace.replace("native_requested=1", "native_skip=0").replace(result, "")
+        self.assertTrue(passes(skipped, False))
+        self.assertFalse(passes(skipped))
+        self.assertFalse(passes(RECURRING))
+        for before, after in [
+                (request, ""), (result, ""), (request, request * 2),
+                ("native_requested=1 pid=401", "native_requested=1 pid=999"),
+                ("native_result_absent=1", "native_cleanup=5"),
+                ("00.018 Trial native", "00.021 Trial native")]:
+            self.assertFalse(passes(trace.replace(before, after)), before)
+        self.assertFalse(passes(request + trace.replace(request, "")))
+
+    def test_strict_paused_cli_checks_request_and_result(self):
+        prefix, rest = RECURRING.split("12:00:00.040")
+        log = (prefix.replace("12:00:00.", "11:59:08.") + "12:00:00.040" + rest).replace(
+            "12:00:02.199 Input released", "12:00:02.199 Input stall_ms=51000 pid=402\n"
+            "12:00:02.199 Input released")
+        log = log.replace("11:59:08.020", "11:59:08.018 Trial native_requested=1 pid=401\n11:59:08.020")
+
+        def verify(outcome, strict=True):
+            args = ["verify_boots", "--paused-boot", "guest.log"]
+            if strict:
+                args.append("--require-windows-lock")
+            data = log.replace("12:00:00.040", "12:00:00.039 Trial " + outcome + " pid=401\n12:00:00.040")
+            if not outcome:
+                data = log.replace("11:59:08.018 Trial native_requested=1 pid=401\n", "")
+            with patch.object(sys, "argv", args), patch.object(Path, "read_text", return_value=data), \
+                    patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as exit:
+                main()
+            result = json.loads(out.getvalue())[0]
+            self.assertEqual(exit.exception.code, int(not result["pass"]))
+            return result
+
+        self.assertTrue(verify("native_result_absent=1")["pass"])
+        self.assertFalse(verify("")["pass"])
+        self.assertTrue(verify("", False)["pass"])
+        self.assertFalse(verify("native_cleanup=0")["pass"])
+        self.assertEqual(verify("native_cleanup=0", False)["windows_request"], "removed")
+
+    def test_observer_query_at_release(self):
+        def passes(timing):
+            sample = "12:00:03.000 Gauge n=1 sid=1 user=LabSeat state=1" + timing + "\n"
+            data = RECURRING.replace("12:00:02.201 Gauge", sample + "12:00:03.500 Gauge")
+            return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
+
+        self.assertTrue(passes(" sample=12:00:02.100/12:00:02.101"))
+        self.assertFalse(passes(" sample=12:00:02.200/12:00:02.201"))
+        self.assertFalse(passes(" sample=12:00:02.100/12:00:02.210"))
+        self.assertFalse(passes(""))
+
+    def test_release_interval_and_late_manual_unlock(self):
+        def passes(data):
+            return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
+
+        self.assertFalse(passes(RECURRING.replace("12:00:02.199 Input released",
+                                "12:00:02.199 Input released=1 pid=999\n12:00:02.199 Input released")))
+        observed = "Gauge n=1 sid=1 user=LabSeat state=1 sample="
+        early = RECURRING.replace("12:00:02.201 Gauge", "12:00:02.200 " + observed +
+                                  "12:00:02.198/12:00:02.198\n12:00:02.201 Gauge")
+        self.assertFalse(passes(early))
+        late = RECURRING.replace("12:01:00.200 Gauge", "12:01:00.100 " + observed +
+                                 "12:01:00.001/12:01:00.002\n12:01:00.200 Gauge")
+        self.assertTrue(passes(late))
+        self.assertTrue(self.check(late)["pass"])
+        self.assertFalse(self.check(late.replace("12:01:00.001/12:01:00.002", "12:00:38.001/12:00:38.002"))["pass"])
+        self.assertFalse(passes(late.replace("Gauge WTS=8", "Gauge WTS=6")))
+        self.assertFalse(passes(late.replace("12:01:00.001/12:01:00.002", "12:00:02.200/12:00:02.201")))
+
     def test_long_stall_after_logon_still_needs_lock_before_release(self):
         prefix, rest = RECURRING.split("12:00:02.201")
         prefix = prefix.replace("12:00:00.", "11:58:00.").replace("12:00:01.", "11:58:01.")
@@ -109,6 +213,8 @@ QA PASS owneralways ready
                 log += "Gauge ready\n" + TRACE[TRACE.index("12:00:04.220"):]
             else:
                 log += fallback
+            if case is None:
+                log += "Boot event=41 absent\n"
             if case == "ownerpower":
                 log += "Boot event=41 record=112\n"
             if case:
@@ -116,6 +222,8 @@ QA PASS owneralways ready
                 log += f"QA every decision={decision} boot={number} opt-out=1 armed\nQA PASS {case}\n"
         log += "QA PASS every removed and account ARSO off\n"
         self.assertTrue(analyse_every_boot(log)["pass"])
+        self.assertFalse(analyse_every_boot(log.replace(
+            "Gauge ready", "Gauge ready\n12:00:00.005 Trial native_requested=1 pid=401", 1))["pass"])
         # A reset can lose System log records even after a registry flush.
         for record in ("101", "97"):
             rollback = log.replace("record=102", "record=" + record).replace("boot=102", "boot=" + record)
@@ -214,7 +322,7 @@ QA PASS ownerremove
 2026-01-01T13:02:13 QA PASS ownerremove
 """
         self.assertTrue(analyse_trial(owner, owner=True)["pass"])
-        reset = (boot + "QA ARSO baseline=12 policy=[]\nQA PASS ownerreset ready\n" +
+        reset = (boot + "QA ARSO baseline=12 policy=[]\nQA Boot event=41 absent\nQA PASS ownerreset ready\n" +
                  boot + owner.split(boot)[1] + "\nGauge LSA320 record=12 when=earlier\nBoot event=41 record=88\n")
         self.assertTrue(analyse_fallback(boot + reset)["pass"])
         disabled = reset.replace("reset ready", "policy").replace("policy=[]", "policy=[1]")
@@ -277,6 +385,7 @@ QA PASS ownerremove
             ("state=0 shell=False", "state=0 shell=True"),
             ("lock-confirmed", "lock-requested"),
             ("RUN state=0", "RUN state=1"),
+            ("RUN state=0", "RUN state=1 pid=70 app=RUN sid=1 born=1\n12:00:30.405 RUN state=0"),
             ("STARTUP state=0", "STARTUP state=1"),
             ("T3-WINDOW state=0", "T3-WINDOW state=1"),
             ("@12:00:04.200", "@12:00:01.500"),

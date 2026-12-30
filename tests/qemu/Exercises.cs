@@ -63,8 +63,10 @@ static class Exercises
                 f.Position = offset;
                 lines = reader.ReadToEnd();
             }
-            if (!lines.Contains("Trial submitted=1 ")) continue;
+            // The provider now writes its submission timestamp at ReportResult.
+            if (!lines.Contains("Trial vault_ready=1 ")) continue;
             int sid = LabSession.ConsoleId();
+            if (sid <= 0 || !Scope.Automatic(sid)) continue;
             if (code == "late" && LabSession.ConsoleUser(sid) != "LabSeat") continue;
             int state = LabSession.State(sid);
             int helpers = End("Helper"), service = End("Watch");

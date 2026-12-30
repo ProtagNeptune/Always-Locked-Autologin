@@ -2,6 +2,8 @@
 
 Use one offline, disposable Windows guest. Keep a separate clean base disk and work on a writable copy. Each test below needs a fresh copy unless it continues a previous step.
 
+For repeat runs, use the [Quick, Standard or Full suite](Suite.md). The individual procedures below are still available for diagnosis.
+
 ## Windows installer
 
 Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#build). Start from the clean HomeLab guest with its original firmware identifier, serial log and QEMU disk. Attach the drive read-only. Use elevated Windows PowerShell inside the guest for each script command. Keep personal credentials and Microsoft accounts out of the guest.
@@ -38,7 +40,7 @@ Start each case on a fresh copy of the renamed guest after `ownerprep`. Keep the
 | --- | --- |
 | `ownermenu` | The fixture starts with the account opted out of ARSO. After it exits, use **Start → Power → Restart** inside Windows. |
 | `ownerplan` | The fixture starts with the account opted in and requests a Windows restart with `shutdown /g`. |
-| `ownerreset` | Wait for `PASS ownerreset ready` and reset the disposable VM through QEMU. |
+| `ownerreset` | Use the updated test drive to record the crash history. Reset the disposable VM through QEMU within 120 seconds of `PASS ownerreset ready`. |
 | `ownerplain` | The fixture uses `shutdown /r` without requesting ARSO. |
 | `ownerpolicy` | The fixture disables ARSO in the guest before setup and uses `shutdown /g`. |
 
@@ -86,7 +88,7 @@ Use the [manager test image and trial script](../../docs/Manager.md#repeat-the-a
 1. For a real update, install on an older HomeLab build, record the version and preference, then service that guest with a trusted offline Windows update. The optional `update` fixture expects the lab's own read-only disc with `update.ps1`. The repository does not include that disc. After reboot, verify the installed build, the manual sign-in prompt and the absence of both `Input held=1` and `Trial submitted=1`. Check the notice, then run `resume`. Test sign-in and removal on separate copies.
 2. For the administrator check, run `admin`. The optional read-only E: drive can supply `T3CODE.ZIP` containing only a clean `program` directory and the application files. The script creates a fresh shortcut in the guest. Keep all personal settings, account data and live sessions out of the VM. Use `--require-app --require-vault` for the boot log. A denial applies to the unelevated app in that session.
 3. Use `stress` to prepare a powered-off parent. Start a child. Wait at least 130 seconds after Explorer appears and check the lock, input release, Startup and storage results. Reset QEMU with `system_reset`. Repeat after the same checks. Earlier resets can send Windows into Automatic Repair. Save the initial boot separately. For 15 resets run `scripts/lab.ps1 verify --reset --boots 15` and `scripts/lab.ps1 verify --require-vault --boots 15` with the subsequent log paths. The first checks the lock and shell. The second requires Startup and storage evidence. Sampling cannot rule out every visible frame or prove that physical input was blocked.
-4. On another child of the powered-off parent, add `-smbios type=2,product=HomeLabTest-combined`. The test service tries to stop the three helpers and watchdog after submission. Use `HomeLabTest-late` to wait for the target session first. Check the actual counts, backup lock or sign-out, and manual access. Missed triggers are inconclusive.
+4. On another child of the powered-off parent, add `-smbios type=2,product=HomeLabTest-combined`. The test service tries to stop the three helpers and watchdog once it sees a fresh password load and the automatic session marker. That marker can appear just before Windows receives the credentials. Use `HomeLabTest-late` to wait for the target session first. Check the actual counts, backup lock or sign-out, and manual access. Missed triggers are inconclusive.
 5. Use `HomeLabTest-sleep` or `HomeLabTest-hibernate` for a single suspend request behind the lock. Wake a suspended VM with QMP `system_wakeup`. For hibernation, power on the same disk with the same firmware. Verify the same locked session, a resume event and no second submission. A rejected request or cold boot does not count.
 6. To exercise version comparisons without changing Windows, use `HomeLabTest-` followed by `any`, `revision`, `major`, `continue`, `unknown` or `auto`. The fixture changes only the manager's saved comparison data, then restarts once. Only `revision` and `continue` should sign in on the second boot. Check removal with `verify` after `auto`.
 

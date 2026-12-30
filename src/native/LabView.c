@@ -23,6 +23,7 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 #include <winsvc.h>
 #include "shared.h"
 #include "Scope.h"
+#include "WindowsLock.h"
 #include <wincrypt.h>
 typedef ICredentialProviderCredential2 Tile;
 typedef ICredentialProvider View;
@@ -476,6 +477,7 @@ static void finishInputAttempt(BOOL cancelled)
     CloseHandle(event);
 }
 
+static DWORD inputHelper;
 static BOOL startHelpers(void)
 {
     HANDLE event = CreateEventW(NULL, TRUE, FALSE, INPUT_CANCEL_EVENT);
@@ -510,6 +512,8 @@ static BOOL startHelpers(void)
             record("Trial", "creation_error", GetLastError());
             return FALSE;
         }
+        if (helpers[j].role == L'4')
+            inputHelper = pi.dwProcessId;
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -526,8 +530,99 @@ static BOOL startHelpers(void)
     return FALSE;
 }
 
-static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
-                             CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
+// Winlogon may consume this undocumented machine-wide hint during sign-in.
+// Serialise the handle and its timestamp as a pair across provider callbacks.
+static SRWLOCK requestGuard = SRWLOCK_INIT;
+static HKEY lockKey, receiptKey;
+static FILETIME lockStamp;
+static SYSTEMTIME submittedAt;
+static LONG submissionPending;
+
+static void clearRequest(BOOL passwordResult)
+{
+    LockCheck check = {0};
+    if (lockKey)
+    {
+        check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
+        RegDeleteValueW(receiptKey, LOCK_RECEIPT);
+        RegCloseKey(receiptKey);
+        RegCloseKey(lockKey);
+        lockKey = receiptKey = NULL;
+    }
+    // Preserve trace order without putting a file write before registry cleanup.
+    if (passwordResult && InterlockedExchange(&submissionPending, 0))
+        recordAt("Trial", "submitted", 1, submittedAt);
+    if (check.event)
+        recordLockCheck("Trial", check);
+}
+
+static void finishWindowsLock(BOOL passwordResult)
+{
+    AcquireSRWLockExclusive(&requestGuard);
+    clearRequest(passwordResult);
+    ReleaseSRWLockExclusive(&requestGuard);
+}
+
+static void requestWindowsLock(void)
+{
+    AcquireSRWLockExclusive(&requestGuard);
+    clearRequest(FALSE);
+    HKEY key = NULL, readiness = NULL;
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, 0, LOCK_ACCESS, &readiness);
+    if (!rc)
+        rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
+    // Check access to the timestamp before changing anything.
+    if (!rc)
+        rc = lastWrite(key, &lockStamp);
+    if (rc)
+    {
+        record("Trial", "native_open_error", rc);
+        goto done;
+    }
+    rc = RegQueryValueExW(key, LOCK_VALUE, NULL, NULL, NULL, NULL);
+    if (rc != ERROR_FILE_NOT_FOUND)
+    {
+        record("Trial", "native_skip", rc);
+        goto done;
+    }
+    DWORD one = 1;
+    rc = RegSetValueExW(key, LOCK_VALUE, 0, REG_DWORD, (BYTE *)&one, sizeof(one));
+    if (rc)
+    {
+        record("Trial", "native_error", rc);
+        goto done;
+    }
+    // A matching DWORD alone cannot identify our write. Retry once, then
+    // report the unresolved request rather than deleting an unowned value.
+    rc = lastWrite(key, &lockStamp);
+    if (rc)
+        rc = lastWrite(key, &lockStamp);
+    if (rc)
+    {
+        record("Trial", "native_stamp_error", rc);
+        goto done;
+    }
+    LockReceipt receipt = {lockStamp, GetCurrentProcessId(), inputHelper};
+    rc = RegSetValueExW(readiness, LOCK_RECEIPT, 0, REG_BINARY, (BYTE *)&receipt, sizeof(receipt));
+    if (rc)
+    {
+        recordLockCheck("Trial", removeWindowsLock(key, &lockStamp, FALSE));
+        record("Trial", "native_receipt_error", rc);
+        goto done;
+    }
+    lockKey = key;
+    receiptKey = readiness;
+    key = readiness = NULL;
+    record("Trial", "native_requested", 1);
+done:
+    if (readiness)
+        RegCloseKey(readiness);
+    if (key)
+        RegCloseKey(key);
+    ReleaseSRWLockExclusive(&requestGuard);
+}
+
+static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
 {
     for (int j = 0; j < 320 && !watchRunning(); j++)
         Sleep(25);
@@ -561,11 +656,9 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
     testValue(&k->Logon.UserName, buf, &at, labUser);
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
-    // Publish only when ready to submit.
     if (!ready || !watchRunning() || !allowed(expected) || !startHelpers() || !checkWatch(1800) ||
-        !allowed(expected) || !beginAttempt())
+        !allowed(expected))
     {
-        cancelAttempt();
         finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
         CoTaskMemFree(buf);
@@ -576,8 +669,6 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
     out->ulAuthenticationPackage = id;
     out->cbSerialization = at;
     out->rgbSerialization = buf;
-    *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
-    record("Trial", "submitted", 1);
     return S_OK;
 }
 
@@ -617,7 +708,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         }
         record("Trial", "spent", 1);
     }
-    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, response, out);
+    CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION prepared = {0};
+    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, &prepared);
     if (trialAttempt)
     {
         WCHAR path[MAX_PATH];
@@ -625,11 +717,36 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         BOOL removed = name && (DeleteFileW(name) || GetLastError() == ERROR_FILE_NOT_FOUND);
         record("Trial", "forgotten", removed);
     }
-    return hr;
+    if (!prepared.rgbSerialization)
+        return hr;
+
+    // The helpers, logon script and watchdog all treat this marker as
+    // authority to lock. A provider exit during setup must leave it absent.
+    DWORD session = 0;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &session) && session && !automaticSession(session))
+    {
+        requestWindowsLock();
+        if (beginAttempt(session))
+        {
+            *out = prepared;
+            *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
+            // After publishing the marker, return without waiting on the trace file.
+            GetLocalTime(&submittedAt);
+            InterlockedExchange(&submissionPending, 1);
+            return S_OK;
+        }
+        finishWindowsLock(FALSE);
+    }
+    finishInputAttempt(TRUE);
+    SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
+    CoTaskMemFree(prepared.rgbSerialization);
+    record("Trial", "cancelled", 1);
+    return S_OK;
 }
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
 {
+    finishWindowsLock(TRUE);
     if (s)
         *s = NULL;
     if (i)
@@ -704,6 +821,7 @@ static Users users = {&uv};
 
 static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
 {
+    finishWindowsLock(FALSE);
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
     note("SetUsageScenario", s);
