@@ -116,7 +116,40 @@ class Watch : ServiceBase
     static volatile int locked = -1, logon = -1;
     static Stopwatch timer = Stopwatch.StartNew();
     static long fastUntil = 49000;
+    static readonly AutoResetEvent changed = new AutoResetEvent(false);
+    static long active, previousTick;
     static long start = -1;
+    static int orphanSid, orphanPid;
+    static long orphanSince;
+
+    // Only retire a pending submission after its process has gone and the
+    // console stays empty. An accepted attempt no longer has this value.
+    static void CheckAbandoned(int id, string user)
+    {
+        int pid = id > 0 && user == "empty" && logon != id ? Scope.SubmittingProcess(id) : 0;
+        if (pid == 0) { orphanPid = 0; return; }
+        try
+        {
+            using (var process = Process.GetProcessById(pid))
+                if (!process.HasExited) { orphanPid = 0; return; }
+        }
+        catch (ArgumentException) { } // PID no longer present
+        if (pid != orphanPid || id != orphanSid)
+        {
+            orphanSid = id;
+            orphanPid = pid;
+            orphanSince = active;
+            return;
+        }
+        if (active - orphanSince >= 5000 && LabSession.ConsoleId() == id &&
+            LabSession.ConsoleUser(id) == "empty" && logon != id &&
+            Scope.SubmittingProcess(id) == pid && !Scope.Confirmed(id))
+        {
+            Scope.End(id);
+            orphanPid = 0;
+            Bench.Note("Watch abandoned sid=" + id);
+        }
+    }
     static long lastLogonUtc;
     static long bootRecord;
 
@@ -236,10 +269,11 @@ class Watch : ServiceBase
                 return;
             }
             logon = sid;
-            Interlocked.Exchange(ref start, timer.ElapsedMilliseconds);
+            Interlocked.Exchange(ref start, Interlocked.Read(ref active));
         }
         if (e == 7)
             locked = sid;
+        changed.Set();
         Bench.Note("Watch WTS=" + e + " sid=" + sid + " user=" + LabSession.ConsoleUser(sid) +
                    " state=" + LabSession.State(sid));
     }
@@ -311,6 +345,9 @@ class Watch : ServiceBase
                         Bench.Note("Watch prepared n=" + n);
                     }
                 }
+                long tick = timer.ElapsedMilliseconds;
+                Interlocked.Add(ref active, Math.Min(1000L, tick - previousTick));
+                previousTick = tick;
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);
                 int state = LabSession.State(id);
@@ -335,6 +372,7 @@ class Watch : ServiceBase
                     CheckRequest(id, user == "empty", ref verified, ref signedout);
                     if (user == "empty") CheckBackup();
                 }
+                if (n > 0) CheckAbandoned(id, user);
                 if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
                 {
                     // A settings change can restart the watchdog after the
@@ -351,16 +389,16 @@ class Watch : ServiceBase
                     {
                         if (logon < 0 && state == 1)
                         {
-                            Interlocked.CompareExchange(ref start, timer.ElapsedMilliseconds, -1);
+                            Interlocked.CompareExchange(ref start, active, -1);
                         }
                         long begin = Interlocked.Read(ref start);
-                        if (begin >= 0 && timer.ElapsedMilliseconds - begin >= 10000 &&
+                        if (begin >= 0 && active - begin >= 10000 &&
                             LabSession.ConsoleUser(id) == "LabSeat" && LabSession.State(id) != 0 &&
                             Scope.Automatic(id))
                         {
                             signedout = Bench.WTSLogoffSession(IntPtr.Zero, id, false);
                             Bench.Note("Watch logoff=" + signedout + " sid=" + id +
-                                       " after_ms=" + (timer.ElapsedMilliseconds - begin));
+                                       " active_ms=" + (active - begin));
                         }
                     }
                 }
@@ -369,7 +407,7 @@ class Watch : ServiceBase
             {
                 Bench.Note("Watch error " + e.GetType().Name);
             }
-            Thread.Sleep(timer.ElapsedMilliseconds < fastUntil ? 130 : 650);
+            changed.WaitOne(timer.ElapsedMilliseconds < fastUntil ? 130 : 650);
         }
     }
 

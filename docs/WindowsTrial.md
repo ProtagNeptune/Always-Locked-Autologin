@@ -72,9 +72,9 @@ With **Enable every boot**, a pause keeps your saved password. With **Test on ne
 
 ## Update the app
 
-Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the four installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files.
+Open the latest EXE from the account that set up automatic sign-in. For an active every-boot installation, the manager compares the five installed files with the copies inside the EXE. It also checks whether the password still needs to move to ProgramData. The manager does not contact GitHub or decide which EXE is newer. An older EXE can also contain different files.
 
-An interrupted update can leave a temporary `.new` file beside an installed component. **Update app** removes these temporary copies even when all four installed files already match.
+An interrupted update can leave a temporary `.new` file beside an installed component. **Update app** removes these temporary copies even when all five installed files already match.
 
 Choose **Update app** to install this copy. The app keeps the saved password if you leave the field blank. Enter your current Windows password to replace it. The button also saves your selected Windows update option. After a successful update, look for **App updated** and **Save changes**.
 

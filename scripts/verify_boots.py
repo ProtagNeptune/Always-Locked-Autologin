@@ -69,17 +69,22 @@ def input_check(events, logon, errors, measures, *, paused=False):
         errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return
     offsets = [elapsed(start, stamp) for stamp in (submit, logon, locked, released)]
-    if offsets != sorted(offsets) or offsets[-1] >= (90_000 if paused else 30_000):
+    if offsets != sorted(offsets) or offsets[-1] >= (300_000 if paused else 30_000):
         errors.append("inconsistent input helper timing")
         return
     if paused:
         stalls = [int(match[1]) for _, message in events
                   if (match := re.fullmatch(rf"Input stall_ms=(\d+) pid={pid}", message))]
+        # A pause can happen on either side of the session notification.
+        before = offsets[1] - offsets[0]
+        after = offsets[2] - offsets[1]
         if (len(stalls) != 1 or not 50_000 <= stalls[0] <= offsets[-1] or
-                offsets[1] - offsets[0] < 50_000 or offsets[-1] - stalls[0] >= 30_000):
-            errors.append("missing or inconsistent 52-second pause before logon")
+                max(before, after) < 50_000 or offsets[-1] - stalls[0] >= 30_000):
+            errors.append("missing or inconsistent long pause during sign-in")
             return
         measures["input_stall_ms"] = stalls[0]
+        if after >= 50_000:
+            measures["stall_after_logon"] = True
     measures["input_before_submission_ms"] = offsets[0]
     measures["input_to_release_ms"] = offsets[-1]
 
@@ -161,7 +166,8 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         errors.append("missing lock notification before unlock or logoff")
         return result()
     measures["lock_ms"] = elapsed(logon, lock)
-    if measures["lock_ms"] >= 30_000:
+    allowance = measures["input_stall_ms"] if measures.get("stall_after_logon") else 0
+    if measures["lock_ms"] >= 30_000 + allowance:
         errors.append("late lock or inconsistent clock")
     # The Windows components never write to a physical serial port. Observe
     # the shell and both startup probes from the independent guest tools.
@@ -460,7 +466,7 @@ def main():
     trials.add_argument("--every-boot", action="store_true",
                         help="Check Windows restart, opt-out, reset and power-on on one installation")
     trials.add_argument("--paused-boot", action="store_true",
-                        help="Check a single recurring boot paused for 52 seconds after submission")
+                        help="Check one recurring boot with a stall of at least 50 seconds during sign-in")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",

@@ -23,15 +23,6 @@ internal static class DesktopNotice
         return decision == Decision.Pause || decision == Decision.Unknown;
     }
 
-    internal static void StartIfPaused()
-    {
-        if (!Pending() || SystemInformation.BootMode != BootMode.Normal) return;
-        using (Process.Start(new ProcessStartInfo(Bench.Root + "Entry.exe", "--pause")
-        {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Bench.Root
-        })) {}
-    }
-
     static bool Ready(int session)
     {
         return LabSession.ConsoleId() == session && LabSession.State(session) == 1 &&

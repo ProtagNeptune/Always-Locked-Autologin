@@ -104,9 +104,11 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 **We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
-One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [timeout](docs/Security.md#input-and-recovery) is normally 30 seconds. Long pauses can extend it to 90 seconds.
+One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
-**A long pause can leave input available before Windows locks.** After a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
+**A long pause can leave input available before Windows locks.** In an earlier build, after a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
+
+In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in two 95-second tests. Input still returned too early after a longer pause. [Version 0.1.1 recovery changes and tests](docs/Recovery11.md)
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |

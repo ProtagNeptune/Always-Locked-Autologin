@@ -14,29 +14,15 @@ class Entry
     [STAThread]
     static void Main(string[] args)
     {
-#if OWNER_TRIAL
-        if (!File.Exists(Bench.Root + "installed") || !File.Exists(Bench.Root + "journal")) return;
-#else
         if (!String.Equals(Environment.MachineName, "HomeLab", StringComparison.OrdinalIgnoreCase)) return;
-#endif
         if (!LabSession.IsTarget()) return;
         int sid = Process.GetCurrentProcess().SessionId;
-#if OWNER_TRIAL
-        if (args.Length != 0)
-        {
-            if (args.Length == 1 && args[0] == "--pause") DesktopNotice.ShowWhenReady(sid);
-            return;
-        }
-#endif
         int n = Bench.Trial();
-#if !OWNER_TRIAL
         if (File.Exists(Bench.Root + "direct.lnk") && !File.Exists(Bench.Root + "owner"))
             PrepareLegacyShortcut();
-#endif
         Run(sid, n);
     }
 
-#if !OWNER_TRIAL
     static void PrepareLegacyShortcut()
     {
         try
@@ -57,7 +43,6 @@ class Entry
         }
     }
 
-#endif
     static void Run(int sid, int n)
     {
         Bench.Note("Entry begin n=" + n + " state=" + LabSession.State(sid) +
@@ -67,12 +52,6 @@ class Entry
             if (!Scope.Automatic(sid))
             {
                 Bench.Note("Entry route=manual sid=" + sid + " n=" + n);
-#if OWNER_TRIAL
-                // The synchronous logon script must return before Explorer starts.
-                // A notification failure must never enter the lock or logoff path.
-                try { DesktopNotice.StartIfPaused(); }
-                catch (Exception) { }
-#endif
                 return;
             }
             Bench.Note("Entry route=automatic sid=" + sid + " n=" + n);

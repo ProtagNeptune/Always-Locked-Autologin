@@ -31,7 +31,7 @@ This is a precaution based on the machine's event history. It cannot prove succe
 1. The [credential provider](../src/native/LabView.c) checks whether it can offer one automatic sign-in on this boot. It waits for a reply from the watchdog service before loading the encrypted password. If either check fails, it leaves Windows at manual sign-in.
 2. The [input helper](../src/native/Helper.c) asks Windows to block keyboard and mouse input. The provider waits for the helper to report that Windows accepted the request before submitting the password.
 3. Two other helpers can request a lock. The [watchdog service](../src/managed/Watch.cs) checks for both a Windows lock notification and a locked session state.
-4. The [sign-in script](../src/managed/Entry.cs) can request a backup lock. It waits for confirmation before letting Explorer start the desktop. Windows then runs the usual startup entries.
+4. The [sign-in script](../src/native/Entry.c) can request a backup lock. It waits for confirmation before letting Explorer start the desktop. Windows then runs the usual startup entries.
 
 The [boot checks](#boot-boundaries) also cover Fast Startup. The prototype leaves the Windows Fast Startup setting unchanged.
 
@@ -45,13 +45,13 @@ Windows still creates an unlocked session. A background process can run before E
 
 ## Input and recovery
 
-The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out. The usual timeout is 30 seconds. Each gap between checks counts for at most one second towards that timeout. A pause can extend the wait. Once 90 seconds have elapsed, the helper releases input as soon as it runs its next check.
+The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out. Before sign-in it waits up to 30 seconds. After sign-in it starts a new 25-second wait. Each check counts at most one second towards these limits. If five minutes have elapsed since the input block began, the helper releases input on its next check.
 
-Before sign-in, the helper also waits for a cancellation signal. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
+Before sign-in, all three helpers listen for cancellation. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
 
 Windows can release the block earlier. [Microsoft documents two cases](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) that matter here. A blocking thread can exit, or someone can press Ctrl+Alt+Del. The readiness flag records a past success. It cannot tell the provider that the block ended early. Blocking input also leaves the screen visible.
 
-Two helpers can request a lock. The sign-in script can also request one. The service requests sign-out if the automatic session remains unlocked for 10 seconds after it detects sign-in. The script separately requests sign-out after 20 seconds without confirmation. These safeguards depend on the helpers, service and script running. Actual timings can vary.
+The two lock helpers retry while the session remains unlocked. The native sign-in script also requests a lock. The service requests sign-out after 10 seconds without a lock and the script after 20 seconds without confirmation. Each component counts up to one second per check. They start at different times. Sign-out can still finish after input returns. [Recovery changes](Recovery11.md)
 
 The [earlier recovery tests](RecoveryTests.md) showed that a watchdog readiness marker can outlive the service. The provider checks the running service's process ID and requests two separate replies from its main loop. Each request carries a new identifier. The first reply has a 3.5 second deadline. The second has a 1.8 second deadline after the helpers start. A missing or negative reply cancels the attempt. The service can still stop or freeze after the last reply.
 
