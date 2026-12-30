@@ -63,6 +63,16 @@ def input_check(events, logon, errors, measures, *, paused=False):
             return
         stamps.append(entries[0])
     start, locked, released = stamps
+    begins = [(t, m) for t, m in events if m.startswith("Input release_begin=")]
+    if sum(m.startswith("Input released=") for _, m in events) != 1:
+        errors.append("ambiguous input release")
+        return
+    if begins:
+        if (len(begins) != 1 or begins[0][1] != f"Input release_begin=1 pid={pid}" or
+                not elapsed(start, locked) <= elapsed(start, begins[0][0]) <= elapsed(start, released)):
+            errors.append("inconsistent input release interval")
+            return
+        measures["release_call_ms"] = elapsed(begins[0][0], released)
     submit = next((t for t, m in events if m.startswith("Trial submitted=1 ")), None)
     if not submit or any(m.startswith(("Input timeout=", "Input cancelled=", "Input released=0"))
                          for _, m in events):
@@ -144,7 +154,8 @@ def windows_request(events, required, errors, measures):
     elif action == f"Trial native_requested=1 pid={pid}" and len(native) == 2:
         finish, message = native[1]
         order.insert(3, finish)
-        outcome = {f"Trial native_absent=1 pid={pid}": "absent",
+        outcome = {f"Trial native_result_absent=1 pid={pid}": "absent",
+                   f"Trial native_absent=1 pid={pid}": "unattributed_absence",
                    f"Trial native_cleanup=0 pid={pid}": "removed"}.get(message)
     else:
         outcome = None
@@ -157,7 +168,7 @@ def windows_request(events, required, errors, measures):
         errors.append("expected a Windows lock request absent at the password result")
 
 
-def check_release(events, sid, lock, errors, measures):
+def check_release(events, sid, lock, errors, measures, *, manual_unlock, require_app):
     releases = [stamp for stamp, m in events if m.startswith("Input released=1 ")]
     if len(releases) != 1:
         return
@@ -167,6 +178,19 @@ def check_release(events, sid, lock, errors, measures):
         return (elapsed(release, stamp) + 43_200_000) % 86_400_000 - 43_200_000
 
     measures["release_to_observer_lock_ms"] = relative(lock)
+    # Polling can see a manual unlock before its notification. Only shorten
+    # the window when a later unlock event and every required launch exist.
+    cutoff = None
+    if manual_unlock:
+        launches = [relative(lock)]
+        for label in (["RUN", "STARTUP", "T3-WINDOW"] if require_app else ["RUN", "STARTUP"]):
+            observed = [relative(t) for t, m in events
+                        if re.match(rf"{label} state=0 .* sid={sid}(?: |$)", m)]
+            if not observed:
+                break
+            launches.extend(observed)
+        else:
+            cutoff = max(launches)
     for stamp, line in events:
         if not re.match(rf"Gauge (?:n=1|WTS=5) sid={sid} user=LabSeat state=1\b", line):
             continue
@@ -175,11 +199,13 @@ def check_release(events, sid, lock, errors, measures):
             start, end = map(relative, query.groups())
             if not start <= end <= relative(stamp):
                 errors.append("inconsistent observer query times")
+            elif cutoff is not None and start > cutoff:
+                continue
             elif start > 0:
                 errors.append("observer sampled an unlocked session after input release")
-            elif end >= 0:
+            elif end >= -measures.get("release_call_ms", 0):
                 errors.append("unlocked sample overlaps input release, timing inconclusive")
-        elif relative(stamp) >= 0:
+        elif relative(stamp) >= -measures.get("release_call_ms", 0):
             errors.append("unlocked report after input release without query timing, inconclusive")
 
 
@@ -243,6 +269,8 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
                for _, line in events if line.startswith(f"Gauge n=1 sid={sid} ")):
             errors.append("observed Task Manager or an unlocked shell during reset test")
     input_check(events[:end], logon, errors, measures, paused=paused)
+    if require_windows_lock and "release_call_ms" not in measures:
+        errors.append("missing input release interval")
     if require_vault:
         # Native trace messages can arrive after the session notification.
         markers = [m for _, m in events[:end] if m.startswith("Trial vault_ready=")]
@@ -260,7 +288,9 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     if not lock:
         errors.append("missing lock notification before unlock or logoff")
         return result()
-    check_release(events[:end], sid, lock, errors, measures)
+    manual_unlock = not reset and end < len(events) and " WTS=8 " in events[end][1]
+    check_release(events[:end], sid, lock, errors, measures, manual_unlock=manual_unlock,
+                  require_app=require_app)
     measures["lock_ms"] = elapsed(logon, lock)
     allowance = measures.get("input_post_stall_ms", 0)
     if measures["lock_ms"] >= 30_000 + allowance:
@@ -481,7 +511,7 @@ def check_native_boot(restart, errors):
                 errors.append(f"expected exactly one locked {app} launch in the console session")
 
 
-def analyse_every_boot(text, *, require_windows_lock=False):
+def analyse_every_boot(text, *, require_windows_lock=False, password_change=False):
     """One installation, Windows first, then fallback boots with the account opted out."""
     boots = re.split(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*", text)
     if len(boots) not in (6, 7):
@@ -489,6 +519,8 @@ def analyse_every_boot(text, *, require_windows_lock=False):
     _, setup, native, off, reset, power = boots[:6]
     hybrid = boots[6] if len(boots) == 7 else None
     errors = []
+    if password_change and hybrid is None:
+        errors.append("expected Fast Startup before password change")
     before = re.findall(r"QA ARSO baseline=(\d+) policy=\[(?:0)?\]", setup)
     after = re.findall(r"Gauge LSA320 record=(\d+) ", native)
     if len(before) != 1 or len(after) != 1 or int(after[0]) <= int(before[0]):
@@ -531,8 +563,9 @@ def analyse_every_boot(text, *, require_windows_lock=False):
         # A resumed observer has no second "Gauge ready" message. The guest
         # fixture compares both the record and UTC time with Kernel-Boot.
         markers = re.findall(r"QA verified boot=(\d+) type=1\b", hybrid)
+        final_case = "ownerchange" if password_change else "ownerend"
         if (len(markers) != 1 or f"QA every decision=0 boot={markers[0]} opt-out=1 armed" not in hybrid or
-                "QA PASS ownerend" not in hybrid):
+                f"QA PASS {final_case}" not in hybrid):
             errors.append("missing verified Fast Startup or account opt-out")
         events = [m.groups() for line in hybrid.splitlines() if (m := EVENT.match(line))]
         result = provider_attempt(events, owner=True, recurring=True, require_windows_lock=require_windows_lock)
@@ -542,7 +575,10 @@ def analyse_every_boot(text, *, require_windows_lock=False):
         waits = re.findall(r"Trial hybrid_wait_ms=\d+ pid=(\d+)", hybrid)
         if not waits or waits[0:1] != re.findall(r"Trial submitted=1 pid=(\d+)", hybrid):
             errors.append("missing Fast Startup request by the submitting provider")
-    if "QA PASS every removed and account ARSO off" not in boots[-1]:
+    if password_change:
+        if "QA PASS changed guest password outside the app" not in boots[-1]:
+            errors.append("missing password change")
+    elif "QA PASS every removed and account ARSO off" not in boots[-1]:
         errors.append("missing uninstall evidence")
     return {"pass": not errors, "errors": errors, "fallback_lock_ms": timings}
 

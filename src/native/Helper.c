@@ -14,11 +14,9 @@ static volatile DWORD fired, locked, loggedOff;
 // provider or delay the lock while waiting for registry access.
 static void recoverAbandonedRequest(void)
 {
-    WCHAR path[100];
-    wsprintfW(path, SESSION_FMT, sid);
     LockReceipt receipt;
     DWORD size = sizeof(receipt);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, path, LOCK_RECEIPT, RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, LOCK_RECEIPT, RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
                      NULL, &receipt, &size) || size != sizeof(receipt) ||
         receipt.helper != GetCurrentProcessId() || !receipt.provider)
         return;
@@ -38,7 +36,7 @@ static void recoverAbandonedRequest(void)
         record(role, "native_open_error", rc);
     else
     {
-        removeWindowsLock(key, &receipt.stamp, role);
+        removeWindowsLock(key, &receipt.stamp, role, FALSE);
         RegCloseKey(key);
     }
 }
@@ -178,7 +176,11 @@ void WINAPI WinMainCRTStartup(void)
                 break;
             }
         }
+        // Capture both ends of the call before any trace I/O can delay them.
+        SYSTEMTIME before, after;
+        GetLocalTime(&before);
         BOOL released = BlockInput(FALSE);
+        GetLocalTime(&after);
         CloseHandle(cancel);
         if (cancelled)
             record(role, "cancelled", 1);
@@ -189,7 +191,8 @@ void WINAPI WinMainCRTStartup(void)
             record(role, "stall_ms", stalled);
             record(role, "stall_post_ms", postStall);
         }
-        record(role, "released", released);
+        recordAt(role, "release_begin", 1, before);
+        recordAt(role, "released", released, after);
         record(role, "elapsed", GetTickCount() - began);
         recoverAbandonedRequest();
         WTSUnRegisterSessionNotification(win);

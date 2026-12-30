@@ -536,32 +536,30 @@ static SRWLOCK requestGuard = SRWLOCK_INIT;
 static HKEY lockKey, receiptKey;
 static FILETIME lockStamp;
 
-static void clearRequest(void)
+static void clearRequest(BOOL passwordResult)
 {
     if (!lockKey)
         return;
-    removeWindowsLock(lockKey, &lockStamp, "Trial");
+    removeWindowsLock(lockKey, &lockStamp, "Trial", passwordResult);
     RegDeleteValueW(receiptKey, LOCK_RECEIPT);
     RegCloseKey(receiptKey);
     RegCloseKey(lockKey);
     lockKey = receiptKey = NULL;
 }
 
-static void finishWindowsLock(void)
+static void finishWindowsLock(BOOL passwordResult)
 {
     AcquireSRWLockExclusive(&requestGuard);
-    clearRequest();
+    clearRequest(passwordResult);
     ReleaseSRWLockExclusive(&requestGuard);
 }
 
 static void requestWindowsLock(void)
 {
     AcquireSRWLockExclusive(&requestGuard);
-    clearRequest();
-    HKEY key = NULL, session = NULL;
-    WCHAR path[100];
-    wsprintfW(path, SESSION_FMT, pendingSession);
-    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, LOCK_ACCESS, &session);
+    clearRequest(FALSE);
+    HKEY key = NULL, readiness = NULL;
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, 0, LOCK_ACCESS, &readiness);
     if (!rc)
         rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
     // Check access to the timestamp before changing anything.
@@ -585,38 +583,31 @@ static void requestWindowsLock(void)
         record("Trial", "native_error", rc);
         goto done;
     }
-    // A transient query error must not strand the request. Retry immediately,
-    // before logging or publishing it. Never guess ownership on a later boot.
+    // A matching DWORD alone cannot identify our write. Retry once, then
+    // report the unresolved request rather than deleting an unowned value.
     rc = lastWrite(key, &lockStamp);
     if (rc)
         rc = lastWrite(key, &lockStamp);
     if (rc)
     {
-        DWORD data = 0, size = sizeof(data);
-        LONG rollback = RegGetValueW(key, NULL, LOCK_VALUE, RRF_RT_REG_DWORD, NULL, &data, &size);
-        if (!rollback && size == sizeof(data) && data == one)
-            rollback = RegDeleteValueW(key, LOCK_VALUE);
-        else if (!rollback)
-            rollback = ERROR_INVALID_DATA;
         record("Trial", "native_stamp_error", rc);
-        record("Trial", "native_rollback", rollback);
         goto done;
     }
     LockReceipt receipt = {lockStamp, GetCurrentProcessId(), inputHelper};
-    rc = RegSetValueExW(session, LOCK_RECEIPT, 0, REG_BINARY, (BYTE *)&receipt, sizeof(receipt));
+    rc = RegSetValueExW(readiness, LOCK_RECEIPT, 0, REG_BINARY, (BYTE *)&receipt, sizeof(receipt));
     if (rc)
     {
-        removeWindowsLock(key, &lockStamp, "Trial");
+        removeWindowsLock(key, &lockStamp, "Trial", FALSE);
         record("Trial", "native_receipt_error", rc);
         goto done;
     }
     lockKey = key;
-    receiptKey = session;
-    key = session = NULL;
+    receiptKey = readiness;
+    key = readiness = NULL;
     record("Trial", "native_requested", 1);
 done:
-    if (session)
-        RegCloseKey(session);
+    if (readiness)
+        RegCloseKey(readiness);
     if (key)
         RegCloseKey(key);
     ReleaseSRWLockExclusive(&requestGuard);
@@ -727,7 +718,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
 {
-    finishWindowsLock();
+    finishWindowsLock(TRUE);
     if (s)
         *s = NULL;
     if (i)
@@ -802,9 +793,9 @@ static Users users = {&uv};
 
 static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
 {
+    finishWindowsLock(FALSE);
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
-    finishWindowsLock();
     note("SetUsageScenario", s);
     offer = FALSE;
     InterlockedExchange(&hybridGrant, 0);

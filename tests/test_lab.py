@@ -23,6 +23,7 @@ TRACE = """12:00:00.000 Gauge ready
 12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1
 12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0
 12:00:02.198 Input locked=1 pid=402
+12:00:02.198 Input release_begin=1 pid=402
 12:00:02.199 Input released=1 pid=402
 12:00:02.204 Watch lock-confirmed sid=1 state=0
 12:00:03.011 Entry route=automatic sid=1 n=1
@@ -62,7 +63,7 @@ class BootTests(unittest.TestCase):
 
     def test_windows_lock_request_does_not_replace_lock_evidence(self):
         request = "12:00:00.018 Trial native_requested=1 pid=401\n"
-        result = "12:00:00.039 Trial native_absent=1 pid=401\n"
+        result = "12:00:00.039 Trial native_result_absent=1 pid=401\n"
         trace = RECURRING.replace("12:00:00.020", request + "12:00:00.020").replace(
             "12:00:00.040", result + "12:00:00.040")
 
@@ -71,7 +72,9 @@ class BootTests(unittest.TestCase):
                                     require_windows_lock=required)["pass"]
 
         self.assertTrue(passes(trace))
-        removed = trace.replace("native_absent=1", "native_cleanup=0")
+        self.assertFalse(passes(trace.replace("native_result_absent", "native_absent")))
+        self.assertFalse(passes(trace.replace("Input release_begin", "Old release_begin")))
+        removed = trace.replace("native_result_absent=1", "native_cleanup=0")
         self.assertFalse(passes(removed))
         self.assertTrue(passes(removed, False))
         skipped = trace.replace("native_requested=1", "native_skip=0").replace(result, "")
@@ -81,9 +84,8 @@ class BootTests(unittest.TestCase):
         for before, after in [
                 (request, ""), (result, ""), (request, request * 2),
                 ("native_requested=1 pid=401", "native_requested=1 pid=999"),
-                ("native_absent=1", "native_cleanup=5"),
-                ("00.018 Trial native", "00.021 Trial native"),
-                ("Gauge WTS=7", "Gauge WTS=8")]:
+                ("native_result_absent=1", "native_cleanup=5"),
+                ("00.018 Trial native", "00.021 Trial native")]:
             self.assertFalse(passes(trace.replace(before, after)), before)
         self.assertFalse(passes(request + trace.replace(request, "")))
 
@@ -108,7 +110,7 @@ class BootTests(unittest.TestCase):
             self.assertEqual(exit.exception.code, int(not result["pass"]))
             return result
 
-        self.assertTrue(verify("native_absent=1")["pass"])
+        self.assertTrue(verify("native_result_absent=1")["pass"])
         self.assertFalse(verify("")["pass"])
         self.assertTrue(verify("", False)["pass"])
         self.assertFalse(verify("native_cleanup=0")["pass"])
@@ -124,6 +126,22 @@ class BootTests(unittest.TestCase):
         self.assertFalse(passes(" sample=12:00:02.200/12:00:02.201"))
         self.assertFalse(passes(" sample=12:00:02.100/12:00:02.210"))
         self.assertFalse(passes(""))
+
+    def test_release_interval_and_late_manual_unlock(self):
+        def passes(data):
+            return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
+
+        self.assertFalse(passes(RECURRING.replace("12:00:02.199 Input released",
+                                "12:00:02.199 Input released=1 pid=999\n12:00:02.199 Input released")))
+        observed = "Gauge n=1 sid=1 user=LabSeat state=1 sample="
+        early = RECURRING.replace("12:00:02.201 Gauge", "12:00:02.200 " + observed +
+                                  "12:00:02.198/12:00:02.198\n12:00:02.201 Gauge")
+        self.assertFalse(passes(early))
+        late = RECURRING.replace("12:01:00.200 Gauge", "12:01:00.100 " + observed +
+                                 "12:01:00.001/12:01:00.002\n12:01:00.200 Gauge")
+        self.assertTrue(passes(late))
+        self.assertFalse(passes(late.replace("Gauge WTS=8", "Gauge WTS=6")))
+        self.assertFalse(passes(late.replace("12:01:00.001/12:01:00.002", "12:00:02.200/12:00:02.201")))
 
     def test_long_stall_after_logon_still_needs_lock_before_release(self):
         prefix, rest = RECURRING.split("12:00:02.201")

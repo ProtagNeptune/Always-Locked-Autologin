@@ -136,4 +136,6 @@ The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)
 
+The new [Quick, Standard and Full QEMU plans](tests/qemu/Suite.md) reuse one installation for routine checks. We have tested the sequence with simulated logs. Guest validation and timing measurements are still pending.
+
 The Windows app uses Microsoft's [Fluent Disguised Face emoji](https://github.com/microsoft/fluentui-emoji/tree/main/assets/Disguised%20face) under the [MIT license](src/managed/FluentEmoji.LICENSE.txt).

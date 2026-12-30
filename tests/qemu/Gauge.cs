@@ -219,7 +219,7 @@ class Gauge : ServiceBase
                     int state = LabSession.State(id);
                     string end = Bench.Time();
                     string line = prefix + " state=" + state + Apps(id);
-                    if (line != prev || timer.ElapsedMilliseconds > beat)
+                    if (state == 1 || line != prev || timer.ElapsedMilliseconds > beat)
                     {
                         // Process enumeration can delay the log timestamp past input release.
                         Bench.Note(line + (state == 1 ? " sample=" + start + "/" + end : ""));

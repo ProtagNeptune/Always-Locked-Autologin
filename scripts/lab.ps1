@@ -1,15 +1,15 @@
 # Run the offline tools from PowerShell 7 with captured output and no console window.
 #requires -Version 7.0
 param(
-    [ValidateSet('build', 'test', 'verify')]
+    [ValidateSet('build', 'test', 'verify', 'suite')]
     [string]$Task
 )
 
 $ErrorActionPreference = 'Stop'
-if (!$Task) { throw 'Choose build, test or verify.' }
+if (!$Task) { throw 'Choose build, test, verify or suite.' }
 $tool = switch ($Task) {
     'build'  { 'build_lab.py' }
-    'test'   { '../tests/test_lab.py' }
+    'suite'  { 'suite.py' }
     'verify' { 'verify_boots.py' }
 }
 
@@ -21,7 +21,13 @@ $start.RedirectStandardError = $true
 $start.StandardOutputEncoding = $start.StandardErrorEncoding = [Text.Encoding]::UTF8
 $start.Environment['PYTHONIOENCODING'] = 'utf-8'
 $start.ArgumentList.Add('-B')
-$start.ArgumentList.Add((Join-Path $PSScriptRoot $tool))
+if ($Task -eq 'test') {
+    foreach ($arg in '-m','unittest','discover','-s',(Join-Path $PSScriptRoot '../tests')) {
+        $start.ArgumentList.Add($arg)
+    }
+} else {
+    $start.ArgumentList.Add((Join-Path $PSScriptRoot $tool))
+}
 foreach ($argument in $args) {
     $start.ArgumentList.Add($argument)
 }

@@ -89,10 +89,8 @@ static BOOL mark(LPCWSTR path)
     return !rc && created == REG_CREATED_NEW_KEY;
 }
 
-static void record(const char *role, const char *event, DWORD value)
+static void recordAt(const char *role, const char *event, DWORD value, SYSTEMTIME t)
 {
-    SYSTEMTIME t;
-    GetLocalTime(&t);
     char buf[220];
     DWORD wrote;
     int n = wsprintfA(buf, "%02d:%02d:%02d.%03d %s %s=%u pid=%u\r\n", t.wHour, t.wMinute, t.wSecond,
@@ -104,6 +102,13 @@ static void record(const char *role, const char *event, DWORD value)
         WriteFile(f, buf, n, &wrote, NULL);
         CloseHandle(f);
     }
+}
+
+static void record(const char *role, const char *event, DWORD value)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    recordAt(role, event, value, t);
 }
 
 static DWORD inputDesk(void)

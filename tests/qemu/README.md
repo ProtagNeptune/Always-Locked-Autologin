@@ -2,6 +2,8 @@
 
 Use one offline, disposable Windows guest. Keep a separate clean base disk and work on a writable copy. Each test below needs a fresh copy unless it continues a previous step.
 
+For repeat runs, use the [Quick, Standard or Full suite](Suite.md). The individual procedures below are still available for diagnosis.
+
 ## Windows installer
 
 Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#build). Start from the clean HomeLab guest with its original firmware identifier, serial log and QEMU disk. Attach the drive read-only. Use elevated Windows PowerShell inside the guest for each script command. Keep personal credentials and Microsoft accounts out of the guest.

@@ -10,11 +10,11 @@ The request uses the undocumented `ForceAutoLockOnLogon` value under the 64-bit 
 
 The provider writes a DWORD of 1 only when it finds no value. If it finds an existing value or cannot write, the app continues with its own safeguards.
 
-The provider checks the key's last write time before the write and records it again afterwards. If both attempts to read the new timestamp fail, it immediately tries to undo the write while the value still reads DWORD 1.
+The provider checks the key's last write time before the write and records it again afterwards. If both attempts to read the new timestamp fail, it reports the error and leaves the value alone. Another program might have written the same value.
 
-The provider checks for a remaining request when Windows reports the password result or starts another sign-in cycle. It removes a remaining DWORD of 1 only if the key's last write time still matches. It also saves the timestamp and process IDs in the automatic session's temporary registry key. After releasing input, the matching helper checks once for a request from a provider process that has exited. It applies the same value and timestamp checks.
+The provider checks for a remaining request when Windows reports the password result or starts another sign-in cycle. It removes a remaining DWORD of 1 only if the key's last write time still matches. It saves the timestamp and process IDs in the input helper's temporary registry key. This key survives removal of the automatic session marker at sign-out. After releasing input, the matching helper checks once for a request from a provider process that has exited. It applies the same value and timestamp checks.
 
-These checks cannot prevent concurrent changes. A crash before the provider saves the timestamp, a change to the key or a failed deletion can leave the value behind. A later sign-in could then lock unexpectedly. Uninstall does not delete this machine-wide setting.
+These checks cannot prevent concurrent changes. A reset, a crash before the provider saves the timestamp or after the helper's only check, a change to the key or a failed deletion can leave the value behind. A later sign-in could then lock unexpectedly. Uninstall does not delete this machine-wide setting.
 
 The setting does not prove that the screen stayed locked. The input helper checks for a lock notification and a locked session. Its time limit still allows input to return if the lock takes too long. [Security limits](Security.md)
 
@@ -22,7 +22,9 @@ The setting does not prove that the screen stayed locked. The input helper check
 
 For a paused fallback boot, run `./scripts/lab.ps1 verify --paused-boot --require-windows-lock boot.log`. The strict option requires a request and an absent value at the password result. Absence does not prove that Windows acted on the request. The verifier still checks the helper and the independent observer.
 
-Without that option, the verifier accepts older logs without request records. When records exist, it distinguishes an absent value, removal by the provider and a skipped request. The observer now records the start and end of unlocked state queries. A query after input release fails verification. An overlapping query or a late unlocked report without query times makes the result inconclusive.
+Strict checks require `native_result_absent` from the password callback and timestamps immediately before and after the input release call. Older logs can still be replayed without the option. Their `native_absent` events cannot identify the callback.
+
+The observer records the start and end of unlocked state queries. An unlocked query after release fails verification. A query that overlaps the release call or a late unlocked report without query times makes the result inconclusive. When an unlock notification follows startup, the verifier stops checking new queries after the lock report and the last required launch. This avoids counting a later manual unlock as an early release.
 
 A pause between the observer's and helper's sign-in notifications can still trigger a late-lock error. Inspect both timelines and repeat an ambiguous run. Do not count it as a pass.
 

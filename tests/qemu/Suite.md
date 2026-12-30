@@ -1,0 +1,82 @@
+# Running the QEMU suites
+
+Use **Quick** for a development check, **Standard** for most pull requests and **Full** for a release or any change to lock or timeout behaviour. The time ranges are planning targets. We have only exercised the coordinator with synthetic captures so far.
+
+| Plan | What it runs | Target |
+| --- | --- | --- |
+| Quick | One-boot trial, unexpected reset, fallback lock, startup and unlock | 5–10 min |
+| Standard | One recurring installation through removal, plus one 125 s freeze | 15–25 min |
+| Full | The same installation, freezes of 95, 125 and 240 s, then six separate investigations | 35–60 min |
+
+Full runs 125 s once. Quick uses a different sign-in mode. Run it separately when the trial changes. Keep the existing [individual procedures](README.md) for other changes, including upgrades.
+
+## Preview and replay
+
+From PowerShell 7 at the repository root, print the plan or check an existing capture folder. Neither command starts a VM.
+
+```powershell
+.\scripts\lab.ps1 suite standard
+.\scripts\lab.ps1 suite standard $CaptureFolder
+```
+
+The verifier needs an append-only `main.log` with every Windows Boot Manager firmware banner, including setup. Record each freeze separately as `pause95.log`, `pause125.log` or `pause240.log`. Use a new folder for each run. Keep captures and disks private.
+
+A failure returns a nonzero exit code. **An automated pass covers only the serial checks.** Full lists outstanding investigations even on success. Record their outcomes separately, along with the EXE hash, Windows build, controller pause durations and elapsed time. Missing evidence stays unverified.
+
+## Running with a lab controller
+
+Prepare a powered-off [ownerprep guest](README.md#windows-installer) and the matching read-only test drive. Use a disposable local account. Enable hibernation and Fast Startup in the guest for Standard and Full. Match disk and firmware copies. Never share writable state or start a second VM.
+
+`Invoke-Suite.ps1` schedules each action once. It checks new serial data every half second and advances when the evidence arrives. It stops on a guest fixture failure or timeout and rechecks the completed logs after closing the VM. The default timeout is ten minutes per automated step. The controller must bound its own calls because the coordinator cannot interrupt a blocked controller.
+
+The lab supplies the `-Control` script block. It receives the fixed action name and the absolute serial file path. The coordinator has no machine-specific QEMU launcher, keyboard mapping or passwords. To run with an operator, use this adapter and perform the actions below in your existing isolated lab. Replace the prompt with your own controller calls to automate guest input and power operations.
+
+```powershell
+$operator = {
+    param($Action, $Capture)
+    Write-Host "$Action  $Capture"
+    if ((Read-Host 'Type done after the action, or stop to abort') -ne 'done') {
+        throw 'Operator stopped the run'
+    }
+}
+.\tests\qemu\Invoke-Suite.ps1 -Profile standard -Folder $NewFolder -Control $operator
+```
+
+The controller must check that the lab is idle before starting, append serial output to the supplied file, wait for power-off before copying or switching disks, and throw if an action fails. The coordinator prevents simultaneous suite runs in the same Windows session. It cannot detect unrelated controllers. On `close`, stop only this run's guest, flush its log and keep the powered-off baseline until all copies are finished. This action receives the folder and also runs on errors. Keep guest commands, fault injection and credentials inside the disposable lab.
+
+### Quick
+
+1. **ownerreset** starts a clean copy. Run `trial.ps1 ownerreset` inside the guest, enter the disposable password and choose **Test on next boot**.
+2. **reset-trial** resets that VM through QEMU after the setup marker. Wait for the locked startup checks.
+3. **unlock-trial** unlocks the same session. Discard this copy.
+
+### Standard and Full
+
+| Action | What the controller or operator does |
+| --- | --- |
+| owneralways | Start a clean copy. Run `trial.ps1 owneralways`, enter the disposable password and choose **Enable every boot**. The fixture checks the wrong password first, validates storage permissions, enables ARSO and requests a restart. |
+| native | Let Windows finish the prepared sign-in without touching the guest. Wait for locked startup. |
+| owneroff | Unlock, turn off **Use my sign-in info** in the guest and run `trial.ps1 owneroff`. Wait for fallback startup after the restart. |
+| reset | Reset the still-locked VM through QEMU. Wait for event 41 and the next locked startup. |
+| ownerpower | Unlock and run `trial.ps1 ownerpower`. Wait for full shutdown. Keep this disk and firmware as the powered-off parent for the remaining copies. |
+| cold | Start a writable child of that parent. Keep appending to the same log. |
+| ownerhybrid | Unlock, run `trial.ps1 ownerhybrid` and wait for shutdown. |
+| hybrid | Power on the same child and wait for locked startup. |
+| ownerchange | Unlock and run `trial.ps1 ownerchange`. It requires a type 1 boot. Enter a different disposable 18-digit password at the masked prompt. Wait for shutdown. |
+| rejection | Power on the same child and wait for Windows to reject the saved password and the helper to release input. |
+| ownerrecover | Sign in manually with the new password. Run `trial.ps1 ownerrecover` to check the rejection marker, cancellation, uninstall, password removal and original settings. Shut down before starting any other child. |
+| pauseN | Start a fresh child of the powered-off parent. Pause QEMU for N seconds after submission and before the result, resume and wait for locked startup. Compare the controller's actual pause with the guest stall. |
+| unlockN | Unlock the same session and close this child before the next action. |
+
+On successful fallback boots the verifier checks both service approvals, both backup helpers' readiness, the protected password load, the [Windows request and release interval](../../docs/WindowsLock.md#checking-the-logs), independent lock evidence, Explorer timing and locked Run and Startup launches. Readiness alone cannot prove a backup would work. Recurring boots also require the startup probe to report denied read and write access. The one-boot trial deletes its password before startup. On native ARSO the app must stay out of authentication.
+
+### Separate Full investigations
+
+Each action must finish on its own disposable copy before the next starts. The automatic verifier cannot decide these outcomes.
+
+- **timeout310** exceeds the 300 s input limit. Observe timeout, input recovery, desktop state and manual access. Never count this as an ordinary protected freeze.
+- **provider-exit** checks whether the helper survives provider termination and cleans up an outstanding request. Inspect the registry before and after the attempt.
+- **both-helpers** checks recovery when both backup lock helpers fail. Record who locked the session and when input returned.
+- **safe-mode** uses the [ownersafe and ownerverify procedure](README.md#windows-installer) on a fresh trial copy.
+- **major-change** uses the [update fixture](README.md) on a separate guest and checks the pause and recovery.
+- **between-logon-and-lock** needs a separate instrumented lab build. Require evidence of a signed-in, unlocked session and the helper's post-sign-in wait before pausing. If the lock wins the race, report a missed window. Keep this evidence separate from tests of the unmodified Windows EXE.

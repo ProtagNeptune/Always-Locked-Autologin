@@ -1,0 +1,188 @@
+"""Plan or replay serial evidence for one disposable QEMU guest at a time."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+import verify_boots as v
+
+
+FIRMWARE = re.compile(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*")
+PROFILES = ("quick", "standard", "full")
+# These need separate observations. Never award a pass from normal boot traces.
+REVIEWS = ("timeout310", "provider-exit", "both-helpers", "safe-mode",
+           "major-change", "between-logon-and-lock")
+
+
+def plan(profile):
+    """Fixed actions only. The controller never executes text from the guest."""
+    if profile == "quick":
+        return ["ownerreset", "reset-trial", "unlock-trial"]
+    steps = ["owneralways", "native", "owneroff", "reset", "ownerpower",
+             "cold", "ownerhybrid", "hybrid", "ownerchange", "rejection", "ownerrecover"]
+    for seconds in ((125,) if profile == "standard" else (95, 125, 240)):
+        steps.extend([f"pause{seconds}", f"unlock{seconds}"])
+    return steps
+
+
+def locked(boot, *, native=False, trial=False, pause=0, unlock=False):
+    """Check before asking for input and again after the operator unlocks."""
+    errors = []
+    events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
+    if native:
+        v.check_native_boot(boot, errors)
+    else:
+        result = v.provider_attempt(events, owner=True, recurring=not trial,
+                                    paused=bool(pause), require_windows_lock=True)
+        errors.extend(result["errors"])
+        for role in ("First", "Second"):
+            if len(re.findall(rf" {role} ready=1 pid=\d+", boot)) != 1:
+                errors.append(f"missing or repeated {role} helper readiness")
+        if pause:
+            stall = result.get("input_stall_ms", 0) - result.get("input_post_stall_ms", 0)
+            submit = [t for t, m in events if m.startswith("Trial submitted=1 ")]
+            status = [t for t, m in events if m.startswith("Trial status=0 ")]
+            if (abs(stall - pause * 1000) > 5000 or len(submit) != 1 or len(status) != 1
+                    or not pause * 1000 - 5000 <= v.elapsed(submit[0], status[0]) < (pause + 30) * 1000):
+                errors.append(f"expected a {pause}s pre-logon stall, within 5s")
+    sid = re.findall(r"Gauge n=1 sid=(\d+) user=LabSeat state=0 .*?explorer=\d+@", boot)
+    if not sid or len(set(sid)) != 1:
+        return errors + ["expected one locked console with Explorer"]
+    sid = sid[0]
+    window = re.split(r"Gauge WTS=(?:6|8) ", boot, maxsplit=1)[0]
+    if not trial and re.findall(r" VAULT sid=(\d+) read=(\w+) write=(\w+)", window) != [(sid, "denied", "denied")]:
+        errors.append("expected read and write denials before unlock")
+    if unlock:
+        if re.findall(r"Gauge WTS=8 sid=(\d+) user=LabSeat state=1\b", boot) != [sid]:
+            errors.append("expected manual unlock of the same session")
+    elif re.search(r"Gauge WTS=(?:6|8) ", boot):
+        errors.append("premature unlock or logoff")
+    return errors
+
+
+def rejection(boot, recovered):
+    """Do not count an arbitrary failed attempt or an automatic retry as recovery."""
+    errors = []
+    provider = re.findall(r"Trial submitted=1 pid=(\d+)", boot)
+    helper = re.findall(r"Input held=1 pid=(\d+)", boot)
+    if len(provider) != 1 or len(helper) != 1:
+        return ["expected a single blocked submission"]
+    pid, blocker = provider[0], helper[0]
+    checks = re.findall(r"Trial (watch_ok|vault_ready)=(\d+) pid=(\d+)", boot)
+    if checks != [(key, "1", pid) for key in ("watch_ok", "vault_ready", "watch_ok")]:
+        errors.append("missing provider checks on rejected sign-in")
+    steps = re.findall(r"Trial (native_\w+|submitted|status)=(\d+) pid=(\d+)", boot)
+    if (steps[:3] != [("native_requested", "1", pid), ("submitted", "1", pid),
+                      ("native_result_absent", "1", pid)] or len(steps) != 4 or
+            steps[3] not in [("status", str(code), pid) for code in (0xC000006D, 0xC000006A)]):
+        errors.append("expected password rejection and registry cleanup")
+    trace = re.findall(r"Input (held|cancelled|release_begin|released|timeout)=(\d+) pid=(\d+)", boot)
+    if trace != [(key, "1", blocker) for key in ("held", "cancelled", "release_begin", "released")]:
+        errors.append("expected input cancellation and release")
+    logons = re.findall(r"Gauge WTS=5 [^\n]+", boot)
+    if recovered:
+        if (len(logons) != 1 or "user=LabSeat state=1" not in logons[0] or
+                boot.index(logons[0]) < max(boot.find("Input released="), boot.find("Trial status="))):
+            errors.append("expected one manual sign-in after input recovery")
+        for marker in ("QA PASS every removed and account ARSO off", "QA PASS ownerrecover"):
+            if marker not in boot:
+                errors.append("missing removal evidence: " + marker)
+    elif logons:
+        errors.append("unexpected sign-in before manual recovery")
+    return errors
+
+
+def check_main(text, step):
+    """Recheck the prefix, including completed boots, on every transition."""
+    starts = list(FIRMWARE.finditer(text))
+    boots = FIRMWARE.split(text)[1:]
+    quick = step in plan("quick")
+    counts = dict(ownerreset=1, **{"reset-trial": 2, "unlock-trial": 2},
+                  owneralways=1, native=2, owneroff=3, reset=4, ownerpower=4,
+                  cold=5, ownerhybrid=5, hybrid=6, ownerchange=6, rejection=7, ownerrecover=7)
+    if len(boots) != counts[step]:
+        return [f"expected {counts[step]} firmware starts"]
+    errors = []
+    setup = boots[0]
+    for token in ("wrong password left the original settings intact",
+                  "account ARSO on, machine policy unchanged",
+                  "ownerreset ready" if quick else "owneralways ready"):
+        if "QA PASS " + token not in setup:
+            errors.append("missing setup evidence: " + token)
+    if len(boots) == 1:
+        return errors
+    if quick:
+        errors.extend(v.analyse_fallback(text, require_windows_lock=True)["errors"])
+        return errors + locked(boots[1], trial=True, unlock=step == "unlock-trial")
+
+    for i, label in enumerate(("native", "off", "reset", "cold", "hybrid"), 1):
+        if i >= len(boots):
+            break
+        unlocked = i != 2 and (i < len(boots)-1 or step in ("ownerpower", "ownerhybrid", "ownerchange"))
+        errors.extend(f"{label}: {e}" for e in locked(boots[i], native=i == 1, unlock=unlocked))
+    before = re.findall(r"QA ARSO baseline=(\d+) policy=\[(?:0)?\]", setup)
+    prepared = re.findall(r"Gauge LSA320 record=(\d+) ", boots[1])
+    if len(before) != 1 or len(prepared) != 1 or int(prepared[0]) <= int(before[0]):
+        errors.append("expected fresh restart preparation")
+    for fallback in boots[2:5]:
+        if re.findall(r"Gauge LSA320 record=(\d+) ", fallback) != prepared:
+            errors.append("unexpected restart preparation after opt-out")
+    if len(boots) >= 3 and "QA PASS owneroff" not in boots[1]:
+        errors.append("missing opt-out")
+    if len(boots) >= 4 and "Boot event=41 " not in boots[3]:
+        errors.append("missing unexpected shutdown")
+    for marker, index in (("ownerpower", 3), ("ownerhybrid", 4)):
+        if (step == marker or len(boots) > index + 1) and "QA PASS " + marker not in boots[index]:
+            errors.append("missing " + marker)
+    if step in ("ownerchange", "rejection", "ownerrecover"):
+        prefix = text[:starts[6].start()] if len(starts) == 7 else text
+        errors.extend(v.analyse_every_boot(prefix, require_windows_lock=True, password_change=True)["errors"])
+    if len(boots) == 7:
+        errors.extend(rejection(boots[-1], step == "ownerrecover"))
+    return errors
+
+
+def check(folder, step):
+    freeze = re.fullmatch(r"(pause|unlock)(\d+)", step)
+    stem = "pause" + freeze[2] if freeze else "main"
+    path = folder / (stem + ".log")
+    if not path.is_file():
+        return ["waiting for " + path.name]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "QA FAIL" in text:
+        return ["guest fixture failed"]
+    if not freeze:
+        return check_main(text, step)
+    boots = FIRMWARE.split(text)[1:]
+    if len(boots) != 1:
+        return ["expected one isolated pause boot"]
+    return locked(boots[0], pause=int(freeze[2]), unlock=freeze[1] == "unlock")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("folder", nargs="?", type=Path, help="Omit for a dry run")
+    parser.add_argument("--step", help="Return the outstanding evidence for a live step as JSON")
+    args = parser.parse_args()
+    steps = plan(args.profile)
+    reviews = REVIEWS if args.profile == "full" else ()
+    if args.step:
+        if not args.folder or args.step not in steps:
+            parser.error("Choose a step in this profile and supply its capture folder")
+        print(json.dumps(check(args.folder, args.step)))
+        return 0
+    if not args.folder:
+        print(json.dumps(dict(steps=steps, separate_reviews=reviews), indent=2))
+        return 0
+    # Always replay the final evidence. A live checkpoint may have missed late events.
+    final = [s for s in steps if s.startswith("unlock") or s == "ownerrecover"]
+    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s)]
+    print(json.dumps(dict(automated_checks="failed" if errors else "passed",
+                          errors=errors, separate_reviews=reviews), indent=2))
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
