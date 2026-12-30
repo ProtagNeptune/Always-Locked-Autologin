@@ -54,8 +54,15 @@ class BootTests(unittest.TestCase):
         self.assertTrue(verify(trace)["pass"])
         self.assertTrue(verify(trace)["stall_after_logon"])
         # The 119-second stall and a longer wait before sign-in still fit.
-        self.assertTrue(verify(trace.replace("11:58:00.", "11:57:32."))["pass"])
-        self.assertFalse(verify(trace.replace("119000", "51000"))["pass"])
+        split = trace.replace("11:58:00.", "11:57:32.").replace(
+            "12:00:02.199 Input released", "12:00:02.199 Input stall_post_ms=119000 pid=402\n"
+            "12:00:02.199 Input released")
+        self.assertTrue(verify(split)["pass"])
+        # A stall before sign-in cannot excuse a 52-second delay afterwards.
+        late = split.replace("11:57:32.", "11:57:55.").replace("11:58:01.", "11:59:10.")
+        late = late.replace("stall_ms=119000", "stall_ms=74000").replace("post_ms=119000", "post_ms=0")
+        self.assertFalse(verify(late)["pass"])
+        self.assertFalse(verify(late.replace("post_ms=0 pid=402", "post_ms=0 pid=403"))["pass"])
 
     def test_input_limits_are_separate_at_sign_in(self):
         def passes(trace):

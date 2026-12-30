@@ -14,7 +14,7 @@ The fallback still signs in before locking. The changes give Windows more time t
 
 The automated tests cover the Windows package layout and the log verifier. They cannot establish that input stayed blocked during a real sign-in.
 
-We ran 24 automated tests. The verifier checks the separate waits before and after sign-in. The following QEMU checks used the first v0.1.1 candidate, before the review changes to the lock helpers, session marker and notice. In a disposable Windows 11 Home 26300.10251 guest, setup rejected an incorrect password without changing the saved settings. We then enabled every-boot sign-in and turned off Windows restart sign-in for the guest account.
+We ran 24 automated tests. The helper records the total stall time and the part it observed after sign-in. The verifier checks each wait separately. For older logs it credits each wait only with stall time that could not fit in the other wait. The following QEMU checks used the first v0.1.1 candidate, before the review changes to the lock helpers, session marker and notice. In a disposable Windows 11 Home 26300.10251 guest, setup rejected an incorrect password without changing the saved settings. We then enabled every-boot sign-in and turned off Windows restart sign-in for the guest account.
 
 After Windows reported sign-in, we asked QEMU to pause for 125 seconds. The host logged 127 seconds between stop and resume. The first helper requested a lock before the pause and retried after it. The input helper recorded the lock and released input 18 ms after the independent observer received its lock notification. Explorer started 6.185 seconds after that notification. Both startup probes ran while locked. The test password unlocked the same session.
 
