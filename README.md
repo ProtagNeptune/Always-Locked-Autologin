@@ -114,6 +114,8 @@ In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in 
 
 In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review), we updated from v0.1.0 without retyping the password. Both startup programs ran while Windows was locked. We unlocked the session and uninstalled with the new EXE.
 
+In [three v0.2.0 tests](docs/WindowsLock.md#long-freezes-during-sign-in), we paused QEMU for 95, 125 and 240 seconds after password submission. Each time, the helper confirmed the lock before releasing input. Both test programs started while locked. Windows initially reported an unlocked session in the 125-second test.
+
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
 | Wrong saved password on recurring sign-in | Released on rejection | Automatic sign-in paused until we updated the password |

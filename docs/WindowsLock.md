@@ -47,7 +47,25 @@ We sent 27 Task Manager shortcuts and nine mouse clicks during the full boot. Th
 
 We also changed the guest password outside the app. Windows rejected the saved password on the next boot. The setting was already absent at that point. The input helper reported release 14 ms after the rejection report. We selected the Windows password option and signed in manually with the new password.
 
-We did not interrupt the provider between writing the setting and receiving the password result. We did not repeat the long freeze tests on this build.
+### Long freezes during sign-in
+
+We tested the same v0.2.0 candidate on three fresh copies of the guest with ARSO off. On each boot, we paused the whole VM after password submission, before Windows reported the result. We checked QEMU's pause duration against the helper's timestamps.
+
+| Measured pause | Session at the observer's first sign-in report | Helper's lock check to input release | Observer's lock notification to Explorer start |
+| --- | --- | --- | --- |
+| 95.142 s | Locked | 2 ms | 7.372 s |
+| 125.139 s | Unlocked | 2 ms | 9.818 s |
+| 240.100 s | Locked | Same millisecond | 13.715 s |
+
+In all three runs, the helper received the lock notification, confirmed the locked state and then released input without timing out. Both the Run and Startup folder programs started while locked. The test password unlocked the same session each time.
+
+In the 125-second run, the observer first reported an unlocked session 69 ms before input release. It sampled a locked session 790 ms after release and received its lock notification 1.767 seconds after release. The helper received its own lock notification 16 ms before release. These observations cannot tell us whether anyone could use the desktop between samples.
+
+### Could we freeze the guest between sign-in and lock?
+
+We tried on three more boots. The observer already saw a locked session at the first sign-in notification on all three. We skipped the pause twice. On the third boot, we paused QEMU for 125.124 seconds while Windows still showed the sign-in animation. The helper had already confirmed the lock and released input. Both programs started while locked after the guest resumed. The test password unlocked the same session.
+
+The [log verifier](../scripts/verify_boots.py) accepted all four completed freezes. None reproduced the [earlier pause between sign-in and lock](RestartStudy.md). Pausing the whole VM also stops the helpers. We did not terminate the provider between writing the setting and receiving the password result.
 
 ### Missing Windows setting
 
