@@ -156,9 +156,12 @@ class SuiteTests(unittest.TestCase):
     def test_quick_needs_trial_and_unlock(self):
         setup = SETUP + "QA Boot event=41 absent\nQA PASS ownerreset ready\n"
         trace = FALLBACK.replace("12:00:00.002", "12:00:00.001 Trial spent=1 pid=401\n12:00:00.002")
-        trace = trace.replace("12:00:00.039", "12:00:00.030 Trial forgotten=1 pid=401\n12:00:00.039")
+        trace = trace.replace("12:00:00.018", "12:00:00.017 Trial forgotten=1 pid=401\n12:00:00.018")
         main = setup + BOOT + trace + "Boot event=41 record=88\nGauge LSA320 record=7 when=now\n"
         self.assertEqual(suite.check_main(main, "reset-trial"), [])
+        late = main.replace("12:00:00.017 Trial forgotten=1 pid=401\n", "").replace(
+            "12:00:00.039", "12:00:00.030 Trial forgotten=1 pid=401\n12:00:00.039")
+        self.assertIn("missing, reordered or mismatched provider events", suite.check_main(late, "reset-trial"))
         for baseline in ("record=88", "error", ""):
             self.assertTrue(suite.check_main(main.replace("absent", baseline, 1), "reset-trial"))
         self.assertEqual(suite.check_main(main.replace("absent", "record=64", 1), "reset-trial"), [])

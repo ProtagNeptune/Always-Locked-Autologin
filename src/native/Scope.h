@@ -15,13 +15,11 @@ static BOOL automaticSession(DWORD session)
 
 static DWORD pendingSession;
 
-static BOOL beginAttempt(void)
+static BOOL beginAttempt(DWORD session)
 {
-    DWORD session = 0, how = 0;
+    DWORD how = 0;
     WCHAR path[100];
     HKEY key;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session)
-        return FALSE;
     wsprintfW(path, SESSION_FMT, session);
     LONG r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_VOLATILE,
                              KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, &how);
@@ -34,7 +32,6 @@ static BOOL beginAttempt(void)
     if (how != REG_CREATED_NEW_KEY)
         return FALSE;
     pendingSession = session;
-    record("Trial", "armed_sid", session);
     return TRUE;
 }
 

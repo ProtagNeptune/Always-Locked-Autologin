@@ -613,8 +613,7 @@ done:
     ReleaseSRWLockExclusive(&requestGuard);
 }
 
-static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
-                             CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
+static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
 {
     for (int j = 0; j < 320 && !watchRunning(); j++)
         Sleep(25);
@@ -648,24 +647,19 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
     testValue(&k->Logon.UserName, buf, &at, labUser);
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
-    // Publish only when ready to submit.
     if (!ready || !watchRunning() || !allowed(expected) || !startHelpers() || !checkWatch(1800) ||
-        !allowed(expected) || !beginAttempt())
+        !allowed(expected))
     {
-        cancelAttempt();
         finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
         CoTaskMemFree(buf);
         record("Trial", "cancelled", 1);
         return S_OK;
     }
-    requestWindowsLock();
     out->clsidCredentialProvider = cls;
     out->ulAuthenticationPackage = id;
     out->cbSerialization = at;
     out->rgbSerialization = buf;
-    *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
-    record("Trial", "submitted", 1);
     return S_OK;
 }
 
@@ -705,7 +699,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         }
         record("Trial", "spent", 1);
     }
-    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, response, out);
+    CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION prepared = {0};
+    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, &prepared);
     if (trialAttempt)
     {
         WCHAR path[MAX_PATH];
@@ -713,7 +708,29 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         BOOL removed = name && (DeleteFileW(name) || GetLastError() == ERROR_FILE_NOT_FOUND);
         record("Trial", "forgotten", removed);
     }
-    return hr;
+    if (!prepared.rgbSerialization)
+        return hr;
+
+    // The helpers, logon script and watchdog all treat this marker as
+    // authority to lock. A provider exit during setup must leave it absent.
+    DWORD session = 0;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &session) && session && !automaticSession(session))
+    {
+        requestWindowsLock();
+        if (beginAttempt(session))
+        {
+            *out = prepared;
+            *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
+            record("Trial", "submitted", 1);
+            return S_OK;
+        }
+        finishWindowsLock(FALSE);
+    }
+    finishInputAttempt(TRUE);
+    SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
+    CoTaskMemFree(prepared.rgbSerialization);
+    record("Trial", "cancelled", 1);
+    return S_OK;
 }
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)

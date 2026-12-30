@@ -2,7 +2,9 @@
 
 The app still gives Windows Automatic Restart Sign-On (ARSO) priority. When Windows prepares sign-in, the app leaves authentication and locking to Windows.
 
-On other eligible boots, the [provider](../src/native/LabView.c) checks the service, starts the helpers and marks the automatic session. It then asks Windows to lock the session during sign-in. The app keeps the [input blocker, backup locks and sign-out checks](Recovery11.md) active.
+On other eligible boots, the [provider](../src/native/LabView.c) checks the service and starts the helpers. On a one-boot trial it tries to remove the saved password after preparing the credentials. It then requests a Windows lock and marks the session as automatic just before handing the credentials to Windows. The app keeps the [input blocker, backup locks and sign-out checks](Recovery11.md) active.
+
+The [provider exit tests](Full20.md#provider-exit) explain why this order matters. If the provider cannot create a new marker, it cancels the attempt and returns no credentials. It also checks whether it can remove its Windows lock request. An exit after the marker appears and before Windows receives the credentials can still affect manual sign-in. The app cannot safely assume that a missing password result means authentication stopped.
 
 ## What can go wrong?
 

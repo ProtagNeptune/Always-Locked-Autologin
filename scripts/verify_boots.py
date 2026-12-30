@@ -383,19 +383,25 @@ def provider_attempt(first, *, owner, recurring=False, paused=False, require_win
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
         errors.append("expected exactly one sign-in on the provider boot")
-    steps = ["spent", "watch_ok", "vault_ready", "watch_ok", "submitted", "forgotten", "status"]
+    steps = ["spent", "watch_ok", "vault_ready", "watch_ok", "forgotten", "submitted", "status"]
     pattern = re.compile(r"Trial (" + "|".join(steps) + r")=(\d+) pid=(\d+)")
     if recurring:
         steps = ["watch_ok", "vault_ready", "watch_ok", "submitted", "status"]
     trace = [(t, match.groups()) for t, m in first if (match := pattern.fullmatch(m))]
-    if ([key for _, (key, _, _) in trace] != steps or
+    observed = [key for _, (key, _, _) in trace]
+    if not recurring and not require_windows_lock:
+        # Older trial captures removed the password after preparing the response.
+        legacy = steps[:4] + ["submitted", "forgotten", "status"]
+        if observed == legacy:
+            steps = legacy
+    if (observed != steps or
             len({pid for _, (_, _, pid) in trace}) != 1 or
             any(value != ("0" if key == "status" else "1") for _, (key, value, _) in trace)):
         errors.append("missing, reordered or mismatched provider events")
     else:
         times = [elapsed(trace[0][0], stamp) for stamp, _ in trace]
         if not recurring:
-            result["spent_before_submission_ms"] = times[4]
+            result["spent_before_submission_ms"] = times[steps.index("submitted")]
         if times != sorted(times) or times[steps.index("submitted")] >= 30_000:
             errors.append("inconsistent provider event times")
         vault = steps.index("vault_ready")

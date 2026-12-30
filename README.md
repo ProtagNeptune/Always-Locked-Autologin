@@ -7,7 +7,9 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 > [!WARNING]
 > **The app cannot guarantee a continuous lock.** Windows can report an unlocked session during sign-in. The desktop can be visible and input can resume before the lock takes effect.
 
-In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer. In [two tests where the sign-in provider stopped unexpectedly](docs/Full20.md#provider-exit), the app cleared the setting but locked the session again after manual sign-in.
+In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
+
+If the sign-in provider stops during setup, wait for input to return and sign in manually. The [recovery change](docs/Full20.md#provider-exit) delays marking the session as automatic. If the screen locks again, enter your password again to unlock it.
 
 ## How do I update the app?
 

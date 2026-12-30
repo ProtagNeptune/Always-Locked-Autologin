@@ -28,7 +28,9 @@ We paused QEMU for 310.041 seconds after the password result and before the sign
 
 In two instrumented runs we stopped the provider after it wrote the request and before it submitted the password. The setting was initially absent, became 1 and was absent again after the input helper reported successful deletion. Input returned after about 30 seconds. The replacement provider did not submit a password.
 
-**Recovery issue.** The backup helpers remained active. After the first correct manual sign-in, the observer reported a lock 2.597 seconds later in one run and 1.871 seconds later in the other. In the second run, entering the password again restored desktop access.
+**Recovery issue in the tested build.** The backup helpers remained active. After the first correct manual sign-in, the observer reported a lock 2.597 seconds later in one run and 1.871 seconds later in the other. In the second run, entering the password again restored desktop access.
+
+The provider had already marked the session as automatic. The revised provider waits until it finishes the Windows lock request before creating that marker. The registry cleanup and the session marker serve different purposes. Removing the Windows request alone did not stop the backup helpers. The [repeat test](../tests/qemu/Suite.md#separate-full-investigations) still needs a guest run on the revised build.
 
 ### Both backup helpers stopped
 
