@@ -22,4 +22,14 @@ The test used the Windows build and independent guest probes. The timing include
 
 We then changed the guest password outside the app. Windows rejected the saved password on the next boot. Both lock helpers recorded their exit paths within 20 ms of the rejection report. The input helper reported release 26 ms after that report. The next two samples showed one helper and then none. We selected the Windows password option and signed in manually with the new password.
 
-We have not yet tested a terminated sign-in process, an upgrade from v0.1.0 or a failure of both lock helpers in this build.
+## Upgrade and removal after review
+
+We tested the Windows x64 EXE built from `9761cad` on Windows 11 Home 26300.10251 in a disposable QEMU guest. The app code did not change between that build and these notes.
+
+- **Upgrade.** We installed the published v0.1.0 EXE and chose **Pause on major build changes**. The new EXE showed the same choice. We left the password blank and clicked **Update app**. The guest checked all five installed files against the new package. The hash for the sign-in script changed and matched the new file. The saved password file kept its timestamp. Windows restart sign-in stayed enabled.
+- **Fallback boot.** We turned off Windows restart sign-in for the guest account and shut down. Windows recorded a full boot. The app submitted the password. The first helper retried and the second also requested a lock. The input helper recorded a locked session before reporting input release. Both the Run and Startup folder probes reported a locked session with Explorer running. The password unlocked that session. Both probes retained their process IDs.
+- **Removal.** Cancelling removal kept the installation. Confirming removal with v0.1.1 removed the service, installation folder and password folder. The settings snapshot matched the baseline. Windows restart sign-in was off for the account.
+
+The independent timing service in this run had serial output disabled. We used the app trace for the order of lock requests and input release. The separate startup probes reported their own observations. We cannot infer continuous input protection or an independent lock time from that run.
+
+We have not tested a terminated sign-in process or a failure of both lock helpers on the revised build. The long pause and password rejection checks above used the first candidate.

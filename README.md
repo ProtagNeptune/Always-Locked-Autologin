@@ -108,7 +108,9 @@ One helper blocks input while two others ask Windows to lock. The block normally
 
 **A long pause can leave input available before Windows locks.** In an earlier build, after a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
 
-In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in two 95-second tests. Input still returned too early after a longer pause. [Version 0.1.1 recovery changes and tests](docs/Recovery11.md)
+In a [separate QEMU experiment](docs/RestartStudy.md), waiting longer helped in two 95-second tests. Input still returned too early after a longer pause.
+
+In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review), we updated from v0.1.0 without retyping the password. Both startup programs ran while Windows was locked. We unlocked the session and uninstalled with the new EXE.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
