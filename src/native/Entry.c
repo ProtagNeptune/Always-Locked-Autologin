@@ -56,13 +56,14 @@ void WINAPI WinMainCRTStartup(void)
 {
     DWORD session;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
-        GetSystemMetrics(SM_CLEANBOOT) || !targetUser())
+        GetSystemMetrics(SM_CLEANBOOT) ||
+        GetFileAttributesW(FILE_AT(L"installed")) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(FILE_AT(L"journal")) == INVALID_FILE_ATTRIBUTES || !targetUser())
         ExitProcess(0);
     if (!automaticSession(session))
     {
-        if (GetFileAttributesW(FILE_AT(L"installed")) == INVALID_FILE_ATTRIBUTES ||
-            (GetFileAttributesW(FILE_AT(L"armed")) == INVALID_FILE_ATTRIBUTES &&
-             GetFileAttributesW(FILE_AT(L"paused")) == INVALID_FILE_ATTRIBUTES))
+        if (GetFileAttributesW(FILE_AT(L"armed")) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(FILE_AT(L"paused")) == INVALID_FILE_ATTRIBUTES)
             ExitProcess(0);
         STARTUPINFOW si = {0};
         PROCESS_INFORMATION pi;

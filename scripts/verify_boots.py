@@ -69,7 +69,7 @@ def input_check(events, logon, errors, measures, *, paused=False):
         errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return
     offsets = [elapsed(start, stamp) for stamp in (submit, logon, locked, released)]
-    if offsets != sorted(offsets) or offsets[-1] >= (300_000 if paused else 30_000):
+    if offsets != sorted(offsets) or offsets[-1] >= 300_000:
         errors.append("inconsistent input helper timing")
         return
     if paused:
@@ -79,12 +79,19 @@ def input_check(events, logon, errors, measures, *, paused=False):
         before = offsets[1] - offsets[0]
         after = offsets[2] - offsets[1]
         if (len(stalls) != 1 or not 50_000 <= stalls[0] <= offsets[-1] or
-                max(before, after) < 50_000 or offsets[-1] - stalls[0] >= 30_000):
+                max(before, after) < 50_000):
             errors.append("missing or inconsistent long pause during sign-in")
             return
         measures["input_stall_ms"] = stalls[0]
         if after >= 50_000:
             measures["stall_after_logon"] = True
+    # The helper reports one total for stalls. Each millisecond can offset
+    # only one phase. Check whether both waits fit their separate limits.
+    pre = offsets[1]
+    post = offsets[-1] - pre
+    required = max(0, pre - 29_999) + max(0, post - 24_999)
+    if required > measures.get("input_stall_ms", 0):
+        errors.append("input helper exceeded a sign-in phase limit")
     measures["input_before_submission_ms"] = offsets[0]
     measures["input_to_release_ms"] = offsets[-1]
 
