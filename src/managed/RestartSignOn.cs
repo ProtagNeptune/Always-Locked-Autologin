@@ -52,13 +52,13 @@ internal static class RestartSignOn
     // failed preparation (322) both rule out a second attempt by this app.
     internal static string Checkpoint()
     {
-        if (!HistoryEnabled())
-            throw new InvalidOperationException("Windows restart sign-in history is unavailable.");
         return Record(Preparations, true);
     }
 
     static string Record(string filter, bool reverse)
     {
+        if (!HistoryEnabled())
+            throw new InvalidOperationException("Windows restart sign-in history is unavailable.");
         var q = new EventLogQuery(Log, PathType.LogName, filter) { ReverseDirection = reverse };
         using (var reader = new EventLogReader(q))
         using (var last = reader.ReadEvent())
@@ -116,8 +116,29 @@ internal static class RestartSignOn
             ? id : 0;
     }
 
+    // Keep the proof in the same registry write as the boot decision.
+    // Only a later, distinct boot can use the new empty baseline.
+    const string Rolled = "rolled:";
+
+    internal static int DecideBoot(string previous, string current, Func<string, bool, string> read,
+                                   out string checkpoint)
+    {
+        if (previous.StartsWith(Rolled, StringComparison.Ordinal)) previous = "empty";
+        int decision = CompareRecurring(previous, current, read);
+        checkpoint = decision == 0 && current == "empty" && previous != "empty"
+            ? Rolled + previous : current;
+        return decision;
+    }
+
     internal static int CompareRecurring(string saved, string current, Func<string, bool, string> read)
     {
+        if (saved.StartsWith(Rolled, StringComparison.Ordinal))
+        {
+            // Even the original preparation reappearing contradicts the rollover.
+            if (current != "empty") return -1;
+            saved = saved.Substring(Rolled.Length);
+            if (saved.Split('|')[0] == "empty") return -1;
+        }
         string[] prior = saved.Split('|');
         int decision = Compare(prior[0], current.Split('|')[0]);
         if (decision != -1 || prior.Length != 2 || current != "empty") return decision;
@@ -130,9 +151,14 @@ internal static class RestartSignOn
         if ((!prior[0].StartsWith("320/", StringComparison.Ordinal) &&
              !prior[0].StartsWith("322/", StringComparison.Ordinal)) ||
             old == 0 || anchor <= old || RecordNumber(read("*", false)) <= old) return -1;
-        string filter = "*[System[EventRecordID=" + anchor.ToString(CultureInfo.InvariantCulture) + "]]";
-        if (read(filter, true) != prior[1]) return -1;
-        return Compare("empty", read(Preparations, true));
+        // Ask for the newest of the witness and all preparations together.
+        // A clear must not look like a successful empty preparation query.
+        string filter = "*[System[EventRecordID=" + anchor.ToString(CultureInfo.InvariantCulture) +
+                        " or EventID=320 or EventID=322]]";
+        string latest = read(filter, true);
+        if (latest.StartsWith("320/", StringComparison.Ordinal)) return 320;
+        if (latest.StartsWith("322/", StringComparison.Ordinal)) return 322;
+        return latest == prior[1] ? 0 : -1;
     }
 
     internal static void Initialise(RegistryKey key)
@@ -160,8 +186,8 @@ internal static class RestartSignOn
             throw new InvalidDataException("Cannot verify the previous boot.");
         if (ticks > previousTicks)
         {
-            string current = RecurringCheckpoint();
-            int decision = CompareRecurring(saved[1], current, Record);
+            string current;
+            int decision = DecideBoot(saved[1], RecurringCheckpoint(), Record, out current);
             if (occupied && decision == 0) decision = -1;
             Save(key, boot, ticks, current, decision);
             if (!occupied && decision == 0) return;

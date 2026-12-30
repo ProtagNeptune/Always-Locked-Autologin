@@ -10,12 +10,12 @@ We rebuilt the managed components and reused the two unchanged native components
 
 The results below describe the earlier build. We could not tell why the event disappeared on boot 7. The proposed change covers one possible cause. Windows can discard older records as the log fills.
 
-We rebuilt the Windows manager and test media. All 21 offline tests passed. We compiled [13 history checks](../tests/RestartHistory.cs) with [RestartSignOn.cs](../src/managed/RestartSignOn.cs) and ran them with synthetic records. All passed. These checks do not exercise the Windows event reader.
+After round 4 we rebuilt the Windows manager and test media. All 22 Python tests passed. We also compiled [18 history checks](../tests/RestartHistory.cs) with [RestartSignOn.cs](../src/managed/RestartSignOn.cs) and ran them with synthetic records. All passed. They cover loss of the newer record before either password check. They do not exercise the Windows event reader.
 
 Three QEMU checks remain for the revised build.
 
-- Verify that Windows still handles prepared restarts. On later boots, check whether [the newer record](Security.md#how-the-app-detects-a-prepared-restart) survives when Windows drops the old event. If the evidence is missing, expect manual sign-in.
-- Pause the VM for 52 seconds after submission. Check whether the helper waits for the lock before releasing input. Also check cancellation and the timeout.
+- Verify that Windows still handles prepared restarts. On later boots, check whether [the newer record](Security.md#how-the-app-detects-a-prepared-restart) survives when Windows drops the old event. If the evidence is missing, expect manual sign-in. Inspect the records and both service replies separately. The standard `--every-boot` test expects the original event to remain.
+- Pause the VM for 52 seconds after submission and before Windows reports sign-in. Run `scripts/lab.ps1 verify --paused-boot <log>` on that boot alone. Check the host pause times too. The guest log alone cannot prove what caused a delay. Test cancellation and the timeout separately.
 - Leave a spare `Helper.exe.new` beside a matching helper. Check that **Update app** removes the spare file and the next launch shows **Save changes**.
 
 ## Updating the app

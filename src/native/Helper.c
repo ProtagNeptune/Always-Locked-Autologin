@@ -95,6 +95,10 @@ void WINAPI WinMainCRTStartup(void)
             MSG msg;
             for (int i = 0; i < 64 && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE); ++i)
                 DispatchMessageW(&msg);
+            // Count the last gap even if the lock arrived during a pause.
+            DWORD now = GetTickCount(), gap = now - previous;
+            previous = now;
+            charged += gap > 1000 ? 1000 : gap;
             if (loggedOff)
                 break;
             if (locked && flags() == 0)
@@ -104,9 +108,6 @@ void WINAPI WinMainCRTStartup(void)
             }
             // Charge at most one second per poll. Even repeated stalls
             // cannot extend the deadline past 90 s of elapsed time.
-            DWORD now = GetTickCount(), gap = now - previous;
-            previous = now;
-            charged += gap > 1000 ? 1000 : gap;
             if (charged >= 30000 || now - began >= 90000)
             {
                 timedOut = TRUE;

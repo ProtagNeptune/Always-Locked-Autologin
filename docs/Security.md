@@ -19,10 +19,10 @@ A fresh preparation or reported failure makes the service skip that boot. Restar
 Windows can discard old records as the log fills. In every-boot mode the service also saves a newer LSA record when one is available. If the earlier preparation disappears, three checks must pass before the app can sign in.
 
 1. The oldest remaining record must have a higher number than the missing preparation.
-2. The newer record must still match its event number, record ID and UTC timestamp.
-3. A final check must find no preparation or reported failure.
+2. The service must still find the newer record with the same event number, record ID and UTC timestamp.
+3. No later record may report a preparation or failure. One query checks both conditions by asking Windows for the latest matching record.
 
-Without that evidence the app skips sign-in. A one-boot trial always skips sign-in if its saved preparation disappears.
+The service keeps both record identities for that boot. It repeats the checks before loading the password and before submitting it. Loss of the newer record at either check stops the attempt. Only a later boot can use the empty history as its starting point. A one-boot trial always skips sign-in if its saved preparation disappears.
 
 This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the app's attempt. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
 

@@ -47,7 +47,7 @@ def sessions(text):
         yield group
 
 
-def input_check(events, logon, errors, measures):
+def input_check(events, logon, errors, measures, *, paused=False):
     """The native trace arrives in batches. Compare its own timestamps."""
     held = [(t, m) for t, m in events if m.startswith("Input held=")]
     helper = re.fullmatch(r"Input held=1 pid=(\d+)", held[0][1]) if len(held) == 1 else None
@@ -69,15 +69,23 @@ def input_check(events, logon, errors, measures):
         errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return
     offsets = [elapsed(start, stamp) for stamp in (submit, logon, locked, released)]
-    if offsets != sorted(offsets) or offsets[-1] >= 30_000:
+    if offsets != sorted(offsets) or offsets[-1] >= (90_000 if paused else 30_000):
         errors.append("inconsistent input helper timing")
         return
+    if paused:
+        stalls = [int(match[1]) for _, message in events
+                  if (match := re.fullmatch(rf"Input stall_ms=(\d+) pid={pid}", message))]
+        if (len(stalls) != 1 or not 50_000 <= stalls[0] <= offsets[-1] or
+                offsets[1] - offsets[0] < 50_000 or offsets[-1] - stalls[0] >= 30_000):
+            errors.append("missing or inconsistent 52-second pause before logon")
+            return
+        measures["input_stall_ms"] = stalls[0]
     measures["input_before_submission_ms"] = offsets[0]
     measures["input_to_release_ms"] = offsets[-1]
 
 
 def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False,
-            owner=False):
+            owner=False, paused=False):
     errors = []
 
     def result():
@@ -134,7 +142,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         if any(" taskmgr=" in line or (" explorer=" in line and " state=1 " in line)
                for _, line in events if line.startswith(f"Gauge n=1 sid={sid} ")):
             errors.append("observed Task Manager or an unlocked shell during reset test")
-    input_check(events[:end], logon, errors, measures)
+    input_check(events[:end], logon, errors, measures, paused=paused)
     if require_vault:
         # Native trace messages can arrive after the session notification.
         markers = [m for _, m in events[:end] if m.startswith("Trial vault_ready=")]
@@ -228,9 +236,9 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def provider_attempt(first, *, owner, recurring=False):
+def provider_attempt(first, *, owner, recurring=False, paused=False):
     """Verify one provider attempt, including both watchdog approvals."""
-    result = analyse(first, owner=owner)
+    result = analyse(first, owner=owner, paused=paused)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
         errors.append("expected exactly one sign-in on the provider boot")
@@ -451,6 +459,8 @@ def main():
                         help="Check an unprepared Windows boot from setup through startup")
     trials.add_argument("--every-boot", action="store_true",
                         help="Check Windows restart, opt-out, reset and power-on on one installation")
+    trials.add_argument("--paused-boot", action="store_true",
+                        help="Check a single recurring boot paused for 52 seconds after submission")
     parser.add_argument("--require-vault", action="store_true",
                         help="Require a protected sign-in and three standard user denials")
     parser.add_argument("--require-hybrid", action="store_true",
@@ -459,13 +469,18 @@ def main():
     parser.add_argument("--reset", action="store_true",
                         help="Check cold reset boots through locked Explorer startup, before app probes")
     args = parser.parse_args()
-    if args.trial or args.owner_trial or args.arso or args.fallback or args.every_boot:
+    if args.trial or args.owner_trial or args.arso or args.fallback or args.every_boot or args.paused_boot:
         if args.require_hybrid or args.require_app or args.require_vault or args.reset or args.boots is not None:
             parser.error("Trial verification takes boot logs without other options")
         reports = []
         for path in args.logs:
             text = path.read_text(encoding="utf-8", errors="replace")
-            if args.every_boot:
+            if args.paused_boot:
+                groups = list(sessions(text))
+                if len(groups) != 1:
+                    parser.error("--paused-boot requires one isolated boot per log")
+                reports.append(provider_attempt(groups[0], owner=True, recurring=True, paused=True))
+            elif args.every_boot:
                 reports.append(analyse_every_boot(text))
             elif args.fallback:
                 reports.append(analyse_fallback(text))

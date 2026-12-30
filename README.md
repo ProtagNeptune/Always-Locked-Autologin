@@ -89,7 +89,7 @@ Both test programs started while Windows was locked in all five examples.
 
 **[Ten normal boots on the earlier build](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
 
-The [proposed fixes](docs/UpgradeTests.md#follow-up-checks) cover old sign-in records disappearing, long pauses and temporary files left by updates. The three fixes still need QEMU verification.
+The [proposed fixes](docs/UpgradeTests.md#follow-up-checks) cover old sign-in records disappearing, long pauses and temporary files left by updates. The app now checks the surviving log record again before reading and submitting the password. All 40 offline checks passed. The three fixes still need QEMU verification.
 
 ### Earlier tests
 

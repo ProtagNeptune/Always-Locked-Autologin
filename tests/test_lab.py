@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import build, compile_lab, media, package_lab, package_manager
 from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
-                          analyse_log, analyse_trial, sessions)
+                          analyse_log, analyse_trial, provider_attempt, sessions)
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -34,17 +34,36 @@ TRACE = """12:00:00.000 Gauge ready
 """
 
 
+RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=401
+12:00:00.004 Trial vault_ready=1 pid=401
+12:00:00.010""").replace("12:00:00.020", """12:00:00.015 Trial watch_ok=1 pid=401
+12:00:00.020""")
+
+
 class BootTests(unittest.TestCase):
+    def test_paused_boot_needs_a_matching_stall_before_logon(self):
+        prefix, rest = RECURRING.split("12:00:00.040")
+        trace = (prefix.replace("12:00:00.", "11:59:08.") + "12:00:00.040" + rest).replace(
+            "12:00:02.199 Input released", "12:00:02.199 Input stall_ms=51000 pid=402\n"
+            "12:00:02.199 Input released")
+
+        def passes(log, paused=True):
+            return provider_attempt(next(sessions(log)), owner=True, recurring=True, paused=paused)["pass"]
+
+        self.assertTrue(passes(trace))
+        self.assertFalse(passes(trace, paused=False))
+        self.assertFalse(passes(trace.replace("51000 pid=402", "51000 pid=403")))
+        self.assertFalse(passes(trace.replace("11:59:08.", "11:58:08.")))
+        self.assertFalse(passes(trace.replace("11:59:08.020", "12:00:00.020")))
+        self.assertFalse(passes(trace.replace("Input released=1", "Input timeout=1")))
+
     def test_recurring_uses_new_preparation_once_and_retains_opt_out(self):
         boot = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
         log = boot + """QA PASS account ARSO on, machine policy unchanged
 QA ARSO baseline=7 policy=[]
 QA PASS owneralways ready
 """
-        fallback = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=401
-12:00:00.004 Trial vault_ready=1 pid=401
-12:00:00.010""").replace("12:00:00.020", """12:00:00.015 Trial watch_ok=1 pid=401
-12:00:00.020""")
+        fallback = RECURRING
         for number, case in enumerate(("owneroff", None, "ownerpower", "ownerend"), 100):
             log += boot + f"Boot event=27 record={number} when=2026-01-01T12:0{number-100}:00 type=0\n"
             log += "Gauge LSA320 record=9 when=now\n"
