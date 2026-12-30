@@ -36,7 +36,7 @@ static void recoverAbandonedRequest(void)
         record(role, "native_open_error", rc);
     else
     {
-        removeWindowsLock(key, &receipt.stamp, role, FALSE);
+        recordLockCheck(role, removeWindowsLock(key, &receipt.stamp, FALSE));
         RegCloseKey(key);
     }
 }

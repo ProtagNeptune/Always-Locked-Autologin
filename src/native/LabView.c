@@ -535,16 +535,25 @@ static BOOL startHelpers(void)
 static SRWLOCK requestGuard = SRWLOCK_INIT;
 static HKEY lockKey, receiptKey;
 static FILETIME lockStamp;
+static SYSTEMTIME submittedAt;
+static LONG submissionPending;
 
 static void clearRequest(BOOL passwordResult)
 {
-    if (!lockKey)
-        return;
-    removeWindowsLock(lockKey, &lockStamp, "Trial", passwordResult);
-    RegDeleteValueW(receiptKey, LOCK_RECEIPT);
-    RegCloseKey(receiptKey);
-    RegCloseKey(lockKey);
-    lockKey = receiptKey = NULL;
+    LockCheck check = {0};
+    if (lockKey)
+    {
+        check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
+        RegDeleteValueW(receiptKey, LOCK_RECEIPT);
+        RegCloseKey(receiptKey);
+        RegCloseKey(lockKey);
+        lockKey = receiptKey = NULL;
+    }
+    // Preserve trace order without putting a file write before registry cleanup.
+    if (passwordResult && InterlockedExchange(&submissionPending, 0))
+        recordAt("Trial", "submitted", 1, submittedAt);
+    if (check.event)
+        recordLockCheck("Trial", check);
 }
 
 static void finishWindowsLock(BOOL passwordResult)
@@ -597,7 +606,7 @@ static void requestWindowsLock(void)
     rc = RegSetValueExW(readiness, LOCK_RECEIPT, 0, REG_BINARY, (BYTE *)&receipt, sizeof(receipt));
     if (rc)
     {
-        removeWindowsLock(key, &lockStamp, "Trial", FALSE);
+        recordLockCheck("Trial", removeWindowsLock(key, &lockStamp, FALSE));
         record("Trial", "native_receipt_error", rc);
         goto done;
     }
@@ -721,7 +730,9 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         {
             *out = prepared;
             *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
-            record("Trial", "submitted", 1);
+            // After publishing the marker, return without waiting on the trace file.
+            GetLocalTime(&submittedAt);
+            InterlockedExchange(&submissionPending, 1);
             return S_OK;
         }
         finishWindowsLock(FALSE);

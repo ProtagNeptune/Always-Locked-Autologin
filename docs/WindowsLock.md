@@ -6,6 +6,8 @@ On other eligible boots, the [provider](../src/native/LabView.c) checks the serv
 
 The [provider exit tests](Full20.md#provider-exit) explain why this order matters. If the provider cannot create a new marker, it cancels the attempt and returns no credentials. It also checks whether it can remove its Windows lock request. An exit after the marker appears and before Windows receives the credentials can still affect manual sign-in. The app cannot safely assume that a missing password result means authentication stopped.
 
+The provider records the handoff time in memory. It writes that time to the log as `Trial submitted=1` when Windows reports the password result, after checking the registry request. This keeps file writes out of the gap between creating the marker and returning the credentials. If the provider exits before the callback, a missing log entry alone cannot tell us whether Windows received the password.
+
 ## What can go wrong?
 
 The request uses the undocumented `ForceAutoLockOnLogon` value under the 64-bit Winlogon registry key. It affects the whole computer. Windows can ignore it or change its behaviour after an update.

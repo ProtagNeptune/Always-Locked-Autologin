@@ -20,7 +20,34 @@ class Gauge : ServiceBase
         if (File.Exists(@"C:\Program Files\HomeLabProbes\personal") && Recovery.HasLabFirmware())
             new Thread(ObserveApp) { IsBackground = true }.Start();
         new Thread(Exercises.Run) { IsBackground = true }.Start();
+        new Thread(ObserveMarker) { IsBackground = true }.Start();
         new Thread(Loop) { IsBackground = true }.Start();
+    }
+
+    // Live cue for the host only. Replay checks the provider timestamps to
+    // reject pauses that missed the handoff or the password result.
+    static void ObserveMarker()
+    {
+        try
+        {
+            int absent = 0;
+            var timer = Stopwatch.StartNew();
+            while (timer.ElapsedMilliseconds < 90000)
+            {
+                int sid = LabSession.ConsoleId();
+                if (sid > 0 && !Scope.Automatic(sid))
+                    absent = sid;
+                else if (sid > 0 && sid == absent)
+                {
+                    Bench.Note("Gauge automatic sid=" + sid);
+                    return;
+                }
+                else
+                    absent = 0;
+                Thread.Sleep(10);
+            }
+        }
+        catch (Exception e) { Bench.Note("Gauge marker error " + e.GetType().Name); }
     }
 
     // Count launches separately from Electron child processes. Record no

@@ -73,8 +73,10 @@ The controller must check that the lab is idle before starting, append serial ou
 | ownerchange | Unlock and run `trial.ps1 ownerchange`. It requires a type 1 boot. Enter a different disposable 18-digit password at the masked prompt. Wait for shutdown. |
 | rejection | Power on the same child and wait for Windows to reject the saved password and the helper to release input. |
 | ownerrecover | Sign in manually with the new password. Run `trial.ps1 ownerrecover` to check the rejection marker, cancellation, uninstall, password removal and original settings. Shut down before starting any other child. |
-| pauseN | Start a fresh child of the powered-off parent. Pause QEMU for N seconds after submission and before the result, resume and wait for locked startup. Compare the controller's actual pause with the guest stall. |
+| pauseN | Start a fresh child of the powered-off parent. Trigger the N-second pause on `Gauge automatic sid=` and resume. Wait for locked startup. Check that the pause fell between submission and the password result. Compare the controller's actual pause with the guest stall. |
 | unlockN | Unlock the same session. Keep the child running until the coordinator calls `close` after the follow-up poll. |
+
+The observer reports the automatic session marker when it first sees it appear. This is a cue to pause, not proof of submission. The provider saves the handoff time in memory and writes `Trial submitted=1` only when Windows reports the password result. Do not wait for that line to pause.
 
 If a pause misses its window, keep the parent and the completed captures. Repeat only that pause on a fresh child. In a separate capture folder, check the locked log with `./scripts/lab.ps1 suite full $Retry --step pause125 --record` before unlocking. Substitute the required duration. Wait for an empty error list, unlock and run `./scripts/lab.ps1 suite full $Retry --step unlock125`. Wait for the follow-up poll and an empty error list before closing the guest. Copy the replacement log and checkpoint together into a new replay folder with the other completed evidence. Repeat any remaining pauses before replaying the folder.
 

@@ -18,19 +18,29 @@ static LONG lastWrite(HKEY key, FILETIME *stamp)
     return RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, stamp);
 }
 
-static void removeWindowsLock(HKEY key, const FILETIME *expected, const char *roleName, BOOL passwordResult)
+typedef struct
+{
+    const char *event;
+    DWORD detail;
+} LockCheck;
+
+static LockCheck removeWindowsLock(HKEY key, const FILETIME *expected, BOOL passwordResult)
 {
     DWORD value = 0, type = 0, size = sizeof(value);
     FILETIME stamp;
     LONG rc = RegQueryValueExW(key, LOCK_VALUE, NULL, &type, (BYTE *)&value, &size);
     if (rc == ERROR_FILE_NOT_FOUND)
-        record(roleName, passwordResult ? "native_result_absent" : "native_absent", 1);
-    else if (rc || type != REG_DWORD || size != sizeof(value) || value != 1)
-        record(roleName, "native_changed", rc);
-    else if ((rc = lastWrite(key, &stamp)) != ERROR_SUCCESS)
-        record(roleName, "native_stamp_error", rc);
-    else if (CompareFileTime(&stamp, expected))
-        record(roleName, "native_changed", 0);
-    else
-        record(roleName, "native_cleanup", RegDeleteValueW(key, LOCK_VALUE));
+        return (LockCheck){passwordResult ? "native_result_absent" : "native_absent", 1};
+    if (rc || type != REG_DWORD || size != sizeof(value) || value != 1)
+        return (LockCheck){"native_changed", rc};
+    if ((rc = lastWrite(key, &stamp)) != ERROR_SUCCESS)
+        return (LockCheck){"native_stamp_error", rc};
+    if (CompareFileTime(&stamp, expected))
+        return (LockCheck){"native_changed", 0};
+    return (LockCheck){"native_cleanup", RegDeleteValueW(key, LOCK_VALUE)};
+}
+
+static void recordLockCheck(const char *roleName, LockCheck check)
+{
+    record(roleName, check.event, check.detail);
 }
