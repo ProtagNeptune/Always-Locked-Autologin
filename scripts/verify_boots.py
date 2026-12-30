@@ -68,6 +68,19 @@ def input_check(events, logon, errors, measures, *, paused=False):
                          for _, m in events):
         errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return
+    # Session notifications reach different processes at different times.
+    # Use the helper's own phase boundary when we have both notifications.
+    # analyse() still requires a separate lock report from the guest service.
+    notices = [(stamp, m) for stamp, m in events
+               if m in (f"Input WTS=5 pid={pid}", f"Input WTS=7 pid={pid}")]
+    if notices:
+        if [m for _, m in notices] != [f"Input WTS=5 pid={pid}", f"Input WTS=7 pid={pid}"]:
+            errors.append("missing or reordered input helper notifications")
+            return
+        logon = notices[0][0]
+        if not elapsed(start, logon) <= elapsed(start, notices[1][0]) <= elapsed(start, locked):
+            errors.append("input lock does not follow helper notifications")
+            return
     offsets = [elapsed(start, stamp) for stamp in (submit, logon, locked, released)]
     if offsets != sorted(offsets) or offsets[-1] >= 300_000:
         errors.append("inconsistent input helper timing")
@@ -260,7 +273,7 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def provider_attempt(first, *, owner, recurring=False, paused=False):
+def provider_attempt(first, *, owner, recurring=False, paused=False, require_windows_lock=False):
     """Verify one provider attempt, including both watchdog approvals."""
     result = analyse(first, owner=owner, paused=paused)
     errors = result["errors"]
@@ -282,6 +295,24 @@ def provider_attempt(first, *, owner, recurring=False, paused=False):
         if times != sorted(times) or times[steps.index("submitted")] >= 30_000:
             errors.append("inconsistent provider event times")
         vault = steps.index("vault_ready")
+        # Older logs contain no native_* records. A successful request alone
+        # never replaces the independent lock and input checks in analyse().
+        native = [m for _, m in first if m.startswith("Trial native_")]
+        if require_windows_lock or native:
+            pid = trace[0][1][2]
+            messages = [m for _, m in first]
+            request = f"Trial native_requested=1 pid={pid}"
+            skipped = f"Trial native_skip=0 pid={pid}"
+            start = max(i for i, m in enumerate(messages) if m == f"Trial watch_ok=1 pid={pid}")
+            submit = messages.index(f"Trial submitted=1 pid={pid}")
+            status = messages.index(f"Trial status=0 pid={pid}")
+            if native == [skipped] and not require_windows_lock:
+                if skipped not in messages[start + 1:submit]:
+                    errors.append("unexpected Windows lock skip order")
+            elif (len(native) != 2 or native[0] != request or request not in messages[start + 1:submit]
+                  or native[1] not in (f"Trial native_absent=1 pid={pid}", f"Trial native_cleanup=0 pid={pid}")
+                  or native[1] not in messages[submit + 1:status]):
+                errors.append("missing or inconsistent Windows lock request or cleanup")
         for stamp, message in first:
             if message.startswith("Input held=1 ") and not times[vault] <= elapsed(trace[0][0], stamp) <= times[vault+1]:
                 errors.append("input block outside the two service checks")
@@ -299,7 +330,7 @@ def analyse_trial(text, *, owner=False):
     result = provider_attempt(first, owner=owner)
     errors = result["errors"]
     if any(m.startswith(("Input held=", "Trial submitted=", "Trial offer=1", "Trial vault_ready=",
-                         "Trial spent=", "Trial once=")) for _, m in second):
+                         "Trial native_", "Trial spent=", "Trial once=")) for _, m in second):
         errors.append("second boot attempted automatic sign-in or blocked input")
     logons = [m for _, m in second if m.startswith("Gauge WTS=5 ")]
     user = "LabSeat" if owner else "other"
@@ -372,13 +403,13 @@ def analyse_arso(text):
         if (re.findall(r"Gauge LSA320 record=(\d+) ", removed) != after or
                 not re.search(r"Gauge n=0 sid=\d+ user=empty ", removed) or
                 re.search(r"Gauge WTS=(?:5|8) |Gauge n=\d+ sid=\d+ user=(?!empty )|"
-                          r" (?:RUN|STARTUP) state=|Trial submitted=|Input held=", removed)):
+                          r" (?:RUN|STARTUP) state=|Trial native_|Trial submitted=|Input held=", removed)):
             errors.append("expected manual sign-in after removal")
     return {"pass": not errors, "errors": errors}
 
 
 def check_native_boot(restart, errors):
-    if re.search(r"Trial (?:offer=1|once=|submitted=|vault_ready=|armed_sid=)|Input held=| helper=\d+", restart):
+    if re.search(r"Trial (?:native_|offer=1|once=|submitted=|vault_ready=|armed_sid=)|Input held=| helper=\d+", restart):
         errors.append("the app tried to handle the Windows restart")
     if "Gauge ready" not in restart or not re.search(r"Boot event=27 record=\d+", restart):
         errors.append("missing guest boot observations")

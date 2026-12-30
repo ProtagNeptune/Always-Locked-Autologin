@@ -41,6 +41,46 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_input_helper_receives_lock_before_independent_observer(self):
+        events = RECURRING.replace("12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1",
+                                   "12:00:02.200 Gauge WTS=5 sid=1 user=LabSeat state=0")
+        events = events.replace("12:00:02.198 Input locked",
+                                "12:00:02.170 Input WTS=5 pid=402\n"
+                                "12:00:02.190 Input WTS=7 pid=402\n12:00:02.198 Input locked")
+
+        def passes(trace):
+            return provider_attempt(next(sessions(trace)), owner=True, recurring=True)["pass"]
+
+        self.assertTrue(passes(events))
+        self.assertFalse(passes(events.replace("Input WTS=7 pid=402", "Input WTS=7 pid=405")))
+        self.assertFalse(passes(events.replace("02.190 Input", "02.199 Input")))
+        self.assertFalse(passes(events.replace("Gauge WTS=7", "Gauge WTS=8")))
+
+    def test_windows_lock_request_does_not_replace_lock_evidence(self):
+        request = "12:00:00.018 Trial native_requested=1 pid=401\n"
+        result = "12:00:00.039 Trial native_absent=1 pid=401\n"
+        trace = RECURRING.replace("12:00:00.020", request + "12:00:00.020").replace(
+            "12:00:00.040", result + "12:00:00.040")
+
+        def passes(log, required=True):
+            return provider_attempt(next(sessions(log)), owner=True, recurring=True,
+                                    require_windows_lock=required)["pass"]
+
+        self.assertTrue(passes(trace))
+        self.assertTrue(passes(trace.replace("native_absent=1", "native_cleanup=0")))
+        skipped = trace.replace("native_requested=1", "native_skip=0").replace(result, "")
+        self.assertTrue(passes(skipped, False))
+        self.assertFalse(passes(skipped))
+        self.assertFalse(passes(RECURRING))
+        for before, after in [
+                (request, ""), (result, ""), (request, request * 2),
+                ("native_requested=1 pid=401", "native_requested=1 pid=999"),
+                ("native_absent=1", "native_cleanup=5"),
+                ("Gauge WTS=7", "Gauge WTS=8"), ("Input held=1", "Input held=0"),
+                ("Input locked=1", "Input timeout=1")]:
+            self.assertFalse(passes(trace.replace(before, after)), before)
+        self.assertFalse(passes(request + trace.replace(request, "")))
+
     def test_long_stall_after_logon_still_needs_lock_before_release(self):
         prefix, rest = RECURRING.split("12:00:02.201")
         prefix = prefix.replace("12:00:00.", "11:58:00.").replace("12:00:01.", "11:58:01.")
@@ -116,6 +156,8 @@ QA PASS owneralways ready
                 log += f"QA every decision={decision} boot={number} opt-out=1 armed\nQA PASS {case}\n"
         log += "QA PASS every removed and account ARSO off\n"
         self.assertTrue(analyse_every_boot(log)["pass"])
+        self.assertFalse(analyse_every_boot(log.replace(
+            "Gauge ready", "Gauge ready\n12:00:00.005 Trial native_requested=1 pid=401", 1))["pass"])
         # A reset can lose System log records even after a registry flush.
         for record in ("101", "97"):
             rollback = log.replace("record=102", "record=" + record).replace("boot=102", "boot=" + record)

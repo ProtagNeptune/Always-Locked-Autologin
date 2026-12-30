@@ -5,7 +5,9 @@ The goal is to **sign you in automatically once per boot** so your usual apps ca
 For example, after a crash, Windows can sign you in and open T3 Code from the Startup folder. When you return, you unlock Windows with your password or Windows Hello PIN.
 
 > [!WARNING]
-> **The app's fallback signs in before it locks.** The desktop can be visible and input can resume during that gap. This is experimental software. We run installation and sign-in tests in disposable QEMU virtual machines.
+> **The app cannot guarantee a continuous lock.** Windows can report an unlocked session during sign-in. The desktop can be visible and input can resume before the lock takes effect.
+
+In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
 
 ## How do I update the app?
 
@@ -39,7 +41,7 @@ Setup turns on Windows Automatic Restart Sign-On (ARSO) for your account. It lea
 | What happens next? | Who signs you in? | Who locks the screen? |
 | --- | --- | --- |
 | Windows prepares a planned restart | Windows uses ARSO | Windows handles the lock |
-| Crash, power-on or restart without ARSO preparation | The app tries once if enabled | The app asks Windows to block input before sign-in and lock afterwards |
+| Crash, power-on or restart without ARSO preparation | The app tries once if enabled | The app blocks input, requests a Windows lock and keeps its backup locks ready |
 | You turn off ARSO in Windows Settings | The app can still sign you in on every boot | The app uses the same input block and lock |
 | Windows reports a preparation failure or the app cannot verify the boot | The app steps aside. You may need to sign in | Windows controls sign-in |
 | After the one-boot trial ends | Windows can still use ARSO. Otherwise you sign in | Windows controls sign-in |

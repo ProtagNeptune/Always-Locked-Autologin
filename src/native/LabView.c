@@ -526,6 +526,66 @@ static BOOL startHelpers(void)
     return FALSE;
 }
 
+// Winlogon may consume this undocumented machine-wide hint during sign-in.
+// Never change an existing value or use the hint as proof of a lock.
+static const WCHAR lockValue[] = L"ForceAutoLockOnLogon";
+static HKEY lockKey;
+static FILETIME lockStamp;
+
+static LONG lastWrite(HKEY key, FILETIME *stamp)
+{
+    return RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, stamp);
+}
+
+static void requestWindowsLock(void)
+{
+    HKEY key;
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+                            0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+    if (rc)
+    {
+        record("Trial", "native_open_error", rc);
+        return;
+    }
+    rc = RegQueryValueExW(key, lockValue, NULL, NULL, NULL, NULL);
+    if (rc != ERROR_FILE_NOT_FOUND)
+    {
+        record("Trial", "native_skip", rc);
+        RegCloseKey(key);
+        return;
+    }
+    DWORD one = 1;
+    rc = RegSetValueExW(key, lockValue, 0, REG_DWORD, (BYTE *)&one, sizeof(one));
+    if (rc || (rc = lastWrite(key, &lockStamp)) != ERROR_SUCCESS)
+    {
+        record("Trial", "native_error", rc);
+        RegCloseKey(key);
+        return;
+    }
+    lockKey = key;
+    record("Trial", "native_requested", 1);
+}
+
+// ReportResult can precede a lock notification. Release only our outstanding
+// request. A later write to Winlogon makes ownership ambiguous.
+static void finishWindowsLock(void)
+{
+    HKEY key = InterlockedExchangePointer((PVOID volatile *)&lockKey, NULL);
+    if (!key)
+        return;
+    DWORD value = 0, type = 0, size = sizeof(value);
+    FILETIME stamp;
+    LONG rc = RegQueryValueExW(key, lockValue, NULL, &type, (BYTE *)&value, &size);
+    if (rc == ERROR_FILE_NOT_FOUND)
+        record("Trial", "native_absent", 1);
+    else if (!rc && type == REG_DWORD && size == sizeof(value) && value == 1 &&
+             !lastWrite(key, &stamp) && CompareFileTime(&stamp, &lockStamp) == 0)
+        record("Trial", "native_cleanup", RegDeleteValueW(key, lockValue));
+    else
+        record("Trial", "native_changed", rc);
+    RegCloseKey(key);
+}
+
 static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
                              CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
 {
@@ -572,6 +632,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_GET_SERIALIZATION
         record("Trial", "cancelled", 1);
         return S_OK;
     }
+    requestWindowsLock();
     out->clsidCredentialProvider = cls;
     out->ulAuthenticationPackage = id;
     out->cbSerialization = at;
@@ -630,6 +691,7 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
 {
+    finishWindowsLock();
     if (s)
         *s = NULL;
     if (i)
