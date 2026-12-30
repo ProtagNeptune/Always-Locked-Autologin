@@ -30,39 +30,12 @@ static BOOL beginAttempt(void)
         record("Trial", "scope_error", r);
         return FALSE;
     }
-    if (how != REG_CREATED_NEW_KEY)
-    {
-        RegCloseKey(key);
-        return FALSE;
-    }
-    // Let the watchdog distinguish an abandoned submission from an accepted
-    // password. A provider process can disappear without ReportResult.
-    DWORD pid = GetCurrentProcessId();
-    r = RegSetValueExW(key, L"SubmittingProcess", 0, REG_DWORD, (BYTE *)&pid, sizeof(pid));
     RegCloseKey(key);
-    if (r)
-    {
-        RegDeleteKeyExW(HKEY_LOCAL_MACHINE, path, KEY_WOW64_64KEY, 0);
+    if (how != REG_CREATED_NEW_KEY)
         return FALSE;
-    }
     pendingSession = session;
     record("Trial", "armed_sid", session);
     return TRUE;
-}
-
-static void acceptedAttempt(void)
-{
-    if (!pendingSession)
-        return;
-    WCHAR path[100];
-    HKEY key;
-    wsprintfW(path, SESSION_FMT, pendingSession);
-    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
-    {
-        RegDeleteValueW(key, L"SubmittingProcess");
-        RegCloseKey(key);
-    }
-    pendingSession = 0;
 }
 
 static void cancelAttempt(void)

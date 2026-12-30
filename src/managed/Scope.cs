@@ -31,13 +31,6 @@ static class Scope
         }
     }
 
-    public static int SubmittingProcess(int sid)
-    {
-        using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-        using (var key = root.OpenSubKey(Prefix + sid))
-            return key == null ? 0 : (key.GetValue("SubmittingProcess") as int? ?? 0);
-    }
-
     public static bool Confirmed(int sid)
     {
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)) using (
