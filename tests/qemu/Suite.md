@@ -23,7 +23,11 @@ The verifier needs an append-only `main.log` with every Windows Boot Manager fir
 
 Keep the `*.checkpoint` files with the logs. Before requesting manual input, the coordinator checks the locked session or password rejection and records the length and SHA-256 of the capture so far. Replay checks those same bytes before evaluating the completed log. The checkpoint cannot tell when someone touched the keyboard. A poll can also reach the log after the checkpoint even though it started earlier.
 
-The suite compares poll times against the guest's unlock notification, even for lines written after it. On fallback boots the interval starts when the helper begins releasing input. For ARSO it starts at the first observation of locked Explorer. An unlocked poll during this interval stops the run as inconclusive unless it already failed a stricter check. A legitimate unlock can precede its notification. Inspect the capture and repeat the affected test before claiming a pass.
+The suite compares poll times against the guest's unlock notification, even for lines written after it. On fallback boots the interval starts when the helper begins releasing input. For ARSO it starts at the first observation of locked Explorer. Windows can expose the new session state before the observer receives the unlock notification. Earlier guest logs showed differences of 6 to 381 ms between the two reports.
+
+For a requested manual unlock, the suite allows a poll to lead the notification by at most one second. Its log entry must follow the verified checkpoint and its query must start after every guest timestamp in that boot's saved prefix. Earlier or ambiguous observations still stop the run. The one-second limit is a test tolerance. Replay lists the largest lead for each affected boot in `unlock_lead_ms`. Review those intervals separately. The log cannot prove when the operator acted or that the session stayed locked until then.
+
+An unlock notification alone is insufficient. Leave the guest running until the observer completes another unlocked poll of the same session that started after the notification. The observer polls serially, so this gives an earlier poll time to reach the log before the coordinator calls `close`.
 
 A failure returns a nonzero exit code. **An automated pass covers only the serial checks.** Full lists outstanding investigations even on success. Record their outcomes separately, along with the EXE hash, Windows build, controller pause durations and elapsed time. Missing evidence stays unverified.
 
@@ -52,7 +56,7 @@ The controller must check that the lab is idle before starting, append serial ou
 
 1. **ownerreset** starts a clean copy. Run `trial.ps1 ownerreset` inside the guest, enter the disposable password and choose **Test on next boot**.
 2. **reset-trial** resets that VM through QEMU within 120 seconds of `PASS ownerreset ready`. The updated guest fixture records the latest Kernel-Power event 41 or confirms that none exists before the reset. A missing baseline or a repeated record cannot prove a new crash. Wait for the locked startup checks.
-3. **unlock-trial** unlocks the same session. Discard this copy.
+3. **unlock-trial** unlocks the same session. Return control with the guest still running. Discard the copy after `close`.
 
 ### Standard and Full
 
@@ -70,9 +74,9 @@ The controller must check that the lab is idle before starting, append serial ou
 | rejection | Power on the same child and wait for Windows to reject the saved password and the helper to release input. |
 | ownerrecover | Sign in manually with the new password. Run `trial.ps1 ownerrecover` to check the rejection marker, cancellation, uninstall, password removal and original settings. Shut down before starting any other child. |
 | pauseN | Start a fresh child of the powered-off parent. Pause QEMU for N seconds after submission and before the result, resume and wait for locked startup. Compare the controller's actual pause with the guest stall. |
-| unlockN | Unlock the same session. Wait for its `Gauge WTS=8` entry in the capture before closing the child. |
+| unlockN | Unlock the same session. Keep the child running until the coordinator calls `close` after the follow-up poll. |
 
-If a pause misses its window, keep the parent and the completed captures. Repeat only that pause on a fresh child. In a separate capture folder, check the locked log with `./scripts/lab.ps1 suite full $Retry --step pause125 --record` before unlocking. Substitute the required duration. Wait for an empty error list, unlock, and confirm the matching unlock notification. Copy the replacement log and checkpoint together into a new replay folder with the other completed evidence. Repeat any remaining pauses before replaying the folder.
+If a pause misses its window, keep the parent and the completed captures. Repeat only that pause on a fresh child. In a separate capture folder, check the locked log with `./scripts/lab.ps1 suite full $Retry --step pause125 --record` before unlocking. Substitute the required duration. Wait for an empty error list, unlock and run `./scripts/lab.ps1 suite full $Retry --step unlock125`. Wait for the follow-up poll and an empty error list before closing the guest. Copy the replacement log and checkpoint together into a new replay folder with the other completed evidence. Repeat any remaining pauses before replaying the folder.
 
 On successful fallback boots the verifier checks both service approvals, both backup helpers' readiness, the protected password load, the [Windows request and release interval](../../docs/WindowsLock.md#checking-the-logs), independent lock evidence, Explorer timing and exactly one locked launch each for Run and Startup. A rejected password can leave the Windows value absent or require the provider to delete it. The recovery step checks the original settings after removal. Readiness alone cannot prove a backup would work. Recurring boots also require the startup probe to report denied read and write access. The one-boot trial deletes its password before startup. On native ARSO the app must stay out of authentication.
 

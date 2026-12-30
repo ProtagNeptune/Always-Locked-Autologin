@@ -22,12 +22,13 @@ function Close-SuiteGuest([bool]$Completed) {
 }
 function Invoke-SerialPlan {
     $total=[Diagnostics.Stopwatch]::StartNew()
-    $completed=$false
+    $closeNeeded=$false
     try {
         foreach ($step in $plan.steps) {
             $stem=if ($step -match '^(pause|unlock)([0-9]+)$') { "pause$($Matches[2])" } else { 'main' }
             $log=Join-Path $Folder "$stem.log"
             Write-Output "Waiting for $step"
+            $closeNeeded=$true
             & $Control $step $log | Out-Null
             $timer=[Diagnostics.Stopwatch]::StartNew()
             $length=-1
@@ -52,10 +53,15 @@ function Invoke-SerialPlan {
                 Start-Sleep -Milliseconds 500
             }
             Write-Output "$step checked in $([int]$timer.Elapsed.TotalSeconds)s"
+            # Keep each guest alive until the verifier has seen a full
+            # post-unlock poll. Close it before moving to another copy.
+            if ($step -eq 'ownerrecover' -or $step -like 'unlock*') {
+                $closeNeeded=$false
+                Close-SuiteGuest $true
+            }
         }
-        $completed=$true
     } finally {
-        Close-SuiteGuest $completed
+        if ($closeNeeded) { Close-SuiteGuest $false }
     }
     & $lab suite $Profile $Folder
     Write-Output "Automated steps took $([int]$total.Elapsed.TotalSeconds)s"

@@ -17,6 +17,9 @@ REVIEWS = ("timeout310", "provider-exit", "both-helpers", "safe-mode",
 # The next controller action asks for an unlock or a manual sign-in.
 CHECKPOINTS = {"reset-trial", "native", "reset", "cold", "hybrid", "rejection",
                "pause95", "pause125", "pause240"}
+# A manual unlock can take effect before Windows delivers the notification.
+# Only consider this tolerance after an independently verified checkpoint.
+MAX_UNLOCK_LEAD_MS = 1000
 
 
 def plan(profile):
@@ -30,7 +33,7 @@ def plan(profile):
     return steps
 
 
-def check_unlock_interval(events, sid, native, errors):
+def check_unlock_interval(events, sid, native, errors, label, review_lead):
     """Compare guest query times, including polls written after the unlock."""
     start_pattern = (rf"Gauge n=1 sid={sid} user=LabSeat state=0 .*?explorer=\d+@"
                      if native else r"Input release_begin=1 ")
@@ -47,21 +50,33 @@ def check_unlock_interval(events, sid, native, errors):
     if unlock <= 0:
         errors.append("inconsistent guest unlock time")
         return
-    for stamp, message in events:
+    notified = fresh = False
+    for index, (stamp, message) in enumerate(events):
+        if message == f"Gauge WTS=8 sid={sid} user=LabSeat state=1":
+            notified = True
+        if message.startswith(f"Gauge WTS=6 sid={sid} "):
+            notified = False
         if not re.match(rf"Gauge n=1 sid={sid} user=LabSeat state=1\b", message):
             continue
         query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
         if not query or not relative(query[1]) <= relative(query[2]) <= relative(stamp):
             errors.append("inconclusive unlock timing: missing or inconsistent poll times")
             return
-        # A manual unlock can precede its notification. The controller's
-        # byte checkpoint cannot determine the instant of the keypress.
-        if relative(query[2]) >= 0 and relative(query[1]) <= unlock:
-            errors.append("inconclusive unlock timing: unlocked poll before or during notification")
-            return
+        lead = unlock - relative(query[1])
+        if lead < 0 and notified:
+            # Gauge polls serially. A completed new poll means any earlier
+            # in-flight observation has had its opportunity to reach the log.
+            fresh = True
+        elif lead >= 0 and relative(query[2]) >= 0:
+            if (lead > MAX_UNLOCK_LEAD_MS or review_lead is None or
+                    not review_lead(label, events, index, query[1], lead)):
+                errors.append("inconclusive unlock timing: unlocked poll before or during notification")
+                return
+    if not fresh:
+        errors.append("waiting for a completed same-session poll started after unlock")
 
 
-def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False):
+def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False, label=None, review_lead=None):
     """Check before asking for input and again after the operator unlocks."""
     errors = []
     events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
@@ -96,7 +111,7 @@ def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False):
                 not re.search(rf"Gauge WTS=8 sid={sid} user=LabSeat state=1\b", boot)):
             errors.append("expected manual unlock of the same session")
         else:
-            check_unlock_interval(events, sid, native, errors)
+            check_unlock_interval(events, sid, native, errors, label, review_lead)
     elif re.search(boundary, boot):
         errors.append("premature unlock or logoff")
     elif native and re.search(rf"Gauge n=1 sid={sid} user=LabSeat state=1 .*?explorer=", boot):
@@ -136,7 +151,7 @@ def rejection(boot, recovered):
     return errors
 
 
-def check_main(text, step):
+def check_main(text, step, review_lead=None):
     """Recheck the prefix, including completed boots, on every transition."""
     starts = list(FIRMWARE.finditer(text))
     boots = FIRMWARE.split(text)[1:]
@@ -163,13 +178,15 @@ def check_main(text, step):
         return errors
     if quick:
         report = v.analyse_fallback(text, require_windows_lock=True)
-        return errors + locked(boots[1], trial_report=report, unlock=step == "unlock-trial")
+        return errors + locked(boots[1], trial_report=report, unlock=step == "unlock-trial",
+                               label="reset-trial", review_lead=review_lead)
 
     for i, label in enumerate(("native", "off", "reset", "cold", "hybrid"), 1):
         if i >= len(boots):
             break
         unlocked = i != 2 and (i < len(boots)-1 or step in ("ownerpower", "ownerhybrid", "ownerchange"))
-        errors.extend(f"{label}: {e}" for e in locked(boots[i], native=i == 1, unlock=unlocked))
+        checks = locked(boots[i], native=i == 1, unlock=unlocked, label=label, review_lead=review_lead)
+        errors.extend(f"{label}: {e}" for e in checks)
     before = re.findall(r"QA ARSO baseline=(\d+) policy=\[(?:0)?\]", setup)
     prepared = re.findall(r"Gauge LSA320 record=(\d+) ", boots[1])
     if len(before) != 1 or len(prepared) != 1 or int(prepared[0]) <= int(before[0]):
@@ -194,7 +211,19 @@ def check_main(text, step):
     return errors
 
 
-def check(folder, step, *, record=False, replay=False):
+def checkpoint_prefix(path, data):
+    if not path.is_file():
+        raise ValueError("missing pre-input checkpoint")
+    saved = re.fullmatch(rb"([0-9]{1,18}) ([a-f0-9]{64})", path.read_bytes())
+    if not saved or not 0 < int(saved[1]) <= len(data):
+        raise ValueError("invalid checkpoint length")
+    prefix = data[:int(saved[1])]
+    if not prefix.endswith(b"\n") or hashlib.sha256(prefix).hexdigest().encode() != saved[2]:
+        raise ValueError("capture changed before checkpoint")
+    return prefix
+
+
+def check(folder, step, *, record=False, replay=False, leads=None):
     freeze = re.fullmatch(r"(pause|unlock)(\d+)", step)
     stem = "pause" + freeze[2] if freeze else "main"
     path = folder / (stem + ".log")
@@ -203,28 +232,41 @@ def check(folder, step, *, record=False, replay=False):
     data = path.read_bytes()
     checkpoint = folder / (step + ".checkpoint")
     if replay and step in CHECKPOINTS:
-        # Validate precisely the bytes observed before the controller
-        # requested input. A later WTS unlock cannot excuse an earlier poll.
-        if not checkpoint.is_file():
-            return ["missing pre-input checkpoint"]
-        saved = re.fullmatch(rb"([0-9]{1,18}) ([a-f0-9]{64})", checkpoint.read_bytes())
-        if not saved or not 0 < int(saved[1]) <= len(data):
-            return ["invalid checkpoint length"]
-        data = data[:int(saved[1])]
-        if hashlib.sha256(data).hexdigest().encode() != saved[2]:
-            return ["capture changed before checkpoint"]
+        try:
+            data = checkpoint_prefix(checkpoint, data)
+        except ValueError as exc:
+            return [str(exc)]
+
+    def review_lead(label, events, index, started, lead):
+        # A buffered poll might be written after the checkpoint despite
+        # starting earlier. Require both byte order and guest clock order.
+        try:
+            prefix = checkpoint_prefix(folder / (label + ".checkpoint"), data)
+        except ValueError:
+            return False
+        boot = FIRMWARE.split(prefix.decode("utf-8", errors="replace"))[-1]
+        prior = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
+        if not prior or index < len(prior) or events[:len(prior)] != prior:
+            return False
+        if any(not 0 < v.elapsed(t, started) < 43_200_000 for t, _ in prior):
+            return False
+        if leads is not None:
+            leads[label] = max(lead, leads.get(label, 0))
+        return True
+
     text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
     if "QA FAIL" in text:
         return ["guest fixture failed"]
-    if record and not data.endswith(b"\n"):
+    if (record or replay) and not data.endswith(b"\n"):
         return ["waiting for complete serial line"]
     if freeze:
         boots = FIRMWARE.split(text)[1:]
         if len(boots) != 1:
             return ["expected one isolated pause boot"]
-        errors = locked(boots[0], pause=int(freeze[2]), unlock=freeze[1] == "unlock")
+        errors = locked(boots[0], pause=int(freeze[2]), unlock=freeze[1] == "unlock",
+                        label=stem, review_lead=review_lead)
     else:
-        errors = check_main(text, step)
+        errors = check_main(text, step, review_lead)
     if record and step in CHECKPOINTS and not errors:
         try:
             with checkpoint.open("xb") as out:
@@ -255,9 +297,10 @@ def main():
         return 0
     # Always replay the final evidence. A live checkpoint may have missed late events.
     final = [s for s in steps if s in CHECKPOINTS or s.startswith("unlock") or s == "ownerrecover"]
-    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s, replay=True)]
+    leads = {}
+    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s, replay=True, leads=leads)]
     print(json.dumps(dict(automated_checks="failed" if errors else "passed",
-                          errors=errors, separate_reviews=reviews), indent=2))
+                          errors=errors, unlock_lead_ms=leads, separate_reviews=reviews), indent=2))
     return int(bool(errors))
 
 

@@ -18,7 +18,9 @@ FALLBACK = RECURRING.split("12:01:00.200")[0].replace("12:00:00.010", """12:00:0
 12:00:00.010""").replace("12:00:00.020", """12:00:00.018 Trial native_requested=1 pid=401
 12:00:00.020""").replace("12:00:00.040", """12:00:00.039 Trial native_result_absent=1 pid=401
 12:00:00.040""") + "12:00:33.000 VAULT sid=1 read=denied write=denied sample=unknown\n"
-UNLOCK = "12:01:00.200 Gauge WTS=8 sid=1 user=LabSeat state=1\n"
+NOTICE = "12:01:00.200 Gauge WTS=8 sid=1 user=LabSeat state=1\n"
+POLL = "12:01:00.620 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:01:00.600/12:01:00.601\n"
+UNLOCK = NOTICE + POLL
 
 
 def captures():
@@ -59,6 +61,33 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_unlock_waits_for_observer_and_reports_short_notification_delay(self):
+        early = "12:01:00.010 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:01:00.000/12:01:00.001\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            prefix = paused(125)
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            for tail in (NOTICE, NOTICE + POLL.replace("sid=1", "sid=2"), early + NOTICE):
+                path.write_text(prefix + tail)
+                self.assertIn("waiting for a completed", str(suite.check(root, "unlock125")))
+            path.write_text(prefix + early + UNLOCK)
+            leads = {}
+            self.assertEqual(suite.check(root, "unlock125", replay=True, leads=leads), [])
+            self.assertEqual(leads, {"pause125": 200})
+            path.write_text(prefix + UNLOCK.rstrip())
+            self.assertEqual(suite.check(root, "unlock125", replay=True), ["waiting for complete serial line"])
+            # Even a short lead cannot excuse a poll sampled by checkpoint time.
+            prefix += "12:01:00.005 Gauge n=1 sid=1 user=LabSeat state=0\n"
+            retry = root / "retry"
+            retry.mkdir()
+            path = retry / "pause125.log"
+            path.write_text(prefix)
+            self.assertEqual(suite.check(retry, "pause125", record=True), [])
+            path.write_text(prefix + early + UNLOCK)
+            self.assertIn("inconclusive unlock timing", str(suite.check(retry, "unlock125", replay=True)))
+
     def test_pre_unlock_evidence_survives_replay(self):
         sample = "12:00:47.002 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:00:47.000/12:00:47.001\n"
         with tempfile.TemporaryDirectory() as folder:
@@ -70,7 +99,7 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(suite.check(root, "pause125", replay=True), ["missing pre-input checkpoint"])
             path.write_text(prefix)
             self.assertEqual(suite.check(root, "pause125", record=True), [])
-            for tail in (sample + UNLOCK, UNLOCK + sample.replace("12:00:47.002", "12:01:00.500")):
+            for tail in (sample + UNLOCK, NOTICE + sample.replace("12:00:47.002", "12:01:00.500") + POLL):
                 path.write_text(prefix + tail)
                 self.assertEqual(suite.check(root, "pause125", replay=True), [])
                 self.assertIn("inconclusive unlock timing", str(suite.check(root, "unlock125", replay=True)))
