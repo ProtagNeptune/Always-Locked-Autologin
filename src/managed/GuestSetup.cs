@@ -499,7 +499,7 @@ internal static class GuestSetup
         if (!UsesProgramData()) return true;
         foreach (string name in Modules)
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
-                if (!ModuleMatches(name, source)) return true;
+                if (!ModuleMatches(name, source) || File.Exists(Root + name + ".new")) return true;
         return false;
     }
 
@@ -509,10 +509,11 @@ internal static class GuestSetup
         string target = Root + name;
         using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
         {
-            if (ModuleMatches(name, source)) return;
-            source.Position = 0;
+            bool matches = ModuleMatches(name, source);
             string staged = target + ".new";
             File.Delete(staged);
+            if (matches) return;
+            source.Position = 0;
             try
             {
                 using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))

@@ -16,6 +16,14 @@ With **Enable every boot**, the service saves the latest Kernel-Boot record numb
 
 A fresh preparation or reported failure makes the service skip that boot. Restarting the service keeps the same decision. The app keeps the encrypted password for later boots. The next boot can use the fallback if the LSA record has stayed the same. The service checks the records again before the provider reads the password and before it submits the password.
 
+Windows can discard old records as the log fills. In every-boot mode the service also saves a newer LSA record when one is available. If the earlier preparation disappears, three checks must pass before the app can sign in.
+
+1. The oldest remaining record must have a higher number than the missing preparation.
+2. The newer record must still match its event number, record ID and UTC timestamp.
+3. A final check must find no preparation or reported failure.
+
+Without that evidence the app skips sign-in. A one-boot trial always skips sign-in if its saved preparation disappears.
+
 This is a precaution based on the machine's event history. It cannot prove successful sign-in or continuous locking. Another user's preparation can suppress the app's attempt. A missing event can look like no preparation if the log is still readable. The [QEMU tests](WindowsTrial.md#planned-restarts) check startup separately.
 
 ### What the app does when Windows has not prepared sign-in
@@ -37,7 +45,7 @@ Windows still creates an unlocked session. A background process can run before E
 
 ## Input and recovery
 
-The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out or after a 30-second timeout.
+The input helper normally releases input after it receives a lock notification and reads a locked session state. It also stops on sign-out. The usual timeout is 30 seconds. Each gap between checks counts for at most one second towards that timeout. A pause can extend the wait. Once 90 seconds have elapsed, the helper releases input as soon as it runs its next check.
 
 Before sign-in, the helper also waits for a cancellation signal. The provider creates a fresh event in the console session and skips automatic sign-in if that event already exists. The provider signals cancellation if it abandons the attempt or receives a failure through [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult). The helper stops listening for cancellation when it receives the sign-in notification. A missing result or signal can still leave input blocked until the timeout.
 

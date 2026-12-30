@@ -6,6 +6,18 @@ We rebuilt the managed components and reused the two unchanged native components
 
 [Guest procedures](../tests/qemu/README.md#trial-upgrade-and-removal-checks)
 
+## Follow-up checks
+
+The results below describe the earlier build. We could not tell why the event disappeared on boot 7. The proposed change covers one possible cause. Windows can discard older records as the log fills.
+
+We rebuilt the Windows manager and test media. All 21 offline tests passed. We compiled [13 history checks](../tests/RestartHistory.cs) with [RestartSignOn.cs](../src/managed/RestartSignOn.cs) and ran them with synthetic records. All passed. These checks do not exercise the Windows event reader.
+
+Three QEMU checks remain for the revised build.
+
+- Verify that Windows still handles prepared restarts. On later boots, check whether [the newer record](Security.md#how-the-app-detects-a-prepared-restart) survives when Windows drops the old event. If the evidence is missing, expect manual sign-in.
+- Pause the VM for 52 seconds after submission. Check whether the helper waits for the lock before releasing input. Also check cancellation and the timeout.
+- Leave a spare `Helper.exe.new` beside a matching helper. Check that **Update app** removes the spare file and the next launch shows **Save changes**.
+
 ## Updating the app
 
 | Check | Result |

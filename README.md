@@ -87,7 +87,9 @@ We tested **Enable every boot** on Windows 11 Home 26300.10251 in QEMU. The tabl
 
 Both test programs started while Windows was locked in all five examples.
 
-**[Ten normal boots](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
+**[Ten normal boots on the earlier build](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
+
+The [proposed fixes](docs/UpgradeTests.md#follow-up-checks) cover old sign-in records disappearing, long pauses and temporary files left by updates. The three fixes still need QEMU verification.
 
 ### Earlier tests
 
@@ -100,7 +102,7 @@ Both test programs started while Windows was locked in all five examples.
 
 **We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
-One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or 30 seconds pass.
+One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [timeout](docs/Security.md#input-and-recovery) is normally 30 seconds. Long pauses can extend it to 90 seconds.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |
