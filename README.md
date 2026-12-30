@@ -75,7 +75,9 @@ The [Windows update and recovery tests](docs/UpdateTests.md) cover an actual upd
 
 ## What happens when Windows starts?
 
-We tested **Enable every boot** on Windows 11 Home 26300.10251 in QEMU. The table shows one example of each boot type from the [latest tests](docs/UpgradeTests.md). The times measure the interval from sign-in to lock.
+We tested **Enable every boot** on Windows 11 Home 26300.10251 in QEMU. The [revised build](docs/UpgradeTests.md#follow-up-checks) signed in and locked on all ten normal boots. Both startup programs reported a locked session on nine boots. On the first boot we restarted Windows before the second program reported.
+
+The table shows examples from the [earlier build](docs/UpgradeTests.md). The times measure the interval from sign-in to lock.
 
 | How Windows started | Who handled sign-in? | Input block reported? | Result |
 | --- | --- | --- | --- |
@@ -89,7 +91,7 @@ Both test programs started while Windows was locked in all five examples.
 
 **[Ten normal boots on the earlier build](docs/UpgradeTests.md#ten-normal-boots-on-one-installation)** gave mixed results. Seven passed all checks. Two needed manual sign-in. On the last boot, the app signed in and locked, but the input block expired during a VM pause.
 
-The [proposed fixes](docs/UpgradeTests.md#follow-up-checks) cover old sign-in records disappearing, long pauses and temporary files left by updates. The app now checks the surviving log record again before reading and submitting the password. All 40 offline checks passed. The three fixes still need QEMU verification.
+In the follow-up tests, the app kept working when Windows dropped the old event. The input helper also waited for the lock through a separate [VM pause](docs/UpgradeTests.md#pausing-qemu-during-sign-in). **Update app** removed a leftover temporary file even when the installed files already matched.
 
 ### Earlier tests
 
@@ -103,6 +105,8 @@ The [proposed fixes](docs/UpgradeTests.md#follow-up-checks) cover old sign-in re
 **We cannot guarantee that.** With the app's fallback, the session starts unlocked. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [timeout](docs/Security.md#input-and-recovery) is normally 30 seconds. Long pauses can extend it to 90 seconds.
+
+**A long pause can leave input available before Windows locks.** After a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
 
 | What went wrong? | Keyboard and mouse | Result |
 | --- | --- | --- |

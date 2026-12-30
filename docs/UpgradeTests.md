@@ -1,22 +1,46 @@
 # QEMU checks for the upgrade and recovery changes
 
-We tested the Windows app from commit `079c3d8` on 2026-12-30. We used one disposable Windows 11 Home guest at a time. The guest ran build 26300.10251 with a local administrator and no network connection.
+On 2026-12-30 we tested the Windows app from `079c3d8` and the revisions in `c2b2447`. We used one disposable Windows 11 Home guest at a time. The guest ran build 26300.10251 with a local administrator and no network connection.
 
-We rebuilt the managed components and reused the two unchanged native components from the earlier EXE. We used the guest test script and extra lab-only checks. The installer, service, credential provider and helpers had no test code added. We simulated Windows updates by changing the version the app remembered. We did not install a Windows update or test a Microsoft account.
+For `079c3d8` we rebuilt the managed components and reused two unchanged native components from the earlier EXE. For `c2b2447` we rebuilt both native and managed components. We used the guest test script and extra lab-only checks. The installer, service, credential provider and helpers had no test code added. We simulated Windows updates by changing the version the app remembered. We did not install a Windows update or test a Microsoft account.
 
 [Guest procedures](../tests/qemu/README.md#trial-upgrade-and-removal-checks)
 
 ## Follow-up checks
 
-The results below describe the earlier build. We could not tell why the event disappeared on boot 7. The proposed change covers one possible cause. Windows can discard older records as the log fills.
+These checks cover `c2b2447` after Prime Council round 5. The remaining sections describe the earlier build.
 
 After round 4 we rebuilt the Windows manager and test media. All 22 Python tests passed. We also compiled [18 history checks](../tests/RestartHistory.cs) with [RestartSignOn.cs](../src/managed/RestartSignOn.cs) and ran them with synthetic records. All passed. They cover loss of the newer record before either password check. They do not exercise the Windows event reader.
 
-Three QEMU checks remain for the revised build.
+### Updating matching files
 
-- Verify that Windows still handles prepared restarts. On later boots, check whether [the newer record](Security.md#how-the-app-detects-a-prepared-restart) survives when Windows drops the old event. If the evidence is missing, expect manual sign-in. Inspect the records and both service replies separately. The standard `--every-boot` test expects the original event to remain.
-- Pause the VM for 52 seconds after submission and before Windows reports sign-in. Run `scripts/lab.ps1 verify --paused-boot <log>` on that boot alone. Check the host pause times too. The guest log alone cannot prove what caused a delay. Test cancellation and the timeout separately.
-- Leave a spare `Helper.exe.new` beside a matching helper. Check that **Update app** removes the spare file and the next launch shows **Save changes**.
+We left `Helper.exe.new` beside the installed helper. All four components already matched the EXE. **Update app** accepted a blank password and removed the spare file. The saved password file kept its timestamp. The account kept its Windows restart sign-in preference. Reopening the EXE showed **Save changes**.
+
+### Pausing QEMU during sign-in
+
+Windows handled the prepared restart. The service recorded decision 320. Explorer and both startup probes ran while locked. The app did not submit a password.
+
+We turned off Windows restart sign-in for the guest account and simulated a minor revision. We set QEMU to pause for 52 seconds after submission and before the sign-in notification. The host logged 53 seconds between stop and resume at whole-second precision.
+
+The same input helper reported a 57.58-second hold. It counted 51.97 seconds as a stall. It confirmed the lock and released input 3 milliseconds later. Windows took 3.047 seconds from sign-in to lock. Explorer started 4.585 seconds after the lock. Both startup probes reported a locked session. The isolated log passed `scripts/lab.ps1 verify --paused-boot <log>`.
+
+### Manual recovery
+
+We changed the guest account password without updating the app. Windows rejected the stored password. The helper cancelled the block after 203 milliseconds. We dismissed the error, chose the Windows password option and reached Explorer with the new password. Both lock helpers identified a manual sign-in.
+
+In another disposable copy, we paused QEMU for 95 seconds after submission. The helper could not run during the pause. It reported a timeout on resume and released input after 95.56 seconds in total. Windows reported sign-in 0.483 seconds after release and confirmed the lock 3.626 seconds after sign-in. Explorer started 0.290 seconds after the lock.
+
+This leaves **4.109 seconds between input release and lock confirmation**. We did not test which actions a person could perform during that interval. We did not force a separate 30-second timeout without a pause on this build.
+
+### Windows log rollover
+
+After the pause test, we started the guest ten times with Windows restart sign-in off. We used the same installation, including a disposable copy for the last two boots. All ten boots had two service approvals, one password submission and a lock before Explorer. The lock took 0.555 to 1.398 seconds after sign-in.
+
+Nine boots passed the full checks for input and startup. On the first boot the Run probe reported a locked session. We restarted before the Startup folder probe reported, so that result is incomplete.
+
+Windows retained record 483 of event 320 through the first six normal boots. On boot 7 the oldest remaining record was 505. The service saved the original event and the [later record](Security.md#how-the-app-detects-a-prepared-restart) numbered 1020. Both service checks approved sign-in. The session locked in 0.555 seconds. On boot 8 the service used the new empty baseline and the session locked in 1.398 seconds. Both startup probes ran while locked on both boots.
+
+We checked the Windows event query inside the guest and inspected the saved decisions and service replies. The standard `--every-boot` test expects the original event to remain. This run confirms that rollover occurred in the new test. It cannot establish why the earlier build missed two sign-ins.
 
 ## Updating the app
 
