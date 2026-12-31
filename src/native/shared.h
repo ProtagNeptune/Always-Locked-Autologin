@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The provider and helper live beside each other in the protected installation
 // directory. Never search the current directory or PATH for a sign-in helper.
 extern IMAGE_DOS_HEADER __ImageBase;

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Inside the isolated, disposable QEMU guest only. This changes guest sign-in.
 # Build the media first. Running the template directly must fail before setup.
 $ErrorActionPreference='Stop'

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #define DllGetClassObject DeclaredGetClassObject
 #define DllCanUnloadNow DeclaredCanUnloadNow
 #define COBJMACROS

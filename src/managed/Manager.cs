@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 using System;
 using System.Drawing;
 using System.IO;
@@ -7,8 +8,13 @@ using System.ServiceProcess;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion(Manager.VersionNumber)]
+[assembly: System.Reflection.AssemblyInformationalVersion(Manager.VersionNumber)]
+
 internal sealed class Manager : Form
 {
+    internal const string VersionNumber = "0.2.1";
+
     readonly Color ink = Color.FromArgb(25, 39, 61);
     readonly Color blue = Color.FromArgb(12, 87, 181);
     readonly Color warning = Color.FromArgb(140, 62, 16);
@@ -68,7 +74,10 @@ internal sealed class Manager : Form
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Place(new Label { ForeColor = blue, Font = new Font(Font, FontStyle.Bold) },
-              "lab", 26, 20, 500, 24, "");
+              "lab", 26, 20, 360, 24, "");
+        Place(new Label { ForeColor = Color.FromArgb(78, 98, 124), TextAlign = ContentAlignment.TopRight,
+                          AccessibleName = "App version " + ProductVersion },
+              "version", 390, 20, 136, 24, "v" + ProductVersion);
         Place(state, "status", 23, 48, 510, 40, "");
         state.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
         Place(help, "help", 26, 95, 500, 51, "");

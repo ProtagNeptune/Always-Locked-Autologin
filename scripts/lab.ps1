@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Run the offline tools from PowerShell 7 with captured output and no console window.
 #requires -Version 7.0
 param(

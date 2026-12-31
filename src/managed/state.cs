@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 using System;
 using System.IO;
 using System.Security.Principal;
@@ -19,13 +20,28 @@ public static class LabSession
 
     public static int State(int sid)
     {
+        int connection;
+        return State(sid, out connection);
+    }
+
+    // Sample both fields together. A disconnected session can still report
+    // unlocked for several seconds after the console has moved elsewhere.
+    public const int Active = 0, Disconnected = 4;
+
+    public static int State(int sid, out int connection)
+    {
+        connection = -1;
         IntPtr p;
         int len;
-        if (!WTSQuerySessionInformation(IntPtr.Zero, sid, 25, out p, out len))
+        if (sid <= 0 || !WTSQuerySessionInformation(IntPtr.Zero, sid, 25, out p, out len))
             return -1;
         try
         {
-            return len > 20 && Marshal.ReadInt32(p) == 1 ? Marshal.ReadInt32(p, 16) : -2;
+            // WTSINFOEXW level 1, aligned union at offset 8.
+            if (len < 20 || Marshal.ReadInt32(p) != 1 || Marshal.ReadInt32(p, 8) != sid)
+                return -2;
+            connection = Marshal.ReadInt32(p, 12);
+            return Marshal.ReadInt32(p, 16);
         }
         finally
         {

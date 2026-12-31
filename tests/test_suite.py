@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Replay a synthetic controller run without a VM, input or credentials."""
 from pathlib import Path
 import sys

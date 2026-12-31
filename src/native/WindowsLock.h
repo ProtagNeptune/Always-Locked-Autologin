@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The volatile input readiness key survives watchdog sign-out. The service
 // clears it before a new Fast Startup attempt. Never infer ownership from a DWORD.
 #define WINLOGON_PATH L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"

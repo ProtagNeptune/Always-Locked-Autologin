@@ -94,3 +94,30 @@ Each action must finish on its own disposable copy before the next starts. The a
 - **safe-mode** uses the [ownersafe and ownerverify procedure](README.md#windows-installer) on a fresh trial copy.
 - **major-change** uses the [update fixture](README.md) on a separate guest and checks the pause and recovery.
 - **between-logon-and-lock** needs a separate instrumented lab build. Require evidence of a signed-in, unlocked session and the helper's post-sign-in wait before pausing. If the lock wins the race, report a missed window. Keep this evidence separate from tests of the unmodified Windows EXE.
+
+### When Windows reports a lock and sign-in together
+
+The observer can write the lock line immediately before the sign-in line. The verifier accepts this pair when both timestamps match to the millisecond and both lines report the same locked test session. The startup checks still begin at sign-in. These timestamps cannot establish which event happened first.
+
+## Continuous lock goal for v0.2.1
+
+The original goal extends beyond the recovery changes in v0.2.1. The checks below also guide future work on continuous protection.
+
+The goal is to start the usual apps behind a lock that stays in place until the user unlocks Windows. These are proposed checks for disposable QEMU guests. The current suite does not establish continuous protection.
+
+In the [v0.2.0 one-boot test](../../docs/Full20.md#provider-exit), Windows initially reported an unlocked session. The observer received a lock notification 39 ms after the sign-in notification. That interval does not tell us how long anyone could see or use the desktop.
+
+### What to check
+
+- **Normal startup.** Test a prepared Windows restart separately from fallback sign-in after a cold boot and an unexpected reset. Verify that Run and Startup launch behind the lock. Unlock the same session with the test password.
+- **Desktop and input.** Compare session state, guest display captures and input delivery from sign-in through the first manual unlock. Use a harmless test window to record keyboard and mouse events. Repeat the input after unlock to confirm the window can detect it.
+- **Missing protection.** Simulate an ignored lock request, a stalled sign-in and loss of the helpers. If the app cannot ensure a locked sign-in, the proposed safe outcome is to wait for manual sign-in. Record this separately from successful automatic startup.
+- **Disconnect recovery.** On separate copies, test a successful request, a rejected request and an accepted request that leaves the session active and unlocked. Keep the watchdog running. Track the original session number through the console change. Check the disconnect and lock separately, the scheduled launch and the return to the same session with a password. For a stalled or rejected request, require a fresh active and unlocked reading on the original console before sign-out. Repeat with the watchdog stopped and the sign-in script running. See [recovery timing](../../docs/Disconnect21.md).
+- **Connected lock without the watchdog.** Stop the watchdog after its final readiness reply. Allow Windows to lock without disconnecting. Require the script to finish and both startup probes to run while locked. Unlock once, restart the watchdog and verify that the desktop stays usable beyond both deadlines.
+- **Quick unlock.** With the watchdog stopped, unlock the same session before the script finishes its one-second lock check. Verify the order of the lock reading, unlock notification and active console reading. Require startup to finish with no second lock or sign-out. Repeat on reconnect while the script is waiting. With the watchdog running, check that `Watch unlock observed` never precedes the first lock or manual unlock.
+- **Reconnect and overlapping timers.** Return promptly with the test password after a disconnect. Verify that neither component reuses the old deadline. In a separate run, delay the watchdog's disconnect until the script deadline. Check that the script waits for the grace period after observing the new request. If Windows accepts sign-out but delays it, check the original session and retry interval.
+- **Slow requests.** Measure the interval from the return of each component's disconnect call to its next sign-out request. Require at least 3 seconds even if the call itself took a second or longer.
+- **Late readings.** Delay the script's first locked reading with the watchdog stopped. Require a full second of locked readings from the first completed sample. In a separate run, switch consoles only during the final check before sign-out. Verify that recovery waits the full interval on return and tries a new disconnect before sign-out.
+- **Crash recovery.** Start with the [Windows lock setting](../../docs/WindowsLock.md) absent, then repeat with a pre-existing value. Stop the provider before and after credential handoff on separate copies. Check for changes after recovery, reboot and removal. Preserve other software's settings. Verify that the next manual sign-in stays unlocked for both the original account and another account.
+
+A single unlocked session sample before manual unlock rules out continuous locking in that run, even if input stayed blocked. Report any visible desktop or input delivered to the test window separately. Missing observations or a missed fault window make a run inconclusive. Successful samples alone cannot prove a guarantee. Keep the warning until we can explain what prevents access even if the app stops running.

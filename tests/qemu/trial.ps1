@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Test fixture only. Run in elevated Windows PowerShell inside the disposable guest.
 param([ValidateSet('full','stale','watch','remove','recover','safe','verify','update','resume',
                     'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
