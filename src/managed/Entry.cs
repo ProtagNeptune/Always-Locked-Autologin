@@ -60,12 +60,15 @@ class Entry
         {
             Bench.Note("Entry route=unknown sid=" + sid + " " + e.GetType().Name);
         }
-        if (n > 0 && LabSession.State(sid) == 1)
-            Bench.Note("Entry lock-request=" + LockWorkStation());
         var timer = Stopwatch.StartNew();
-        bool attempted = false;
+        long previous = 0, lockedSince = -1, elapsed = 0, retry = 0, deadline = 20000;
+        bool attempted = false, away = false;
+        int sequence = 0;
         for (;;)
         {
+            long now = timer.ElapsedMilliseconds, step = now - previous;
+            previous = now;
+            elapsed += Math.Min(1000L, step);
             bool confirmed = false;
             try
             {
@@ -76,25 +79,55 @@ class Entry
             }
             int connection;
             int flags = LabSession.State(sid, out connection);
-            if (connection == LabSession.Disconnected) attempted = false;
-            if (flags == 0 && (confirmed || connection == LabSession.Disconnected))
+            bool here = connection == LabSession.Active && LabSession.ConsoleId() == sid;
+            if (!here || flags != 0) lockedSince = -1;
+            else if (lockedSince < 0 || step > 1000) lockedSince = now;
+            if (confirmed || (flags == 0 && connection == LabSession.Disconnected) ||
+                (lockedSince >= 0 && now - lockedSince >= 1000))
             {
-                Bench.Note("Entry released state=0 shell=" + (GetShellWindow() != IntPtr.Zero));
+                Bench.Note("Entry released state=" + flags + " shell=" + (GetShellWindow() != IntPtr.Zero));
                 return;
             }
-            if (timer.ElapsedMilliseconds >= (attempted ? 3000 : 20000))
+            if (connection == LabSession.Disconnected) away = true;
+            if (away && here)
             {
-                if (flags == 1 && connection == LabSession.Active && !confirmed &&
-                    Scope.Automatic(sid) && !Scope.Confirmed(sid) &&
-                    LabSession.State(sid, out connection) == 1 &&
-                    connection == LabSession.Active && LabSession.ConsoleId() == sid)
+                away = attempted = false;
+                elapsed = 0;
+                deadline = 20000;
+                retry = 1000;
+            }
+            if (n > 0 && here && flags == 1 && elapsed >= retry)
+            {
+                Bench.Note("Entry lock-request=" + LockWorkStation());
+                retry = elapsed + 1000;
+            }
+            if (here && flags == 1 && elapsed >= deadline)
+            {
+                try
                 {
-                    if (!attempted)
-                        Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
-                    else
-                        Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
-                    attempted = true;
-                    timer.Restart();
+                    int observed = Scope.DisconnectSequence(sid);
+                    if (observed != sequence)
+                    {
+                        sequence = observed;
+                        elapsed = retry = 0;
+                        deadline = 3000;
+                    }
+                    else if (Scope.Automatic(sid) && !Scope.Confirmed(sid) &&
+                             LabSession.State(sid, out connection) == 1 &&
+                             connection == LabSession.Active && LabSession.ConsoleId() == sid)
+                    {
+                        if (!attempted)
+                            Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
+                        else
+                            Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
+                        attempted = true;
+                        elapsed = retry = 0;
+                        deadline = 3000;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Retry the lookup. Never release the shell on a registry error.
                 }
             }
             Thread.Sleep(65);

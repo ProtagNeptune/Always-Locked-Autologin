@@ -84,7 +84,8 @@ void WINAPI WinMainCRTStartup(void)
     WCHAR path[100];
     wsprintfW(path, SESSION_FMT, session);
     DWORD previous = GetTickCount(), elapsed = 0, retry = 0;
-    BOOL attempted = FALSE;
+    BOOL attempted = FALSE, away = FALSE;
+    DWORD sequence = 0, lockedSince = 0, deadline = 20000;
     for (;;)
     {
         DWORD now = GetTickCount(), step = now - previous;
@@ -95,14 +96,30 @@ void WINAPI WinMainCRTStartup(void)
                                    NULL, &confirmed, &size);
         WTS_CONNECTSTATE_CLASS connection;
         DWORD current = readState(session, &connection);
-        // The watchdog may be down. A disconnected, locked session is
-        // independently observable even before the next retry deadline.
-        if (current == 0 && (connection == WTSDisconnected ||
-                             (result == ERROR_SUCCESS && confirmed == 1)))
+        // A confirmed lock can already have been unlocked by the owner.
+        if ((result == ERROR_SUCCESS && confirmed == 1) ||
+            (current == 0 && connection == WTSDisconnected))
             ExitProcess(0);
-        if (connection == WTSDisconnected)
+        BOOL here = connection == WTSActive && WTSGetActiveConsoleSessionId() == session;
+        // If the service dies, independently verify a stable connected
+        // lock. Never treat a missing state or a startup transition as one.
+        if (here && current == 0)
+        {
+            if (!lockedSince || step > 1000) lockedSince = now;
+            if (now - lockedSince >= 1000)
+                ExitProcess(0);
+        }
+        else lockedSince = 0;
+        if (connection == WTSDisconnected) away = TRUE;
+        if (away && here)
+        {
+            away = FALSE;
             attempted = FALSE;
-        BOOL exposed = current == 1 && connection == WTSActive && WTSGetActiveConsoleSessionId() == session;
+            elapsed = 0;
+            deadline = 20000;
+            retry = 1000;
+        }
+        BOOL exposed = current == 1 && here;
         if (exposed && elapsed >= retry)
         {
             LockWorkStation();
@@ -110,9 +127,22 @@ void WINAPI WinMainCRTStartup(void)
         }
         // Backstop a stopped service. Never sign out a disconnected session
         // while Windows is still updating the lock flag.
-        if (elapsed >= (attempted ? 3000u : 20000u))
+        if (exposed && elapsed >= deadline && result == ERROR_FILE_NOT_FOUND)
         {
-            if (exposed && result == ERROR_FILE_NOT_FOUND && automaticSession(session) &&
+            DWORD observed = 0, bytes = sizeof(observed);
+            LONG rc = RegGetValueW(HKEY_LOCAL_MACHINE, path, L"WatchDisconnect", RRF_RT_REG_DWORD,
+                                   NULL, &observed, &bytes);
+            // Give each observed watchdog request its own grace period.
+            // Only our own disconnect attempt can enable script sign-out.
+            if (rc == ERROR_SUCCESS && observed != sequence)
+            {
+                sequence = observed;
+                elapsed = retry = 0;
+                deadline = 3000;
+            }
+            else if ((rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND) && automaticSession(session) &&
+                RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Confirmed", RRF_RT_REG_DWORD,
+                             NULL, &confirmed, &size) == ERROR_FILE_NOT_FOUND &&
                 readState(session, &connection) == 1 && connection == WTSActive &&
                 WTSGetActiveConsoleSessionId() == session)
             {
@@ -122,6 +152,7 @@ void WINAPI WinMainCRTStartup(void)
                     WTSLogoffSession(NULL, session, FALSE);
                 attempted = TRUE;
                 elapsed = retry = 0;
+                deadline = 3000;
             }
         }
         Sleep(65);

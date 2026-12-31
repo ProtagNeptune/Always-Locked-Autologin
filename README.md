@@ -13,6 +13,8 @@ In [v0.2.1 development tests](docs/Protection21.md), Windows locked before Explo
 
 **New in the v0.2.1 development build.** If the desktop stays unlocked, the app first tries to [disconnect your session](docs/Disconnect21.md). This lets apps keep running. If the session stays active and unlocked, the app can sign you out. You may lose unsaved work. The released v0.2.0 does not try to disconnect first.
 
+If the monitoring service stops after sign-in, the backup script can now let startup continue once Windows reports a stable lock. [This latest change still needs a QEMU test](docs/Disconnect21.md#what-changed-after-the-first-tests).
+
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## How do I update the app?
@@ -124,7 +126,7 @@ In the [v0.1.1 upgrade test](docs/Recovery11.md#upgrade-and-removal-after-review
 
 In the [v0.2.0 Full test](docs/Full20.md), the helper confirmed the lock before releasing input after freezes of 95, 125 and 240 seconds. After a **310-second freeze**, the helper timed out and released input before we could confirm a lock. Both test programs started while locked in all four cases.
 
-| What went wrong? | Keyboard and mouse | Result |
+| What went wrong in earlier builds? | Keyboard and mouse | Result |
 | --- | --- | --- |
 | Wrong saved password on recurring sign-in | Released on rejection | Automatic sign-in paused until we updated the password |
 | Missing or damaged password file | Stayed available | Windows waited for manual sign-in |

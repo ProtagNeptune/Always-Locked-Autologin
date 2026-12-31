@@ -14,7 +14,17 @@ The [sign-in script](../src/native/Entry.c) has its own backup timer. It can try
 
 These are recovery measures. They cannot guarantee continuous protection. See the [remaining test plan](../tests/qemu/Suite.md#continuous-lock-goal-for-v021).
 
-## Tests of the new recovery code
+## What changed after the first tests?
+
+The script used to wait indefinitely if the watchdog stopped and Windows locked the session without disconnecting it. It now lets startup continue after one second of locked readings on the original active console. A missing reading, a console change or a gap longer than one second restarts that check. The script can also finish when Windows reports a disconnected, locked session or the watchdog confirms protection.
+
+The watchdog recognises a Windows unlock notification even if it missed the lock reading. A restarted watchdog needs a new readiness exchange or automatic sign-in event before it can act. It cannot take over an existing session just because the automatic sign-in marker remains.
+
+After an observed disconnection, both components give the returning console a fresh timeout. The watchdog records the start and return of its disconnect call. If the script sees a changed record at its deadline, it waits another 3 seconds. It still has to request its own disconnect before it can request sign-out. These checks cannot prevent every race between a state reading and a Windows request. The watchdog keeps checking after Windows accepts a sign-out request and waits at least 3 seconds before retrying.
+
+The [decision tests](../tests/SessionRecoveryTests.cs) cover the watchdog's reconnect and retry deadlines with simulated readings. The [QEMU checks](../tests/qemu/Suite.md#continuous-lock-goal-for-v021) for these revisions are pending.
+
+## Tests of the first disconnect implementation
 
 We tested a diagnostic build on Windows 11 Home 26300.10251 in offline QEMU guests. Each boot used a separate copy of the enrolled guest. We skipped the experimental Windows lock request, stopped both backup lock helpers and turned off ARSO for the test account.
 

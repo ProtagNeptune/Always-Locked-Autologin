@@ -114,6 +114,7 @@ class Watch : ServiceBase
     }
 
     static volatile int locked = -1, logon = -1;
+    static volatile int approved = -1, returned = -1;
     static SessionRecovery pending;
     static Stopwatch timer = Stopwatch.StartNew();
     static long fastUntil = 49000;
@@ -153,7 +154,7 @@ class Watch : ServiceBase
         }
     }
 
-    static void CheckRequest(int id, bool empty, ref bool verified, ref bool signedout)
+    static void CheckRequest(int id, bool empty, ref bool verified)
     {
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
         using (var lab = root.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
@@ -181,11 +182,11 @@ class Watch : ServiceBase
             // Never reopen used.once. Only this request can receive the grant.
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
-            locked = logon = -1;
+            approved = returned = locked = logon = -1;
             pending = null;
             Interlocked.Exchange(ref start, -1);
             fastUntil = timer.ElapsedMilliseconds + 49000;
-            verified = signedout = false;
+            verified = false;
             Bench.Note("Watch hybrid record=" + resume + " type=1 sid=" + id);
             if (LabSession.ConsoleId() == id && LabSession.ConsoleUser(id) == "empty" && !Scope.Automatic(id))
                 request.SetValue("Decision", 1, RegistryValueKind.DWord);
@@ -207,6 +208,8 @@ class Watch : ServiceBase
         int e = (int)d.Reason;
         if (e == 6)
         {
+            if (approved == sid) approved = -1;
+            if (returned == sid) returned = -1;
             if (locked == sid) locked = -1;
             if (logon == sid) logon = -1;
             try
@@ -246,6 +249,8 @@ class Watch : ServiceBase
         }
         if (e == 7 && (logon < 0 || logon == sid))
             locked = sid;
+        if (e == 8 && (logon == sid || approved == sid))
+            returned = sid;
         changed.Set();
         Bench.Note("Watch WTS=" + e + " sid=" + sid + " user=" + LabSession.ConsoleUser(sid) +
                    " state=" + LabSession.State(sid));
@@ -254,7 +259,7 @@ class Watch : ServiceBase
     // Reply from the watchdog loop itself. A separate responder would mask a
     // blocked watchdog. Never reuse an earlier request or readiness report.
     static string lastCheck;
-    static void CheckBackup()
+    static void CheckBackup(int console)
     {
         using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab\service.ok", true))
         {
@@ -270,6 +275,7 @@ class Watch : ServiceBase
             bool ok = false;
             try { ok = Compatibility.ValidAttempt() && GuestSetup.BackupReady(); }
             catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
+            if (ok) approved = console;
             key.SetValue("Reply", ok ? check : "!" + check);
             if (!ok) Bench.Note("Watch backup unavailable");
         }
@@ -278,17 +284,21 @@ class Watch : ServiceBase
     static bool StillExposed(int sid)
     {
         int connection;
-        return LabSession.ConsoleUser(sid) == "LabSeat" && Scope.Automatic(sid) &&
+        return sid != returned && (sid == logon || sid == approved) &&
+               LabSession.ConsoleUser(sid) == "LabSeat" && Scope.Automatic(sid) &&
                !Scope.Confirmed(sid) && LabSession.State(sid, out connection) == 1 &&
                connection == LabSession.Active && LabSession.ConsoleId() == sid;
     }
 
-    static void ProtectSession(int console, ref bool verified, ref bool signedout)
+    static void ProtectSession(int console, ref bool verified)
     {
         // A disconnect normally assigns the console a different session.
         // Keep watching the original session, including while there is no console.
         int sid = pending != null ? pending.Session : logon;
-        if (sid <= 0) sid = console;
+        // A restarted service has neither the original logon event nor
+        // this boot's readiness exchange. Never adopt an occupied desktop.
+        if (sid <= 0) sid = approved;
+        if (sid != logon && sid != approved) return;
         if (sid <= 0 || !Scope.Automatic(sid) || LabSession.ConsoleUser(sid) != "LabSeat")
             return;
 
@@ -296,6 +306,15 @@ class Watch : ServiceBase
         if (Scope.Confirmed(sid))
         {
             verified = true;
+            return;
+        }
+        if (returned == sid)
+        {
+            // Windows reported an unlock between polls. The session has
+            // already passed through a lock, even if we missed that sample.
+            Scope.Confirm(sid);
+            verified = true;
+            Bench.Note("Watch unlock observed sid=" + sid);
             return;
         }
 
@@ -318,17 +337,23 @@ class Watch : ServiceBase
                 Bench.Note("Watch lock-confirmed sid=" + sid + " state=0 connection=" + connection);
                 break;
             case SessionRecovery.Action.Disconnect:
+                int sequence = (Scope.DisconnectSequence(sid) & ~1) + 2;
+                if (!StillExposed(sid)) return;
+                Scope.Set(sid, "WatchDisconnect", sequence - 1);
                 if (!StillExposed(sid)) return;
                 bool sent = Bench.WTSDisconnectSession(IntPtr.Zero, sid, false);
                 int error = sent ? 0 : Marshal.GetLastWin32Error();
                 pending.Requested(active);
+                Scope.Set(sid, "WatchDisconnect", sequence);
                 Bench.Note("Watch disconnect=" + sent + " sid=" + sid + " error=" + error);
                 break;
             case SessionRecovery.Action.SignOut:
                 if (!StillExposed(sid)) return;
-                signedout = Bench.WTSLogoffSession(IntPtr.Zero, sid, false);
+                // Acceptance is asynchronous. Keep monitoring until Windows
+                // ends the session or reports protection. Rate-limit retries.
+                bool sentLogoff = Bench.WTSLogoffSession(IntPtr.Zero, sid, false);
                 pending.Requested(active);
-                Bench.Note("Watch logoff=" + signedout + " sid=" + sid);
+                Bench.Note("Watch logoff=" + sentLogoff + " sid=" + sid);
                 break;
         }
     }
@@ -344,7 +369,7 @@ class Watch : ServiceBase
                    Microsoft.Win32.Registry.GetValue(
                        @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
                        "AutoAdminLogon", "-"));
-        bool verified = false, signedout = false;
+        bool verified = false;
 #if OWNER_TRIAL
         int occupiedSession = -1;
 #endif
@@ -399,11 +424,11 @@ class Watch : ServiceBase
 #endif
                 if (n == 1 && id > 0)
                 {
-                    CheckRequest(id, user == "empty", ref verified, ref signedout);
-                    if (user == "empty") CheckBackup();
+                    CheckRequest(id, user == "empty", ref verified);
+                    if (user == "empty") CheckBackup(id);
                 }
-                if (n > 0 && !verified && !signedout)
-                    ProtectSession(id, ref verified, ref signedout);
+                if (n > 0 && !verified)
+                    ProtectSession(id, ref verified);
             }
             catch (Exception e)
             {

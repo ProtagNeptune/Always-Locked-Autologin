@@ -34,6 +34,8 @@ internal static class SessionRecoveryTests
         Check(Step.SignOut, guard.Next(14000, 1, LabSession.Active, 1, false));
         guard.Requested(14000);
         Check(Step.Wait, guard.Next(14100, 1, LabSession.Active, 1, false));
+        Check(Step.Wait, guard.Next(16999, 1, LabSession.Active, 1, false));
+        Check(Step.SignOut, guard.Next(17000, 1, LabSession.Active, 1, false));
 
         // The original session can remain unlocked after the console moves.
         guard = new SessionRecovery(1, 0);
@@ -45,7 +47,9 @@ internal static class SessionRecoveryTests
         guard = new SessionRecovery(1, 0);
         guard.Requested(10000);
         Check(Step.Wait, guard.Next(14000, 1, LabSession.Disconnected, 1, false));
-        Check(Step.Disconnect, guard.Next(15000, 1, LabSession.Active, 1, false));
+        Check(Step.Wait, guard.Next(15000, 1, LabSession.Active, 1, false));
+        Check(Step.Wait, guard.Next(24999, 1, LabSession.Active, 1, false));
+        Check(Step.Disconnect, guard.Next(25000, 1, LabSession.Active, 1, false));
         Console.WriteLine(checks + " recovery decisions passed");
     }
 }

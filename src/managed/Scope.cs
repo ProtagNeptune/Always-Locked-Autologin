@@ -42,12 +42,29 @@ static class Scope
 
     public static void Confirm(int sid)
     {
+        Set(sid, "Confirmed", 1);
+    }
+
+    // Only the service writes the attempt record. An odd sequence means
+    // a disconnect call is in progress, an even one that it returned.
+    public static int DisconnectSequence(int sid)
+    {
+        using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        using (var key = root.OpenSubKey(Prefix + sid))
+        {
+            if (key == null) throw new IOException("No automatic sign-in");
+            return (int)key.GetValue("WatchDisconnect", 0);
+        }
+    }
+
+    public static void Set(int sid, string name, int value)
+    {
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)) using (
             var key = root.OpenSubKey(Prefix + sid, true))
         {
             if (key == null)
                 throw new IOException("No automatic sign-in");
-            key.SetValue("Confirmed", 1, RegistryValueKind.DWord);
+            key.SetValue(name, value, RegistryValueKind.DWord);
         }
     }
 

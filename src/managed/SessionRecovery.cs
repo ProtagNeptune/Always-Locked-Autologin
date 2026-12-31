@@ -5,8 +5,9 @@ internal sealed class SessionRecovery
     internal enum Action { Wait, Confirm, Disconnect, SignOut }
 
     internal readonly int Session;
-    readonly long began;
+    long began;
     long requested = -1;
+    bool disconnected;
 
     internal SessionRecovery(int session, long now)
     {
@@ -19,12 +20,19 @@ internal sealed class SessionRecovery
         if (flags == 0 && (lockEvent || connection == LabSession.Disconnected))
             return Action.Confirm;
 
-        // A later reconnect must not inherit a sign-out deadline from a
-        // previous connection. Give it a fresh disconnect attempt if needed.
+        // Start a fresh interval on return, even after a long disconnection.
         if (connection == LabSession.Disconnected)
+        {
+            disconnected = true;
             requested = -1;
+        }
         if (flags != 1 || console != Session || connection != LabSession.Active)
             return Action.Wait;
+        if (disconnected)
+        {
+            disconnected = false;
+            began = now;
+        }
 
         if (requested < 0)
             return now - began >= 10000 ? Action.Disconnect : Action.Wait;
