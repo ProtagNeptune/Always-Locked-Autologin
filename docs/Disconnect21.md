@@ -1,6 +1,6 @@
 # Can Windows protect the session without closing apps?
 
-**Yes, in our QEMU experiment.** Windows disconnected the unlocked session and required the test account's password to return. The same window was still running. Disconnecting did not erase the time the session spent unlocked.
+**Windows preserved the session in some tests.** In the original experiment, Windows disconnected the unlocked session and required the test account's password to return. The same window was still running. Disconnecting did not erase the time the session spent unlocked. In [two later tests without the usual wait](Recovery22.md#what-the-timings-mean), Windows signed the user out on one boot.
 
 ## Recovery in v0.2.1
 
@@ -44,7 +44,7 @@ On 2026-12-31 we ran five diagnostic boots based on `9ecc354` in offline QEMU gu
 
 These are individual guest log intervals. The host paused some guests to limit disk load, including during the extended unlock test and before reconnect. The pauses did not span the reported disconnect or sign-out grace periods. The first reconnect attempt in the overlap test timed out. After the pause, we verified the password prompt and retried.
 
-The extended wait tested event order. A [later QEMU test](Recovery22.md#unlocking-during-the-one-second-check) recorded an unlock within the normal one-second check. The two unlocked launches show why the warning remains. We did not test keyboard or mouse access during those intervals. These diagnostic builds do not verify the release EXE.
+The extended wait tested event order. A [later diagnostic test](Recovery22.md#unlocking-during-the-one-second-check) paused the script for 20 seconds before the normal one-second check. The unlock occurred during that check. The two unlocked launches show why the warning remains. We did not test keyboard or mouse access during those intervals. These diagnostic builds do not verify the release EXE.
 
 ## Tests of the first disconnect implementation
 

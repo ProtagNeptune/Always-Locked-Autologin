@@ -1,6 +1,6 @@
 # Can Windows keep sign-in locked after an unexpected restart?
 
-We tested Windows 11 Home 26300.10251 with a local account in disposable QEMU guests. Windows waited for a password after a hard reset. An experimental version of the app handled two 95-second pauses but released input too early in a longer test. **The experiment does not change v0.1.0.**
+We tested Windows 11 Home 26300.10251 with a local account in disposable QEMU guests. Windows waited for a password after a hard reset. In a separate experiment, a test build handled two 95-second pauses but released input too early in a longer test.
 
 ## Windows alone
 
@@ -17,7 +17,7 @@ Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-u
 
 ## Can a restart countdown prepare ARSO for a crash?
 
-**Windows waited for a password after both resets.** For the v0.2.2 investigation, we used the same Windows edition, build and test setup as above. We signed in manually before each request and ran the [shutdown command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) inside the disposable guest. Timed restarts can close apps and discard unsaved work.
+**Windows waited for a password after both resets.** On 2026-12-31 we ran the three v0.2.2 tests in the order shown, using one disposable guest disk throughout. We used the Windows setup described above. We signed in manually before each request and ran the [shutdown command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) inside the guest. Timed restarts can close apps and discard unsaved work.
 
 | Test | What Windows did |
 | --- | --- |
@@ -27,7 +27,7 @@ Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-u
 
 We checked the [LSA Operational log](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-#troubleshooting) before and during each countdown. We saw no events for ARSO preparation (320), cleanup (321) or preparation failure (322) at those checks.
 
-After each hard reset, Windows logged events 41 and 6008. We found no event 320. The observer reported no signed-in user for more than two minutes. Neither test program ran during that time. Both started after we signed in manually.
+After each hard reset, Windows logged events 41 and 6008. We found no event 320 before either reset or on the next boot. The observer reported no signed-in user for more than two minutes. Neither test program ran during that time. Both started after we signed in manually.
 
 On the completed restart, Windows recorded event 320 after the countdown expired. The first sign-in notification already showed the session locked. Explorer started about two seconds later. The Run and Startup programs started about 25 and 30 seconds after sign-in. Both reported the unlock in the same session when we entered the password.
 
