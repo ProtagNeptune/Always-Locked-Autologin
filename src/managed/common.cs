@@ -73,6 +73,9 @@ static class Bench
 #endif
     }
 
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    public static extern bool WTSDisconnectSession(IntPtr server, int session, bool wait);
+
     [DllImport("wtsapi32.dll")]
     public static extern bool WTSLogoffSession(IntPtr server, int session, bool wait);
 }

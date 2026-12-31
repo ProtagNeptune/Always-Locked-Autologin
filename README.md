@@ -9,7 +9,9 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
 
-The [v0.2.1 test plan](tests/qemu/Suite.md#continuous-lock-goal-for-v021) describes how we will check for an unlocked desktop, unwanted input and unexpected locks after a crash. The warning above still applies.
+In [v0.2.1 development tests](docs/Protection21.md), Windows locked before Explorer started on a normal fallback boot. When several protections stopped working together, the desktop accepted input without a manual unlock.
+
+**New in the v0.2.1 development build.** If the desktop stays unlocked, the app first tries to [disconnect your session](docs/Disconnect21.md). This lets apps keep running. If the session stays active and unlocked, the app can sign you out. You may lose unsaved work. The released v0.2.0 does not try to disconnect first.
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 

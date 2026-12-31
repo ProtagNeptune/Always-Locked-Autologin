@@ -38,15 +38,19 @@ static BOOL targetUser(void)
     return ok;
 }
 
-static DWORD state(DWORD session)
+static DWORD readState(DWORD session, WTS_CONNECTSTATE_CLASS *connection)
 {
     LPWSTR raw;
     DWORD size, value = 9;
+    *connection = WTSInit;
     if (WTSQuerySessionInformationW(NULL, session, WTSSessionInfoEx, &raw, &size))
     {
         WTSINFOEXW *info = (WTSINFOEXW *)raw;
-        if (size >= sizeof(*info) && info->Level == 1)
+        if (size >= sizeof(*info) && info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == session)
+        {
+            *connection = info->Data.WTSInfoExLevel1.SessionState;
             value = info->Data.WTSInfoExLevel1.SessionFlags;
+        }
         WTSFreeMemory(raw);
     }
     return value;
@@ -80,26 +84,45 @@ void WINAPI WinMainCRTStartup(void)
     WCHAR path[100];
     wsprintfW(path, SESSION_FMT, session);
     DWORD previous = GetTickCount(), elapsed = 0, retry = 0;
+    BOOL attempted = FALSE;
     for (;;)
     {
         DWORD now = GetTickCount(), step = now - previous;
         previous = now;
         elapsed += step > 1000 ? 1000 : step;
         DWORD confirmed = 0, size = sizeof(confirmed);
-        RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Confirmed", RRF_RT_REG_DWORD,
-                     NULL, &confirmed, &size);
-        DWORD current = state(session);
-        if (confirmed == 1 && current == 0)
+        LONG result = RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Confirmed", RRF_RT_REG_DWORD,
+                                   NULL, &confirmed, &size);
+        WTS_CONNECTSTATE_CLASS connection;
+        DWORD current = readState(session, &connection);
+        // The watchdog may be down. A disconnected, locked session is
+        // independently observable even before the next retry deadline.
+        if (current == 0 && (connection == WTSDisconnected ||
+                             (result == ERROR_SUCCESS && confirmed == 1)))
             ExitProcess(0);
-        if (current == 1 && elapsed >= retry)
+        if (connection == WTSDisconnected)
+            attempted = FALSE;
+        BOOL exposed = current == 1 && connection == WTSActive && WTSGetActiveConsoleSessionId() == session;
+        if (exposed && elapsed >= retry)
         {
             LockWorkStation();
             retry = elapsed + 1000;
         }
-        if (elapsed >= 20000)
+        // Backstop a stopped service. Never sign out a disconnected session
+        // while Windows is still updating the lock flag.
+        if (elapsed >= (attempted ? 3000u : 20000u))
         {
-            WTSLogoffSession(NULL, session, FALSE);
-            elapsed = retry = 0;
+            if (exposed && result == ERROR_FILE_NOT_FOUND && automaticSession(session) &&
+                readState(session, &connection) == 1 && connection == WTSActive &&
+                WTSGetActiveConsoleSessionId() == session)
+            {
+                if (!attempted)
+                    WTSDisconnectSession(NULL, session, FALSE);
+                else
+                    WTSLogoffSession(NULL, session, FALSE);
+                attempted = TRUE;
+                elapsed = retry = 0;
+            }
         }
         Sleep(65);
     }

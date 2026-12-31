@@ -114,6 +114,7 @@ class Watch : ServiceBase
     }
 
     static volatile int locked = -1, logon = -1;
+    static SessionRecovery pending;
     static Stopwatch timer = Stopwatch.StartNew();
     static long fastUntil = 49000;
     static readonly AutoResetEvent changed = new AutoResetEvent(false);
@@ -181,6 +182,7 @@ class Watch : ServiceBase
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
             locked = logon = -1;
+            pending = null;
             Interlocked.Exchange(ref start, -1);
             fastUntil = timer.ElapsedMilliseconds + 49000;
             verified = signedout = false;
@@ -205,6 +207,8 @@ class Watch : ServiceBase
         int e = (int)d.Reason;
         if (e == 6)
         {
+            if (locked == sid) locked = -1;
+            if (logon == sid) logon = -1;
             try
             {
                 Scope.End(sid);
@@ -240,7 +244,7 @@ class Watch : ServiceBase
             logon = sid;
             Interlocked.Exchange(ref start, Interlocked.Read(ref active));
         }
-        if (e == 7)
+        if (e == 7 && (logon < 0 || logon == sid))
             locked = sid;
         changed.Set();
         Bench.Note("Watch WTS=" + e + " sid=" + sid + " user=" + LabSession.ConsoleUser(sid) +
@@ -268,6 +272,64 @@ class Watch : ServiceBase
             catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
             key.SetValue("Reply", ok ? check : "!" + check);
             if (!ok) Bench.Note("Watch backup unavailable");
+        }
+    }
+
+    static bool StillExposed(int sid)
+    {
+        int connection;
+        return LabSession.ConsoleUser(sid) == "LabSeat" && Scope.Automatic(sid) &&
+               !Scope.Confirmed(sid) && LabSession.State(sid, out connection) == 1 &&
+               connection == LabSession.Active && LabSession.ConsoleId() == sid;
+    }
+
+    static void ProtectSession(int console, ref bool verified, ref bool signedout)
+    {
+        // A disconnect normally assigns the console a different session.
+        // Keep watching the original session, including while there is no console.
+        int sid = pending != null ? pending.Session : logon;
+        if (sid <= 0) sid = console;
+        if (sid <= 0 || !Scope.Automatic(sid) || LabSession.ConsoleUser(sid) != "LabSeat")
+            return;
+
+        // A settings change can restart the watchdog after a manual unlock.
+        if (Scope.Confirmed(sid))
+        {
+            verified = true;
+            return;
+        }
+
+        int connection;
+        int flags = LabSession.State(sid, out connection);
+        if (pending == null)
+        {
+            if (logon != sid && flags != 1 && locked != sid &&
+                connection != LabSession.Disconnected) return;
+            long begin = Interlocked.Read(ref start);
+            if (logon != sid || begin < 0) begin = active;
+            pending = new SessionRecovery(sid, begin);
+        }
+
+        switch (pending.Next(active, console, connection, flags, locked == sid))
+        {
+            case SessionRecovery.Action.Confirm:
+                Scope.Confirm(sid);
+                verified = true;
+                Bench.Note("Watch lock-confirmed sid=" + sid + " state=0 connection=" + connection);
+                break;
+            case SessionRecovery.Action.Disconnect:
+                if (!StillExposed(sid)) return;
+                bool sent = Bench.WTSDisconnectSession(IntPtr.Zero, sid, false);
+                int error = sent ? 0 : Marshal.GetLastWin32Error();
+                pending.Requested(active);
+                Bench.Note("Watch disconnect=" + sent + " sid=" + sid + " error=" + error);
+                break;
+            case SessionRecovery.Action.SignOut:
+                if (!StillExposed(sid)) return;
+                signedout = Bench.WTSLogoffSession(IntPtr.Zero, sid, false);
+                pending.Requested(active);
+                Bench.Note("Watch logoff=" + signedout + " sid=" + sid);
+                break;
         }
     }
 
@@ -319,7 +381,6 @@ class Watch : ServiceBase
                 previousTick = tick;
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);
-                int state = LabSession.State(id);
                 if (n == 1 && bootRecord == 0)
                     NewHybridBoot(id);
 #if OWNER_TRIAL
@@ -341,35 +402,8 @@ class Watch : ServiceBase
                     CheckRequest(id, user == "empty", ref verified, ref signedout);
                     if (user == "empty") CheckBackup();
                 }
-                if (n > 0 && user == "LabSeat" && id > 0 && !verified && !signedout && Scope.Automatic(id))
-                {
-                    // A settings change can restart the watchdog after the
-                    // owner already unlocked a confirmed session.
-                    if (Scope.Confirmed(id))
-                        verified = true;
-                    else if (locked == id && state == 0)
-                    {
-                        Scope.Confirm(id);
-                        verified = true;
-                        Bench.Note("Watch lock-confirmed sid=" + id + " state=0");
-                    }
-                    else
-                    {
-                        if (logon < 0 && state == 1)
-                        {
-                            Interlocked.CompareExchange(ref start, active, -1);
-                        }
-                        long begin = Interlocked.Read(ref start);
-                        if (begin >= 0 && active - begin >= 10000 &&
-                            LabSession.ConsoleUser(id) == "LabSeat" && LabSession.State(id) != 0 &&
-                            Scope.Automatic(id))
-                        {
-                            signedout = Bench.WTSLogoffSession(IntPtr.Zero, id, false);
-                            Bench.Note("Watch logoff=" + signedout + " sid=" + id +
-                                       " active_ms=" + (active - begin));
-                        }
-                    }
-                }
+                if (n > 0 && !verified && !signedout)
+                    ProtectSession(id, ref verified, ref signedout);
             }
             catch (Exception e)
             {

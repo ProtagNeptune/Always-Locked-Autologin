@@ -98,7 +98,7 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
         components.append("Gauge")
     for name in components:
         source = GUEST if name == "Gauge" else MANAGED
-        extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "LabVault.cs",
+        extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "SessionRecovery.cs", MANAGED / "LabVault.cs",
                  MANAGED / "Compatibility.cs", MANAGED / "GuestSetup.cs",
                  MANAGED / "Recovery.cs", *profile] if name == "Watch" else []
         if name == "Gauge":

@@ -63,6 +63,7 @@ class Entry
         if (n > 0 && LabSession.State(sid) == 1)
             Bench.Note("Entry lock-request=" + LockWorkStation());
         var timer = Stopwatch.StartNew();
+        bool attempted = false;
         for (;;)
         {
             bool confirmed = false;
@@ -73,15 +74,28 @@ class Entry
             catch (Exception)
             {
             }
-            if (confirmed && LabSession.State(sid) == 0)
+            int connection;
+            int flags = LabSession.State(sid, out connection);
+            if (connection == LabSession.Disconnected) attempted = false;
+            if (flags == 0 && (confirmed || connection == LabSession.Disconnected))
             {
                 Bench.Note("Entry released state=0 shell=" + (GetShellWindow() != IntPtr.Zero));
                 return;
             }
-            if (timer.ElapsedMilliseconds >= 20000)
+            if (timer.ElapsedMilliseconds >= (attempted ? 3000 : 20000))
             {
-                Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
-                timer.Restart();
+                if (flags == 1 && connection == LabSession.Active && !confirmed &&
+                    Scope.Automatic(sid) && !Scope.Confirmed(sid) &&
+                    LabSession.State(sid, out connection) == 1 &&
+                    connection == LabSession.Active && LabSession.ConsoleId() == sid)
+                {
+                    if (!attempted)
+                        Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
+                    else
+                        Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
+                    attempted = true;
+                    timer.Restart();
+                }
             }
             Thread.Sleep(65);
         }
