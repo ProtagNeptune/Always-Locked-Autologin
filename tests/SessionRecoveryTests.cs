@@ -21,21 +21,26 @@ internal static class SessionRecoveryTests
         Check(Step.Confirm, guard.Next(10200, 1, LabSession.Active, 0, true));
 
         guard = new SessionRecovery(1, 200);
-        Check(Step.Wait, guard.Next(10200, 2, LabSession.Active, 1, false));
-        Check(Step.Wait, guard.Next(10200, 1, -1, 1, false));
+        Check(Step.Wait, guard.Next(10200, 1, -1, -1, false));
         Check(Step.Wait, guard.Next(10200, 1, LabSession.Active, -1, false));
         Check(Step.Disconnect, guard.Next(11000, 1, LabSession.Active, 1, false));
         guard.Requested(11000);
         Check(Step.Wait, guard.Next(13999, 1, LabSession.Active, 1, false));
         Check(Step.Wait, guard.Next(14000, -1, LabSession.Active, 1, false));
-        Check(Step.Wait, guard.Next(14000, 2, LabSession.Active, 1, false));
         Check(Step.Wait, guard.Next(14000, 1, LabSession.Active, -2, false));
         Check(Step.Wait, guard.Next(14000, 1, LabSession.Active, 0, false));
         Check(Step.SignOut, guard.Next(14000, 1, LabSession.Active, 1, false));
         guard.Requested(14000);
-        Check(Step.Wait, guard.Next(14100, 1, LabSession.Active, 1, false));
         Check(Step.Wait, guard.Next(16999, 1, LabSession.Active, 1, false));
         Check(Step.SignOut, guard.Next(17000, 1, LabSession.Active, 1, false));
+
+        // A console move alone invalidates the old sign-out deadline.
+        guard = new SessionRecovery(1, 0);
+        guard.Requested(10000);
+        Check(Step.Wait, guard.Next(13000, 2, LabSession.Active, 1, false));
+        Check(Step.Wait, guard.Next(13100, 1, LabSession.Active, 1, false));
+        Check(Step.Wait, guard.Next(23099, 1, LabSession.Active, 1, false));
+        Check(Step.Disconnect, guard.Next(23100, 1, LabSession.Active, 1, false));
 
         // The original session can remain unlocked after the console moves.
         guard = new SessionRecovery(1, 0);

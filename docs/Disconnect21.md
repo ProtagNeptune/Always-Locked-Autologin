@@ -20,7 +20,11 @@ The script used to wait indefinitely if the watchdog stopped and Windows locked 
 
 The watchdog recognises a Windows unlock notification even if it missed the lock reading. A restarted watchdog needs a new readiness exchange or automatic sign-in event before it can act. It cannot take over an existing session just because the automatic sign-in marker remains.
 
-After an observed disconnection, both components give the returning console a fresh timeout. The watchdog records the start and return of its disconnect call. If the script sees a changed record at its deadline, it waits another 3 seconds. It still has to request its own disconnect before it can request sign-out. These checks cannot prevent every race between a state reading and a Windows request. The watchdog keeps checking after Windows accepts a sign-out request and waits at least 3 seconds before retrying.
+If you unlock before the script finishes its one-second check, the script can recognise your return even without the watchdog. It must first observe a lock on the active console or a disconnection. It then needs an unlock notification for its own session and a current reading that shows the session active and unlocked on the console. If registration fails or the script misses the transition, it keeps polling and may ask Windows to lock again.
+
+Both components restart their timers when the original console returns after a disconnection or a switch to another session. The three-second wait starts when the disconnect call returns. The watchdog records the start and return of its call. If that record changes by the script's deadline, the script waits another 3 seconds. It still has to request its own disconnect before it can request sign-out.
+
+These checks cannot prevent every race between a state reading and a Windows request. The watchdog keeps checking after Windows accepts a sign-out request and waits at least 3 seconds before retrying.
 
 The [decision tests](../tests/SessionRecoveryTests.cs) cover the watchdog's reconnect and retry deadlines with simulated readings. The [QEMU checks](../tests/qemu/Suite.md#continuous-lock-goal-for-v021) for these revisions are pending.
 

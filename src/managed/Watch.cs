@@ -267,6 +267,8 @@ class Watch : ServiceBase
             string check = key.GetValue("Request") as string;
             if (String.IsNullOrEmpty(check) || check == lastCheck) return;
             lastCheck = check;
+            string reply = key.GetValue("Reply") as string;
+            if (reply == check || reply == "!" + check) return;
 #if FROZEN_WATCH_TEST
             // Dedicated fault build only. The SCM and ready PID remain live.
             Bench.Note("Watch test frozen at request");
@@ -343,6 +345,8 @@ class Watch : ServiceBase
                 if (!StillExposed(sid)) return;
                 bool sent = Bench.WTSDisconnectSession(IntPtr.Zero, sid, false);
                 int error = sent ? 0 : Marshal.GetLastWin32Error();
+                // Do not credit time spent inside the call to the grace period.
+                previousTick = timer.ElapsedMilliseconds;
                 pending.Requested(active);
                 Scope.Set(sid, "WatchDisconnect", sequence);
                 Bench.Note("Watch disconnect=" + sent + " sid=" + sid + " error=" + error);
@@ -352,6 +356,7 @@ class Watch : ServiceBase
                 // Acceptance is asynchronous. Keep monitoring until Windows
                 // ends the session or reports protection. Rate-limit retries.
                 bool sentLogoff = Bench.WTSLogoffSession(IntPtr.Zero, sid, false);
+                previousTick = timer.ElapsedMilliseconds;
                 pending.Requested(active);
                 Bench.Note("Watch logoff=" + sentLogoff + " sid=" + sid);
                 break;

@@ -103,6 +103,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
                  MANAGED / "Recovery.cs", *profile] if name == "Watch" else []
         if name == "Gauge":
             extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
+        if name == "Entry":
+            extra = ["/r:System.Windows.Forms.dll"]
         if name == "Notice":
             extra = ["/platform:x64", "/define:OWNER_TRIAL", "/r:System.Windows.Forms.dll",
                      "/r:System.Drawing.dll", "/win32icon:" + str(MANAGED / "DisguisedFace.ico"),

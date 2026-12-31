@@ -3,6 +3,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Threading;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 class Entry
 {
@@ -10,6 +11,53 @@ class Entry
     static extern bool LockWorkStation();
     [DllImport("user32.dll")]
     static extern IntPtr GetShellWindow();
+
+    sealed class UnlockWindow : NativeWindow, IDisposable
+    {
+        [DllImport("wtsapi32.dll")]
+        static extern bool WTSRegisterSessionNotification(IntPtr window, int flags);
+        [DllImport("wtsapi32.dll")]
+        static extern bool WTSUnRegisterSessionNotification(IntPtr window);
+
+        readonly int session;
+        bool registered, unlock;
+
+        internal UnlockWindow(int sid)
+        {
+            session = sid;
+            try
+            {
+                CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // HWND_MESSAGE
+                registered = WTSRegisterSessionNotification(Handle, 0);
+            }
+            catch (Exception e)
+            {
+                Bench.Note("Entry notification error=" + e.GetType().Name);
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x02B1 && m.WParam == new IntPtr(8) && m.LParam == new IntPtr(session))
+                unlock = true; // WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK
+            base.WndProc(ref m);
+        }
+
+        internal bool TakeUnlock()
+        {
+            if (!registered) return false;
+            Application.DoEvents();
+            bool result = unlock;
+            unlock = false;
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (registered) WTSUnRegisterSessionNotification(Handle);
+            if (Handle != IntPtr.Zero) DestroyHandle();
+        }
+    }
 
     [STAThread]
     static void Main(string[] args)
@@ -60,9 +108,16 @@ class Entry
         {
             Bench.Note("Entry route=unknown sid=" + sid + " " + e.GetType().Name);
         }
+        using (var window = new UnlockWindow(sid))
+            WaitForLock(sid, n, window);
+    }
+
+    static void WaitForLock(int sid, int n, UnlockWindow window)
+    {
         var timer = Stopwatch.StartNew();
         long previous = 0, lockedSince = -1, elapsed = 0, retry = 0, deadline = 20000;
         bool attempted = false, away = false;
+        bool sawTransition = false, returning = false;
         int sequence = 0;
         for (;;)
         {
@@ -77,21 +132,31 @@ class Entry
             catch (Exception)
             {
             }
+            if (window.TakeUnlock() && sawTransition) returning = true;
             int connection;
             int flags = LabSession.State(sid, out connection);
-            bool here = connection == LabSession.Active && LabSession.ConsoleId() == sid;
-            if (!here || flags != 0) lockedSince = -1;
-            else if (lockedSince < 0 || step > 1000) lockedSince = now;
-            if (confirmed || (flags == 0 && connection == LabSession.Disconnected) ||
+            int console = LabSession.ConsoleId();
+            bool here = connection == LabSession.Active && console == sid;
+            if (here && flags == 0)
+            {
+                if (lockedSince < 0 || step > 1000) lockedSince = now;
+                sawTransition = true;
+            }
+            else lockedSince = -1;
+            if (confirmed || (returning && here && flags == 1) ||
+                (flags == 0 && connection == LabSession.Disconnected) ||
                 (lockedSince >= 0 && now - lockedSince >= 1000))
             {
                 Bench.Note("Entry released state=" + flags + " shell=" + (GetShellWindow() != IntPtr.Zero));
                 return;
             }
-            if (connection == LabSession.Disconnected) away = true;
-            if (away && here)
+            if (connection == LabSession.Disconnected) sawTransition = true;
+            if (connection == LabSession.Disconnected || (console >= 0 && console != sid) ||
+                (here && flags == 0)) away = true;
+            if (away && here && flags == 1)
             {
                 away = attempted = false;
+                previous = timer.ElapsedMilliseconds;
                 elapsed = 0;
                 deadline = 20000;
                 retry = 1000;
@@ -109,6 +174,7 @@ class Entry
                     if (observed != sequence)
                     {
                         sequence = observed;
+                        previous = timer.ElapsedMilliseconds;
                         elapsed = retry = 0;
                         deadline = 3000;
                     }
@@ -120,6 +186,7 @@ class Entry
                             Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
                         else
                             Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
+                        previous = timer.ElapsedMilliseconds;
                         attempted = true;
                         elapsed = retry = 0;
                         deadline = 3000;

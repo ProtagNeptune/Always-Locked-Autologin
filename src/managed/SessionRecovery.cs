@@ -7,7 +7,7 @@ internal sealed class SessionRecovery
     internal readonly int Session;
     long began;
     long requested = -1;
-    bool disconnected;
+    bool away;
 
     internal SessionRecovery(int session, long now)
     {
@@ -20,17 +20,18 @@ internal sealed class SessionRecovery
         if (flags == 0 && (lockEvent || connection == LabSession.Disconnected))
             return Action.Confirm;
 
-        // Start a fresh interval on return, even after a long disconnection.
-        if (connection == LabSession.Disconnected)
+        // The console can move and return between two session-state polls.
+        // An unknown console (-1) is not evidence that it moved.
+        if (connection == LabSession.Disconnected || (console >= 0 && console != Session))
         {
-            disconnected = true;
+            away = true;
             requested = -1;
         }
         if (flags != 1 || console != Session || connection != LabSession.Active)
             return Action.Wait;
-        if (disconnected)
+        if (away)
         {
-            disconnected = false;
+            away = false;
             began = now;
         }
 
