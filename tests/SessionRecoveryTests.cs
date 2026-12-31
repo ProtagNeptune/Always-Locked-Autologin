@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Compile with SessionRecovery.cs, state.cs and common.cs. No OS calls.
 using System;
 using Step = SessionRecovery.Action;

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Verify event order in a serial log from the isolated Windows guest."""
 
 import argparse
@@ -290,6 +291,11 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         return next((t for t, m in window if re.search(pattern, m)), None)
 
     lock = first(rf"^Gauge WTS=7 sid={sid} user=LabSeat state=0$")
+    # Concurrent callbacks can write the same millisecond in either order.
+    # Keep the launch window unchanged. Never borrow an earlier lock.
+    if (not lock and index > 0 and detail == f"Gauge WTS=5 sid={sid} user=LabSeat state=0"
+            and events[index - 1] == (logon, f"Gauge WTS=7 sid={sid} user=LabSeat state=0")):
+        lock = logon
     if not lock:
         errors.append("missing lock notification before unlock or logoff")
         return result()

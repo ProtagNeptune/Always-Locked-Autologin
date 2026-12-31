@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 using System;
 using System.Drawing;
 using System.IO;
@@ -8,7 +9,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyVersion(Manager.VersionNumber)]
-[assembly: System.Reflection.AssemblyInformationalVersion(Manager.VersionNumber + "-dev")]
+[assembly: System.Reflection.AssemblyInformationalVersion(Manager.VersionNumber)]
 
 internal sealed class Manager : Form
 {

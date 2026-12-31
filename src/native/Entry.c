@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Synchronous sign-in script for the Windows package. Keep the automatic
 // path independent of CLR startup. The optional update notice runs separately.
 #define WIN32_LEAN_AND_MEAN

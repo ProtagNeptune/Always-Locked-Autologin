@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Test service only. Never packaged in the manager. Use a fresh child of the
 // stress fixture for each scenario. The guest cannot supply a command or path.
 using System;

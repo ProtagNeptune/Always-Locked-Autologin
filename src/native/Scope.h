@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Only the provider marks an automatic session.
 #define SESSION_FMT L"SOFTWARE\\HomeRecoveryLab\\Auto%u"
 

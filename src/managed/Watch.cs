@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 using Microsoft.Win32;
 using System;
 using System.IO;

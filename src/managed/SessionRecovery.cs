@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // One instance per automatic sign-in. Only the watchdog loop advances it.
 // The return value of an asynchronous request is never proof of a lock.
 internal sealed class SessionRecovery

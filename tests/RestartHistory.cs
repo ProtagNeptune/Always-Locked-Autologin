@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Compile with src/managed/RestartSignOn.cs. No access to live logs or settings.
 using System;
 

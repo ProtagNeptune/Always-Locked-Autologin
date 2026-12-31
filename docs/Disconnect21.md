@@ -2,7 +2,7 @@
 
 **Yes, in our QEMU experiment.** Windows disconnected the unlocked session and required the test account's password to return. The same window was still running. Disconnecting did not erase the time the session spent unlocked.
 
-## Recovery in the v0.2.1 development build
+## Recovery in v0.2.1
 
 The app still asks Windows to lock and keeps the backup lock helpers. The [watchdog](../src/managed/Watch.cs) now tries to preserve running apps when the lock takes too long.
 
@@ -28,7 +28,23 @@ The three-second wait starts when the disconnect call returns. The watchdog reco
 
 These checks cannot prevent every race between a state reading and a Windows request. The watchdog keeps checking after Windows accepts a sign-out request and waits at least 3 seconds before retrying.
 
-The [decision tests](../tests/SessionRecoveryTests.cs) cover the watchdog's reconnect and retry deadlines with simulated readings. The [QEMU checks](../tests/qemu/Suite.md#continuous-lock-goal-for-v021) for these revisions are pending.
+The [decision tests](../tests/SessionRecoveryTests.cs) cover the watchdog's reconnect and retry deadlines with simulated readings. The [QEMU plan](../tests/qemu/Suite.md#continuous-lock-goal-for-v021) also covers cases outside the focused checks below.
+
+## Five recovery tests on Windows 11 Home
+
+On 2026-12-31 we ran five diagnostic boots based on `9ecc354` in offline QEMU guests running Windows 11 Home 26300.10251. Each boot used its own disposable disk. We turned off Windows restart sign-in for the guest account, skipped the experimental Windows lock request and stopped both lock helpers to isolate recovery. A scheduled test program stood in for the user's app.
+
+| Case | What we observed |
+| --- | --- |
+| Watchdog stopped, first reading delayed by 900 ms | The script let startup continue 1.009 s after the first completed locked reading. The scheduled task, Run entry and Startup shortcut all reported a locked session. One unlock returned to the same desktop. Restarting the watchdog left the same Explorer process running without another lock or sign-out. |
+| Unlock while the script was waiting | We extended the one-second check to 60 s. The script received the unlock notification and exited. Windows reported no second lock over the next 26 s. |
+| Slow rejection, then a console switch at the final check | The watchdog selected sign-out 3.144 s after a simulated rejection. A simulated console change cancelled it. The watchdog waited 10.265 s before trying a real disconnect. Windows confirmed the lock. All three startup programs ran while locked. The password reopened the original session. |
+| Slow rejection with the watchdog stopped | The script requested sign-out 3.068 s after the simulated rejection. Windows confirmed sign-out another 4.733 s later. The scheduled program had already started in the unlocked session, 875 ms before the request. |
+| Overlapping timers and reconnect | The script waited 3.048 s after observing the watchdog's request and another 3.003 s after observing its completion. The watchdog stopped after the simulated rejection. The script disconnected the session. Windows confirmed the lock, but the scheduled program had started 1.900 s before the lock notification. We withheld the disconnected lock reading from the script to keep it waiting. It recognised the unlock and exited on return to the same session. |
+
+These are individual guest log intervals. The host paused some guests to limit disk load, including during the extended unlock test and before reconnect. The pauses did not span the reported disconnect or sign-out grace periods. The first reconnect attempt in the overlap test timed out. After the pause, we verified the password prompt and retried.
+
+The extended wait tested event order. An unlock within the normal one-second window remains unverified. The two unlocked launches show why the warning remains. We did not test keyboard or mouse access during those intervals. These diagnostic builds do not verify the release EXE.
 
 ## Tests of the first disconnect implementation
 
@@ -92,4 +108,4 @@ This agrees with [Microsoft's description of BlockInput](https://learn.microsoft
 
 ## What remains open
 
-The simulated rejection does not establish how Windows handles every disconnect error. We have not observed a real request that Windows accepts but never completes. The diagnostic tests do not establish continuous locking or show how a physical PC will behave.
+The [release tests](Full21.md#when-a-disconnect-does-not-finish) simulated a request that never completed. We have not observed Windows accepting a real disconnect request that never completes. The diagnostic tests do not establish continuous locking or show how a physical PC will behave.

@@ -9,11 +9,13 @@ For example, after a crash, Windows can sign you in and open T3 Code from the St
 
 In [v0.2.0](docs/WindowsLock.md), the app asks Windows to lock the session during fallback sign-in. It keeps its own input blocker and backup locks. The Windows setting is experimental and affects the whole computer.
 
-In [v0.2.1 development tests](docs/Protection21.md), Windows locked before Explorer started on a normal fallback boot. When several protections stopped working together, the desktop accepted input without a manual unlock.
+In the [v0.2.1 release tests](docs/Full21.md), the startup programs ran behind the lock. After a reset and on Fast Startup, the observer first saw an unlocked session. In [earlier tests](docs/Protection21.md), the desktop accepted input without a manual unlock when several protections stopped working together.
 
-**New in the v0.2.1 development build.** If the desktop stays unlocked, the app first tries to [disconnect your session](docs/Disconnect21.md). This lets apps keep running. If the session stays active and unlocked, the app can sign you out. You may lose unsaved work. The released v0.2.0 does not try to disconnect first.
+**New in v0.2.1.** If the desktop stays unlocked, the app first tries to [disconnect your session](docs/Disconnect21.md). This can keep your apps running. If the session stays active and unlocked, the app can sign you out. You may lose unsaved work.
 
-If the monitoring service stops after sign-in, the backup script can let startup continue after one second of locked readings from Windows. It also checks for a quick manual unlock so it can avoid locking you out again. If it misses the transition, you may need to unlock twice. [These changes still need QEMU tests](docs/Disconnect21.md#what-changed-after-the-first-tests).
+If the monitoring service stops after sign-in, the backup script can let startup continue after one second of locked readings from Windows. It also checks for a quick manual unlock. If it misses the transition, you may need to unlock twice.
+
+In [five QEMU recovery tests](docs/Disconnect21.md#five-recovery-tests-on-windows-11-home), the scheduled task, Run entry and Startup shortcut all launched behind the lock in two cases. In two others, the scheduled test app started while the session was still unlocked. **Recovery can take time, and the screen may be accessible during that time.**
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
@@ -146,6 +148,10 @@ The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks
 
 [How sign-in works](docs/Security.md) · [Test results](docs/TestResults.md) · [Recovery tests](docs/RecoveryTests.md) · [Build and test in QEMU](tests/qemu/README.md)
 
-The [QEMU suite guide](tests/qemu/Suite.md) explains how to repeat the tests. The [Full results](docs/Full20.md) cover the automated checks, retries and separate recovery tests.
+The [QEMU suite guide](tests/qemu/Suite.md) explains how to repeat the tests and how the verifier handles simultaneous lock and sign-in reports. The [v0.2.0 results](docs/Full20.md) cover the earlier automated checks, retries and separate recovery tests.
+
+## Licence
+
+You can use, modify and distribute Always Locked Autologin under the [GNU General Public License](LICENSE), version 2 or any later version (`GPL-2.0-or-later`).
 
 The Windows app uses Microsoft's [Fluent Disguised Face emoji](https://github.com/microsoft/fluentui-emoji/tree/main/assets/Disguised%20face) under the [MIT license](src/managed/FluentEmoji.LICENSE.txt).

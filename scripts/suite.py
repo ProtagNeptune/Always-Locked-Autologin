@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Plan or replay serial evidence for one disposable QEMU guest at a time."""
 import argparse
 import hashlib

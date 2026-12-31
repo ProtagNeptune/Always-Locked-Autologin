@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Synthetic event streams and FAT image checks, with no Windows setup."""
 
 import hashlib
@@ -44,6 +45,24 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_adjacent_lock_and_locked_logon_in_same_millisecond(self):
+        lock = "12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0"
+        logon = "12:00:02.201 Gauge WTS=5 sid=1 user=LabSeat state=0"
+        trace = RECURRING.replace("12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1\n" + lock,
+                                  lock + "\n" + logon).replace(
+            "12:00:02.198 Input locked", "12:00:02.170 Input WTS=5 pid=402\n"
+            "12:00:02.190 Input WTS=7 pid=402\n12:00:02.198 Input locked")
+
+        def passes(data):
+            return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
+
+        self.assertTrue(passes(trace))
+        for other in (lock.replace(".201", ".200"), lock.replace("sid=1", "sid=2"),
+                      lock.replace("LabSeat", "other"), lock.replace("state=0", "state=1"),
+                      lock + "\n12:00:02.201 Gauge WTS=8 sid=1 user=LabSeat state=1"):
+            self.assertFalse(passes(trace.replace(lock, other)), other)
+        self.assertFalse(passes(trace.replace(logon, logon.replace("state=0", "state=1"))))
+
     def test_input_helper_receives_lock_before_independent_observer(self):
         events = RECURRING.replace("12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1",
                                    "12:00:02.200 Gauge WTS=5 sid=1 user=LabSeat state=0")

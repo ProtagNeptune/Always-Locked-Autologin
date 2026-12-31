@@ -95,7 +95,13 @@ Each action must finish on its own disposable copy before the next starts. The a
 - **major-change** uses the [update fixture](README.md) on a separate guest and checks the pause and recovery.
 - **between-logon-and-lock** needs a separate instrumented lab build. Require evidence of a signed-in, unlocked session and the helper's post-sign-in wait before pausing. If the lock wins the race, report a missed window. Keep this evidence separate from tests of the unmodified Windows EXE.
 
+### When Windows reports a lock and sign-in together
+
+The observer can write the lock line immediately before the sign-in line. The verifier accepts this pair when both timestamps match to the millisecond and both lines report the same locked test session. The startup checks still begin at sign-in. These timestamps cannot establish which event happened first.
+
 ## Continuous lock goal for v0.2.1
+
+The original goal extends beyond the recovery changes in v0.2.1. The checks below also guide future work on continuous protection.
 
 The goal is to start the usual apps behind a lock that stays in place until the user unlocks Windows. These are proposed checks for disposable QEMU guests. The current suite does not establish continuous protection.
 
