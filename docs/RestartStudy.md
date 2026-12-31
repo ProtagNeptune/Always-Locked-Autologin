@@ -15,6 +15,24 @@ Event 320 can refer to an earlier boot. The first sample on the planned restart 
 
 Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) and [how to request it during shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). We found no documented way to request the same locked sign-in after an unprepared reset. A hard reset simulates an unexpected restart. A Windows stop error could behave differently.
 
+## Can a restart countdown prepare ARSO for a crash?
+
+**Windows waited for a password after both resets.** For the v0.2.2 investigation, we used the same Windows edition, build and test setup as above. We signed in manually before each request and ran the [shutdown command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) inside the disposable guest. Timed restarts can close apps and discard unsaved work.
+
+| Test | What Windows did |
+| --- | --- |
+| Cancel a four-minute restart | Windows accepted `/g /t 240` and then `/a`. We checked the log 15 seconds after cancellation and reset QEMU. Windows waited for a password. |
+| Interrupt a four-minute restart | We reset QEMU about 34 seconds after Windows accepted `/g /t 240`, while the countdown was still running. Windows waited for a password. |
+| Let a planned restart finish | Windows accepted `/g /t 10`, recorded ARSO preparation during shutdown and signed in automatically on restart. Both test programs started while locked. |
+
+We checked the [LSA Operational log](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-#troubleshooting) before and during each countdown. We saw no events for ARSO preparation (320), cleanup (321) or preparation failure (322) at those checks.
+
+After each hard reset, Windows logged events 41 and 6008. We found no event 320. The observer reported no signed-in user for more than two minutes. Neither test program ran during that time. Both started after we signed in manually.
+
+On the completed restart, Windows recorded event 320 after the countdown expired. The first sign-in notification already showed the session locked. Explorer started about two seconds later. The Run and Startup programs started about 25 and 30 seconds after sign-in. Both reported the unlock in the same session when we entered the password.
+
+A QEMU reset simulates an abrupt restart. We did not trigger a Windows stop error or cut power to a physical computer. These observations cannot establish a continuous lock before the first sample. They give us no reason to rely on a pending or cancelled restart for crash recovery.
+
 ## What happens if the VM stops during sign-in?
 
 We turned off ARSO for the guest account so the app would handle sign-in. We paused QEMU at different points after the app submitted the password. We compared the results with an [earlier test](UpgradeTests.md#manual-recovery) of the released code.

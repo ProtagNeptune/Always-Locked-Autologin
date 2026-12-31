@@ -15,7 +15,7 @@ In the [v0.2.1 release tests](docs/Full21.md), the startup programs ran behind t
 
 If the monitoring service stops after sign-in, the backup script can let startup continue after one second of locked readings from Windows. It also checks for a quick manual unlock. If it misses the transition, you may need to unlock twice.
 
-In [five QEMU recovery tests](docs/Disconnect21.md#five-recovery-tests-on-windows-11-home), the scheduled task, Run entry and Startup shortcut all launched behind the lock in two cases. In two others, the scheduled test app started while the session was still unlocked. **Recovery can take time, and the screen may be accessible during that time.**
+**A startup delay alone cannot ensure that Windows has locked the session.** A scheduled app started before the lock in [two of five recovery tests](docs/Disconnect21.md#five-recovery-tests-on-windows-11-home). In [six follow-up checks for v0.2.2](docs/Recovery22.md), a scheduled task ran while the sign-in script was still waiting. Disconnecting immediately preserved the session on only one of two boots.
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
@@ -117,6 +117,8 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 ## Is the screen always locked?
 
 **We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
+
+We [tested Windows alone in QEMU for v0.2.2](docs/RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash). Windows signed in and locked when a planned restart finished. When we reset the VM during a restart countdown or after cancelling it, Windows waited for a password. Neither startup program ran until we signed in.
 
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
