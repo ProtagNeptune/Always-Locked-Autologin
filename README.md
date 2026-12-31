@@ -13,7 +13,7 @@ In [v0.2.1 development tests](docs/Protection21.md), Windows locked before Explo
 
 **New in the v0.2.1 development build.** If the desktop stays unlocked, the app first tries to [disconnect your session](docs/Disconnect21.md). This lets apps keep running. If the session stays active and unlocked, the app can sign you out. You may lose unsaved work. The released v0.2.0 does not try to disconnect first.
 
-If the monitoring service stops after sign-in, the backup script can let startup continue once Windows reports a stable lock. It also checks for a quick manual unlock so it can avoid locking you out again. If it misses the transition, you may need to unlock twice. [These changes still need QEMU tests](docs/Disconnect21.md#what-changed-after-the-first-tests).
+If the monitoring service stops after sign-in, the backup script can let startup continue after one second of locked readings from Windows. It also checks for a quick manual unlock so it can avoid locking you out again. If it misses the transition, you may need to unlock twice. [These changes still need QEMU tests](docs/Disconnect21.md#what-changed-after-the-first-tests).
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 

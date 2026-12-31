@@ -15,20 +15,27 @@ internal sealed class SessionRecovery
         began = now;
     }
 
-    internal Action Next(long now, int console, int connection, int flags, bool lockEvent)
+    // Both the regular poll and the last check before a request can be the
+    // only observation of a console move, disconnect or intervening lock.
+    internal bool Observe(int console, int connection, int flags)
     {
-        if (flags == 0 && (lockEvent || connection == LabSession.Disconnected))
-            return Action.Confirm;
-
-        // The console can move and return between two session-state polls.
-        // An unknown console (-1) is not evidence that it moved.
-        if (connection == LabSession.Disconnected || (console >= 0 && console != Session))
+        bool here = console == Session && connection == LabSession.Active;
+        if (connection == LabSession.Disconnected || (console >= 0 && console != Session) ||
+            (here && flags == 0))
         {
             away = true;
             requested = -1;
         }
-        if (flags != 1 || console != Session || connection != LabSession.Active)
-            return Action.Wait;
+        return here && flags == 1;
+    }
+
+    internal Action Next(long now, int console, int connection, int flags, bool lockEvent)
+    {
+        bool exposed = Observe(console, connection, flags);
+        if (flags == 0 && (lockEvent || connection == LabSession.Disconnected))
+            return Action.Confirm;
+
+        if (!exposed) return Action.Wait;
         if (away)
         {
             away = false;

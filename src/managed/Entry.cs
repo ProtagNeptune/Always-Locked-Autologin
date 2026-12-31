@@ -112,6 +112,16 @@ class Entry
             WaitForLock(sid, n, window);
     }
 
+    static bool OnConsole(int sid, int connection, int flags, ref bool away, ref bool sawTransition)
+    {
+        int console = LabSession.ConsoleId();
+        bool here = connection == LabSession.Active && console == sid;
+        if (connection == LabSession.Disconnected || (here && flags == 0))
+            away = sawTransition = true;
+        if (console >= 0 && console != sid) away = true;
+        return here;
+    }
+
     static void WaitForLock(int sid, int n, UnlockWindow window)
     {
         var timer = Stopwatch.StartNew();
@@ -121,9 +131,6 @@ class Entry
         int sequence = 0;
         for (;;)
         {
-            long now = timer.ElapsedMilliseconds, step = now - previous;
-            previous = now;
-            elapsed += Math.Min(1000L, step);
             bool confirmed = false;
             try
             {
@@ -135,12 +142,13 @@ class Entry
             if (window.TakeUnlock() && sawTransition) returning = true;
             int connection;
             int flags = LabSession.State(sid, out connection);
-            int console = LabSession.ConsoleId();
-            bool here = connection == LabSession.Active && console == sid;
+            bool here = OnConsole(sid, connection, flags, ref away, ref sawTransition);
+            long now = timer.ElapsedMilliseconds, step = now - previous;
+            previous = now;
+            elapsed += Math.Min(1000L, step);
             if (here && flags == 0)
             {
                 if (lockedSince < 0 || step > 1000) lockedSince = now;
-                sawTransition = true;
             }
             else lockedSince = -1;
             if (confirmed || (returning && here && flags == 1) ||
@@ -150,9 +158,6 @@ class Entry
                 Bench.Note("Entry released state=" + flags + " shell=" + (GetShellWindow() != IntPtr.Zero));
                 return;
             }
-            if (connection == LabSession.Disconnected) sawTransition = true;
-            if (connection == LabSession.Disconnected || (console >= 0 && console != sid) ||
-                (here && flags == 0)) away = true;
             if (away && here && flags == 1)
             {
                 away = attempted = false;
@@ -178,18 +183,20 @@ class Entry
                         elapsed = retry = 0;
                         deadline = 3000;
                     }
-                    else if (Scope.Automatic(sid) && !Scope.Confirmed(sid) &&
-                             LabSession.State(sid, out connection) == 1 &&
-                             connection == LabSession.Active && LabSession.ConsoleId() == sid)
+                    else if (Scope.Automatic(sid) && !Scope.Confirmed(sid))
                     {
-                        if (!attempted)
-                            Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
-                        else
-                            Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
-                        previous = timer.ElapsedMilliseconds;
-                        attempted = true;
-                        elapsed = retry = 0;
-                        deadline = 3000;
+                        flags = LabSession.State(sid, out connection);
+                        if (OnConsole(sid, connection, flags, ref away, ref sawTransition) && flags == 1)
+                        {
+                            if (!attempted)
+                                Bench.Note("Entry disconnect=" + Bench.WTSDisconnectSession(IntPtr.Zero, sid, false));
+                            else
+                                Bench.Note("Entry timeout signout=" + Bench.WTSLogoffSession(IntPtr.Zero, sid, false));
+                            previous = timer.ElapsedMilliseconds;
+                            attempted = true;
+                            elapsed = retry = 0;
+                            deadline = 3000;
+                        }
                     }
                 }
                 catch (Exception)

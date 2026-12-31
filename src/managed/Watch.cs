@@ -285,11 +285,13 @@ class Watch : ServiceBase
 
     static bool StillExposed(int sid)
     {
+        if (sid != logon && sid != approved) return false;
+        if (LabSession.ConsoleUser(sid) != "LabSeat" || !Scope.Automatic(sid) ||
+            Scope.Confirmed(sid)) return false;
         int connection;
-        return sid != returned && (sid == logon || sid == approved) &&
-               LabSession.ConsoleUser(sid) == "LabSeat" && Scope.Automatic(sid) &&
-               !Scope.Confirmed(sid) && LabSession.State(sid, out connection) == 1 &&
-               connection == LabSession.Active && LabSession.ConsoleId() == sid;
+        int flags = LabSession.State(sid, out connection);
+        return pending.Observe(LabSession.ConsoleId(), connection, flags) &&
+               sid != returned && (sid == logon || sid == approved);
     }
 
     static void ProtectSession(int console, ref bool verified)

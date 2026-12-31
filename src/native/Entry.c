@@ -98,6 +98,19 @@ static DWORD readState(DWORD session, WTS_CONNECTSTATE_CLASS *connection)
     return value;
 }
 
+// A transition may be visible only on the last check before a request.
+static BOOL onConsole(DWORD session, WTS_CONNECTSTATE_CLASS connection, DWORD flags,
+                      BOOL *away, BOOL *sawTransition)
+{
+    DWORD console = WTSGetActiveConsoleSessionId();
+    BOOL here = connection == WTSActive && console == session;
+    if (connection == WTSDisconnected || (here && flags == 0))
+        *away = *sawTransition = TRUE;
+    if (console != MAXDWORD && console != session)
+        *away = TRUE;
+    return here;
+}
+
 void WINAPI WinMainCRTStartup(void)
 {
     DWORD session;
@@ -132,17 +145,17 @@ void WINAPI WinMainCRTStartup(void)
     DWORD sequence = 0, lockedSince = 0, deadline = 20000;
     for (;;)
     {
-        DWORD now = GetTickCount(), step = now - previous;
-        previous = now;
-        elapsed += step > 1000 ? 1000 : step;
         DWORD confirmed = 0, size = sizeof(confirmed);
         LONG result = RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Confirmed", RRF_RT_REG_DWORD,
                                    NULL, &confirmed, &size);
         if (takeUnlock(win) && sawTransition) returning = TRUE;
         WTS_CONNECTSTATE_CLASS connection;
         DWORD current = readState(session, &connection);
-        DWORD console = WTSGetActiveConsoleSessionId();
-        BOOL here = connection == WTSActive && console == session;
+        BOOL here = onConsole(session, connection, current, &away, &sawTransition);
+        // Measure the interval between completed readings, not poll starts.
+        DWORD now = GetTickCount(), step = now - previous;
+        previous = now;
+        elapsed += step > 1000 ? 1000 : step;
         // A confirmed lock can already have been unlocked by the owner.
         if ((result == ERROR_SUCCESS && confirmed == 1) ||
             (returning && here && current == 1) ||
@@ -154,13 +167,8 @@ void WINAPI WinMainCRTStartup(void)
         {
             if (!lockedSince || step > 1000) lockedSince = now;
             if (now - lockedSince >= 1000) break;
-            sawTransition = TRUE;
-            away = TRUE;
         }
         else lockedSince = 0;
-        if (connection == WTSDisconnected) sawTransition = TRUE;
-        if (connection == WTSDisconnected || (console != MAXDWORD && console != session))
-            away = TRUE;
         if (away && here && current == 1)
         {
             away = FALSE;
@@ -194,18 +202,20 @@ void WINAPI WinMainCRTStartup(void)
             }
             else if ((rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND) && automaticSession(session) &&
                 RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Confirmed", RRF_RT_REG_DWORD,
-                             NULL, &confirmed, &size) == ERROR_FILE_NOT_FOUND &&
-                readState(session, &connection) == 1 && connection == WTSActive &&
-                WTSGetActiveConsoleSessionId() == session)
+                             NULL, &confirmed, &size) == ERROR_FILE_NOT_FOUND)
             {
-                if (!attempted)
-                    WTSDisconnectSession(NULL, session, FALSE);
-                else
-                    WTSLogoffSession(NULL, session, FALSE);
-                previous = GetTickCount();
-                attempted = TRUE;
-                elapsed = retry = 0;
-                deadline = 3000;
+                current = readState(session, &connection);
+                if (onConsole(session, connection, current, &away, &sawTransition) && current == 1)
+                {
+                    if (!attempted)
+                        WTSDisconnectSession(NULL, session, FALSE);
+                    else
+                        WTSLogoffSession(NULL, session, FALSE);
+                    previous = GetTickCount();
+                    attempted = TRUE;
+                    elapsed = retry = 0;
+                    deadline = 3000;
+                }
             }
         }
         Sleep(65);
