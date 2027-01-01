@@ -10,6 +10,7 @@ DWORD _tls_index;
 static const char *role;
 static DWORD sid;
 static volatile DWORD fired, locked, loggedOff;
+static HANDLE stopping;
 
 // Only the two lock helpers defer tracing. The same thread pumps WTS
 // notifications and retries the lock, so a slow file must not delay either.
@@ -83,6 +84,11 @@ static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
 {
     if (m == WM_WTSSESSION_CHANGE && (DWORD)b == sid)
     {
+        // A session change invalidates the vacant console the service saw.
+        // Withdraw before tracing or pumping another message. After handoff
+        // the provider no longer waits on this event. Keep locking as usual.
+        if (stopping && !SetEvent(stopping))
+            ExitProcess(14);
         traceLock("WTS", (DWORD)a);
         if (a == WTS_SESSION_LOGON)
             fired = GetTickCount();
@@ -136,6 +142,12 @@ void WINAPI WinMainCRTStartup(void)
     cls.lpszClassName = L"BenchSignal";
     if (!RegisterClassW(&cls))
         ExitProcess(5);
+    if (id == 1 || id == 2)
+    {
+        stopping = OpenEventW(EVENT_MODIFY_STATE, FALSE, LOCK_STOPPING_EVENT);
+        if (!stopping)
+            ExitProcess(13);
+    }
     HWND win = CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, cls.hInstance, 0);
     if (!win || !WTSRegisterSessionNotification(win, NOTIFY_FOR_THIS_SESSION))
     {
@@ -256,12 +268,8 @@ void WINAPI WinMainCRTStartup(void)
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
     }
-    HANDLE stopping = NULL;
-    if (id == 1 || id == 2)
+    if (stopping)
     {
-        stopping = OpenEventW(EVENT_MODIFY_STATE, FALSE, LOCK_STOPPING_EVENT);
-        if (!stopping)
-            ExitProcess(13);
         record(role, "defer", 1);
         deferTrace = TRUE;
     }

@@ -31,6 +31,8 @@ In the **v0.2.2 draft**, the app checks twice that Windows reports the same cons
 
 The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
 
+If either lock helper reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, the app leaves sign-in to you. A notification can still arrive too late to cancel.
+
 It [checks again just before handing sign-in to Windows](docs/Recovery22.md#what-if-a-helper-withdraws-while-the-provider-marks-the-session). In a QEMU test a helper stopped during that last step. The app returned control to the user and manual sign-in worked.
 
 The final check also [confirms the lock request and the Windows sign-in screen](docs/Recovery22.md#what-if-the-lock-request-or-desktop-changes). If either check fails, the app leaves sign-in to you. Manual sign-in worked in both tests. In a separate crash test, both apps survived unlock, but Windows reported an unlocked session during startup and the unlock timing check failed.
