@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Offline arithmetic only. No sign-in APIs, clocks or Windows settings.
+// Offline decisions only. No sign-in APIs, clocks or Windows settings.
 typedef unsigned long long ULONGLONG;
 typedef unsigned int DWORD;
 typedef int BOOL;
+#define WAIT_OBJECT_0 0u
+#define WAIT_TIMEOUT 258u
+#define WAIT_FAILED 0xffffffffu
 #include "../src/native/Approval.h"
 
 int main(void)
@@ -18,5 +21,18 @@ int main(void)
         return 3;
     if (!withinCheckWindow(start, start + 3499, 3500) || withinCheckWindow(start, start + 3500, 3500))
         return 4;
+    if (!handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0) ||
+        handoffReady(1, 2, WAIT_TIMEOUT, WAIT_OBJECT_0) ||
+        handoffReady(1, 0xffffffffu, WAIT_TIMEOUT, WAIT_OBJECT_0) ||
+        handoffReady(0, 0, WAIT_TIMEOUT, WAIT_OBJECT_0))
+        return 5;
+    // Withdrawal, service exit or any helper exit, including the lab observer.
+    for (DWORD i = 0; i < 6; i++)
+        if (handoffReady(1, 1, WAIT_OBJECT_0 + i, WAIT_OBJECT_0))
+            return 6;
+    if (handoffReady(1, 1, WAIT_FAILED, WAIT_OBJECT_0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_FAILED) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_TIMEOUT))
+        return 7;
     return 0;
 }

@@ -138,6 +138,31 @@ We kept the usual service order. On the first two resets the app refused automat
 
 This case tested the time check immediately after a successful write. We did not reproduce a stall inside the write, a failure to remove the marker or a pause after the final time check.
 
+### What if a helper withdraws while the provider marks the session?
+
+The [provider](../src/native/LabView.c) checks the active console, the original service and helper processes, the signal that a lock helper is stopping and the input helper's readiness after writing the marker. It uses zero-time waits. A failed wait or a missing signal of readiness cancels the attempt. The original 1.8-second deadline still applies. These checks cannot detect a failure that happens later.
+
+On Windows 11 Home 26300.10251 we used a disposable diagnostic build with the usual service order. The first reset stopped at the boot history check with error 1722. We reset the guest again without signing in. On that boot the first lock helper left its loop when it saw the marker. Only in this test build, the provider waited up to 550 ms for the helper's stop signal before making the final check.
+
+The second approval was logged at 20:01:03.126. The observer saw the marker at 20:01:03.322 and the provider saw the stop signal at 20:01:03.323. At 20:01:03.346 the provider recorded successful removal of the marker and temporary lock request, a failed readiness check and cancellation. The input helper reported release after 1,031 ms. There was no deadline expiry or automatic submission record.
+
+All ten console samples before manual input showed no user. Windows accepted one manual password sign-in. Explorer and both startup programs ran in the same session. All 135 console samples over the next 123 seconds showed it unlocked.
+
+### Did the extra check still allow normal recovery?
+
+We repeated the test with a fresh guest and a diagnostic build without the simulated withdrawal or wait. The first reset again stopped at error 1722. The host monitor requested a graceful shutdown under memory pressure after that refusal. The guest exited normally. We started the same disk again, unlocked the session once and then reset QEMU while the user was signed in.
+
+| Boot | First unlocked reading from the desktop observer | Service reading at sign-in | Recovery |
+| --- | --- | --- | --- |
+| After the monitored shutdown | 20:14:09.328 | Unlocked at 20:14:09.352, lock notification at 20:14:09.473 | Passed |
+| After the unexpected reset | 20:18:14.290 | Locked at 20:18:14.604 | Passed |
+
+Both boots **failed the strict lock check**. In each case the desktop observer identified Winlogon on both sides of the unlocked reading. Later it identified the Default desktop while Windows reported a locked session. These readings cannot tell us whether the user's windows appeared or received input.
+
+On each boot the Run and Startup programs started while locked. One password unlock returned to the same Explorer and both original processes. On the unexpected reset, Windows recorded a new full boot, events 41 and 6008 and no LSA event 320. The first helper received the sign-in notification at 20:18:14.545, 255 ms after the observer's unlocked reading. This interval measures the separation between observations. We did not measure the duration of desktop exposure.
+
+We checked the saved logs for each boot separately with the [recovery and lock checks](../scripts/suite.py). The shutdown interrupted the original test sequence. We did not count it as a complete run of the crash suite.
+
 ### Earlier captures checked again
 
 - **Policy pause.** In an earlier [policy test](../tests/qemu/README.md#account-lock-policy), the service paused fallback and the test removed the policy before a reset. The replay confirmed a new crash, a paused installation and an empty console until manual sign-in. Both programs started afterwards. Removal restored the original settings.

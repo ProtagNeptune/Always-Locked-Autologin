@@ -534,6 +534,7 @@ typedef struct
     HANDLE inputReady;
     HANDLE lockStopping;
     DWORD inputPid;
+    BOOL handoffFailed;
 } HelperAttempt;
 
 static void closeHelperHandles(HelperAttempt *attempt)
@@ -804,6 +805,21 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     return S_OK;
 }
 
+// The marker write can stall. Check the original process objects and
+// withdrawal signals again without waiting on the service or logging.
+static BOOL stillReady(const HelperAttempt *attempt, DWORD session)
+{
+    HANDLE stop[2 + ARRAYSIZE(attempt->processes)];
+    stop[0] = attempt->lockStopping;
+    stop[1] = attempt->watch.process;
+    for (DWORD i = 0; i < ARRAYSIZE(attempt->processes); i++)
+        stop[2 + i] = attempt->processes[i];
+    DWORD console = WTSGetActiveConsoleSessionId();
+    DWORD stopped = WaitForMultipleObjects(ARRAYSIZE(stop), stop, FALSE, 0);
+    DWORD ready = WaitForSingleObject(attempt->inputReady, 0);
+    return handoffReady(session, console, stopped, ready);
+}
+
 // The caller holds requestGuard. A timeout before the hint must leave
 // any other request alone. A slow marker write can also outlive approval.
 static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
@@ -821,9 +837,10 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
         if (!*expired && beginAttempt(session))
         {
-            if (withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS))
+            attempt->handoffFailed = !stillReady(attempt, session);
+            *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+            if (!attempt->handoffFailed && !*expired)
                 return TRUE;
-            *expired = TRUE;
             cancelAttempt();
         }
     }
@@ -909,6 +926,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     closeHelperHandles(&attempt);
     SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
     CoTaskMemFree(prepared.rgbSerialization);
+    if (attempt.handoffFailed)
+        record("Trial", "handoff_unconfirmed", 1);
     if (expired)
         record("Trial", "approval_expired", 1);
     record("Trial", "cancelled", 1);
