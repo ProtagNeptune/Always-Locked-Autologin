@@ -535,7 +535,7 @@ We tested a stop before the final check. The delay made the order predictable. I
 | Test | Required evidence |
 | --- | --- |
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
-| Reset just after setup | Check that the installation and account match survive a reset within seconds of setup. Record whether the provider ran before interpreting a manual prompt. |
+| Reset just after setup with the usual service order | The [modified guest](Recovery22.md#reset-within-seconds-of-setup) retained the installation and signed in, but both observers saw an unlocked session. Repeat without the test dependency. Record whether the provider ran before interpreting a manual prompt. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
 | Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |

@@ -35,7 +35,7 @@ In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the servi
 
 The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
 
-**After a crash, Windows may still ask for your password.** If the app cannot read the [Windows boot history](docs/Recovery22.md#why-did-windows-ask-for-a-password), it leaves sign-in to you. In [one test with a different service startup order](docs/Recovery22.md#starting-windows-event-log-first), both startup programs ran behind the lock and survived unlock. Windows still reported an unlocked session during sign-in. The installer does not change the service order.
+**After a crash, Windows may still ask for your password.** If the app cannot read the [Windows boot history](docs/Recovery22.md#why-did-windows-ask-for-a-password), it leaves sign-in to you. In [two tests with a different service startup order](docs/Recovery22.md#starting-windows-event-log-first), Windows reported an unlocked session during sign-in. Both startup programs later ran behind the lock and survived unlock. The installer does not change the service order.
 
 ## How do I update the app?
 
