@@ -128,6 +128,8 @@ The provider starts a separate 1.8-second timer when it sends the second request
 
 After the second approval, either lock helper can still withdraw readiness if it receives a session change before the provider's final check. In a [QEMU test with a simulated connection](Recovery22.md#what-if-the-session-changes-after-the-second-approval), the provider cancelled and returned control to the user. Both helpers were still running when it cancelled.
 
+In the [comparison without the simulation](Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight of nine resets stopped before that check. On the remaining reset, the early observer sampled an unlocked session 165 ms before either helper recorded sign-in. Both helpers recorded the notification after submission. The service saw a locked session by the time it sampled sign-in. Withdrawing on notification could no longer prevent the earlier unlocked state.
+
 **A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. Windows can deliver a notification after the final check. Neither the service nor the helpers control what Windows displays after submission.
 
 The [offline tests](../tests/SessionRecoveryTests.cs) simulate notifications during and between checks, a service restart, a console that moves away and back, and a repeated or mismatched second request. They also cover an unlocked or unreadable poll between safe readings and a second request just before or at the deadline. The [paired check tests](#what-happened-with-the-paired-checks) are separate from the earlier guest results.
