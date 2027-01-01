@@ -33,6 +33,8 @@ The app also cancels if it detects a service restart between checks, an unlocked
 
 It [checks again just before handing sign-in to Windows](docs/Recovery22.md#what-if-a-helper-withdraws-while-the-provider-marks-the-session). In a QEMU test a helper stopped during that last step. The app returned control to the user and manual sign-in worked.
 
+The final check also [confirms the lock request and the Windows sign-in screen](docs/Recovery22.md#what-if-the-lock-request-or-desktop-changes). If either check fails, the app leaves sign-in to you. Manual sign-in worked in both tests. In a separate crash test, both apps survived unlock, but Windows reported an unlocked session during startup and the unlock timing check failed.
+
 In [two delay tests](docs/Recovery22.md#when-does-the-second-approval-expire), the app cancelled automatic sign-in and returned control to the keyboard and mouse. We could sign in manually both times. On a normal boot, Windows still reported an unlocked session during automatic sign-in.
 
 If you see **Check Windows lock settings**, the app cannot confirm that your account allows locking. Setup and changes stop. If the service detects a policy conflict after setup, it pauses the app’s automatic sign-in. After correcting the policy, open the app and enter your password to enable it again.
@@ -178,6 +180,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Service restarted between checks](docs/ContinuousLock.md#service-restart-between-checks) | Automatic sign-in stopped. Manual sign-in worked. |
 | [Input helper released input early](docs/ContinuousLock.md#early-input-release-after-an-unexpected-reset) | The app cancelled even though the helper was still running. |
 | [Lock helper stopped but stayed alive](docs/ContinuousLock.md#did-the-provider-detect-a-helper-that-stopped-working) | The app cancelled before submitting the password. One manual sign-in started both programs. |
+| [Lock request disappeared or the desktop check failed](docs/ContinuousLock.md#can-the-final-check-detect-a-missing-lock-request-or-unreadable-desktop) | The app cancelled both times. Manual sign-in worked and both programs started. |
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
 | [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |

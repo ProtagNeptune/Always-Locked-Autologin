@@ -544,6 +544,14 @@ The provider also [checks for withdrawal after creating the marker](Recovery22.m
 
 In the withdrawal test the provider cancelled 220 ms after logging the second approval. The deadline had not expired. In [both control boots](Recovery22.md#did-the-extra-check-still-allow-normal-recovery), the apps survived unlock and the strict lock check failed. On the unexpected reset the observer sampled an unlocked session 255 ms before the first lock helper received the sign-in notification. The service saw a locked session at notification time. An earlier notification to the helpers alone would still leave us without a guarantee from Windows.
 
+### Can the final check detect a missing lock request or unreadable desktop?
+
+Yes, if the change is observable before submission. The provider checks the request and its timestamp again after writing the marker. It also checks the input desktop, console, helper signals and original deadline. A failed check cancels automatic sign-in. These separate checks cannot reserve the console or ensure that Windows honours the request.
+
+In [two Windows 11 Home tests](Recovery22.md#what-if-the-lock-request-or-desktop-changes), the provider refused a missing request and a simulated desktop query failure. It removed its marker and released input. One manual sign-in worked in each case. Earlier refusals due to unavailable boot history or a missing second approval did not reach these tests.
+
+The control boot started both programs behind the lock and kept them through unlock. **The full recovery test failed** because the service received its unlock notification too late to verify the timing. The strict check also found an unlocked session during startup. The next design still needs Windows to protect the screen and input across submission even if every helper stops.
+
 ### Pending QEMU checks
 
 | Test | Required evidence |
@@ -551,7 +559,7 @@ In the withdrawal test the provider cancelled 220 ms after logging the second ap
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
 | The provider cannot remove the marker after cancellation | Verify that input returns and a manual sign-in stays unlocked. Test a blocked write separately from the delay after a successful write. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
-| The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
+| The local console changes | Check an actual detach or desktop change. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
 | Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
