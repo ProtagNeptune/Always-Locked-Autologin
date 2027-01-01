@@ -33,6 +33,16 @@ The missing step is a Windows commitment **before submission** that the new sess
 
 [Unattended Power Automate flows](https://learn.microsoft.com/en-us/power-automate/desktop-flows/run-unattended-desktop-flows) keep the local screen locked while they run in a Remote Desktop session. They do not start the console session. [Windows Home](https://learn.microsoft.com/en-us/power-automate/desktop-flows/requirements) also lacks the unattended cloud runtime. This cannot provide the requested local session after a crash.
 
+### Could the session start away from the physical console?
+
+One proposal is to start the usual apps in a separate session for the same account. Windows would keep the physical screen at sign-in. After one local authentication, Windows would need to attach that same session with its apps still running. **We have not verified this design.**
+
+[Windows Home cannot host Remote Desktop](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/remote-desktop-allow-access). On editions that can, we still need evidence that local sign-in returns to the original session. Microsoft [describes reconnection](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsdisconnectsession) on the same Remote Desktop Session Host server. That description does not guarantee a transfer to the physical console on Windows 11.
+
+The same documentation covers disconnecting a user who has already signed in. It gives no assurance that a vacant sign-in session can survive disconnection and complete sign-in. Our [earlier tests](Recovery22.md) disconnected the user after sign-in. They did not test this proposal.
+
+Any future test must record [which session owns the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) alongside the session lock flag. Treat a missing console ID during a switch as inconclusive. Check that the same Explorer and startup processes survive authentication. A successful transfer alone cannot establish that Windows protects the console if every helper stops.
+
 ### Can Windows isolate the apps until unlock?
 
 The user must get back the same Windows account, session and running programs. These alternatives change what starts or who can interact with it.
@@ -161,7 +171,7 @@ On 2026-12-31 we tested a diagnostic build in disposable QEMU copies of Windows 
 
 For each forced exit the diagnostic build waited for the process to finish after the provider wrote its request and before the final check. In all four cancellation cases, no automatic session marker remained. We checked the logs before using the Windows password option. All four manual sign-ins worked, all three startup programs ran each time and we saw no unexpected lock during observation.
 
-The host monitor paused the VM during shutdown and again during the next boot. It resumed before automatic sign-in. The 122 ms separates two guest observations. It does not measure how long the desktop was visible or usable. The unlocked reading rules out a continuous lock on this run.
+The host monitor paused the VM during shutdown and again during the next boot. It resumed before automatic sign-in. The unlocked reading fails our [strict startup check](../tests/qemu/Suite.md#check-the-first-sign-in-readings). The 122 ms separates two guest observations. Neither reading tells us whether anyone could see the desktop or send input to an app.
 
 We then stopped QEMU without shutting down Windows and booted the same disk again. This simulates an unexpected loss of power. The input helper recorded sign-in at 22:24:09.185 and a lock notification at 22:24:09.236. The observer logged its first sign-in reading as locked at 22:24:09.238. The reading could already reflect the lock. The old observer did not record when it queried a locked session. The [updated observer and replay check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now account for this uncertainty.
 

@@ -168,6 +168,8 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
 
+We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
+
 The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
 
 ## Can I use it on my PC?
