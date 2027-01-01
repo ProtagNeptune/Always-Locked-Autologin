@@ -6,6 +6,9 @@ using System.Diagnostics;
 using System.ServiceProcess;
 using System.Management;
 using System.Threading;
+#if LAB_OBSERVE_SIGN_IN
+using System.Diagnostics.Eventing.Reader;
+#endif
 
 class Gauge : ServiceBase
 {
@@ -18,12 +21,68 @@ class Gauge : ServiceBase
 
     protected override void OnStart(string[] a)
     {
+#if LAB_OBSERVE_SIGN_IN
+        if (Recovery.HasLabFirmware() && File.Exists(@"C:\Program Files\HomeLabProbes\trace-winlogon"))
+            new Thread(TraceWinlogon) { IsBackground = true }.Start();
+#endif
         if (File.Exists(@"C:\Program Files\HomeLabProbes\personal") && Recovery.HasLabFirmware())
             new Thread(ObserveApp) { IsBackground = true }.Start();
         new Thread(Exercises.Run) { IsBackground = true }.Start();
         new Thread(ObserveMarker) { IsBackground = true }.Start();
         new Thread(Loop) { IsBackground = true }.Start();
     }
+
+#if LAB_OBSERVE_SIGN_IN
+    // Read only after startup. The leading serial timestamp is the time of
+    // collection. Never print an event payload, account name or message.
+    static void TraceWinlogon()
+    {
+        try
+        {
+            for (int pass = 1; pass <= 6; pass++)
+            {
+                Thread.Sleep(45000);
+                int session = LabSession.ConsoleId();
+                if (session <= 0) continue;
+                int pid = 0;
+                DateTime born = DateTime.MaxValue;
+                foreach (var process in Process.GetProcessesByName("winlogon"))
+                using (process)
+                {
+                    if (process.SessionId != session) continue;
+                    if (pid != 0) throw new InvalidOperationException();
+                    pid = process.Id;
+                    born = process.StartTime.ToUniversalTime();
+                }
+                if (pid == 0) continue;
+                var query = new EventLogQuery("Microsoft-Windows-Winlogon/Diagnostic", PathType.LogName,
+                    "*[System[Provider[@Name='Microsoft-Windows-Winlogon'] and " +
+                    "Execution[@ProcessID=" + pid + "] and EventID >= 6105 and EventID <= 6115]]");
+                var rows = new System.Collections.Generic.List<string>();
+                using (var reader = new EventLogReader(query))
+                {
+                    while (true)
+                    {
+                        using (var item = reader.ReadEvent())
+                        {
+                            if (item == null) break;
+                            if (!item.TimeCreated.HasValue || item.ProcessId != pid || rows.Count >= 32)
+                                throw new InvalidOperationException();
+                            DateTime stamp = item.TimeCreated.Value;
+                            if (stamp.ToUniversalTime() < born) continue;
+                            rows.Add(item.Id + "@" + stamp.ToLocalTime().ToString("HH:mm:ss.fff",
+                                System.Globalization.CultureInfo.InvariantCulture));
+                        }
+                    }
+                }
+                if (session != LabSession.ConsoleId()) continue;
+                Bench.Note("Winlogon pass=" + pass + " sid=" + session + " count=" + rows.Count +
+                           " events=" + String.Join(",", rows));
+            }
+        }
+        catch (Exception e) { Bench.Note("Winlogon unavailable " + e.GetType().Name); }
+    }
+#endif
 
     // Live cue for the host only. Replay checks the provider timestamps to
     // reject pauses that missed the handoff or the password result.

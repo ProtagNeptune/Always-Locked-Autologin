@@ -168,6 +168,31 @@ We checked the saved logs for each boot separately with the [recovery and lock c
 - **Policy pause.** In an earlier [policy test](../tests/qemu/README.md#account-lock-policy), the service paused fallback and the test removed the policy before a reset. The replay confirmed a new crash, a paused installation and an empty console until manual sign-in. Both programs started afterwards. Removal restored the original settings.
 - **Startup programs.** In a separate earlier reset, the two original programs survived unlock. The stricter replay found an unlocked desktop observation during sign-in. The log also listed the lock before sign-in and left the unlock timing uncertain. We could verify process continuity from the saved captures, but we could not count this as a passing end-to-end run.
 
+## What did Winlogon record?
+
+**Automatic recovery passed. The strict lock check failed.** On 2027-01-01 we reset a disposable Windows 11 Home 26300.10251 guest two seconds after setup confirmed **Enable every boot**. The account still allowed Windows restart sign-in. The [observer image](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) used the app from `1c500a6` with extra diagnostics in the guest. We left the service dependencies unchanged.
+
+Windows recorded a full boot and new events 41 and 6008. The observer found no LSA event 320. The app submitted the password. We compared the guest's Winlogon event timestamps with the observer and service readings. Some records arrived late, so the table follows guest time.
+
+| Guest time | What happened |
+| --- | --- |
+| 20:45:21.345 | The app submitted the password. |
+| 20:45:21.657 | Winlogon recorded the start of sign-in (6108). |
+| 20:45:23.754 | The observer read an unlocked session. It identified Winlogon as the input desktop immediately before and after the query. |
+| 20:45:24.093–24.102 | The service independently sampled an unlocked session. |
+| 20:45:24.108 | The observer read a locked session. |
+| 20:45:24.162–24.174 | The service saw a locked session at the sign-in notification, then received the lock notification. |
+| 20:45:52.871 | Winlogon recorded the end of sign-in (6112). |
+| 20:45:54.182 | The observer identified the Default input desktop while the session still reported locked. |
+| 20:46:55.707 and 20:47:56.174 | The Run and Startup programs started while locked. |
+| 20:48:30.756–31.614 | Winlogon recorded the password unlock (6105 and 6106). Both programs and Explorer kept their original processes. |
+
+The two observer readings were 354 ms apart. They do not measure how long the desktop was visible or responsive. The saved checkpoint also placed the first unlocked service poll during manual unlock 2 ms before the unlock notification. The replay verified that this poll came after the checkpoint.
+
+**Manual lock comparison.** We saved the completed crash test before pressing Windows + L. In the same session, Winlogon recorded a lock start (6113) at 20:48:55.131. The service received the lock notification at 20:48:55.900. The sixth and final read at 20:49:50.816 still showed no lock stop (6114 or 6115).
+
+None of the six reads showed a separate lock start or stop for automatic recovery. The manual comparison shows the trace could report a lock start on this guest. It does not explain the missing events. Neither the end of sign-in nor the presence or absence of a lock event establishes what Windows displayed or whether it accepted input. The app makes no sign-in decision from these records.
+
 ## What these tests cannot show
 
 These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.

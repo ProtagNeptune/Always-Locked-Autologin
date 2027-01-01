@@ -598,8 +598,11 @@ def main():
                   errors=errors, unlock_lead_ms=leads, separate_reviews=reviews)
     if args.profile == "crash" and (args.folder / "main.log").is_file():
         with (args.folder / "main.log").open("rb") as capture:
-            if any(b"QA PASS guest EventLog dependency confirmed" in line for line in capture):
-                report["guest_change"] = "The test fixture added a Windows Event Log dependency."
+            for line in capture:
+                if b"QA PASS guest EventLog dependency confirmed" in line:
+                    report["guest_change"] = "The test fixture added a Windows Event Log dependency."
+                if b"QA PASS guest Winlogon diagnostics enabled" in line:
+                    report["winlogon_trace"] = "The guest enabled Winlogon diagnostics. Review the events separately."
     if args.require_locked_start:
         report["scope"] = "Lock readings and startup programs at unlock. Continuous locking is not established."
     print(json.dumps(report, indent=2))
