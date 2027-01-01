@@ -4,7 +4,7 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'admin','stress','revision','major','continue','unknown','auto','damage','interrupt',
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
-                    'ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy',
+                    'ownerplan','ownermenu','ownerreset','ownercrash','ownerplain','ownerpolicy','ownerlockcheck',
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend','ownerchange','ownerrecover',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
@@ -34,7 +34,7 @@ $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
 $enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways',
-                     'ownerlogoff','ownerlogon','ownerarsopause'
+                     'ownerlogoff','ownerlogon','ownerarsopause','ownercrash','ownerlockcheck'
 $historyLog='Microsoft-Windows-LSA/Operational'
 $preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
             [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -98,6 +98,49 @@ function Press([string]$button,[string]$value='') {
     Report "$button $($controls['status'].Text) / $($controls['feedback'].Text)"
 }
 function New-TestPassword { 'Qe!' + [guid]::NewGuid().ToString('N') + '9' + [char]0xE9 }
+function Test-LockPolicyConflict([bool]$installed) {
+    # Use a zero of the wrong type. Never turn off workstation locking.
+    $path='Software\Microsoft\Windows\CurrentVersion\Policies\System'
+    $name='DisableLockWorkstation'
+    $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path)
+    try {
+        Require ($key.GetValueNames() -notcontains $name) 'Need an unconfigured account lock policy'
+        $key.SetValue($name,'0',[Microsoft.Win32.RegistryValueKind]::String)
+        try {
+            if ($installed) {
+                # The service must act without any further manager interaction.
+                $deadline=[Diagnostics.Stopwatch]::StartNew()
+                while (!(Test-Path "$dir\paused") -and $deadline.Elapsed.TotalSeconds -lt 15) { Pump 200 }
+                Require ((Test-Path "$dir\paused") -and !(Test-Path "$dir\armed") -and
+                         (Test-Path $vault) -and (Read-OptOut) -eq 0) 'Service did not pause fallback'
+                Report 'PASS service paused fallback before Save changes'
+            }
+            # The manager opened before the change. Submit must check again.
+            if ($installed) { Press primary } else { Press secondary (New-TestPassword) }
+            Require ($ui['status'].Text -eq 'Check Windows lock settings' -and
+                     $ui['feedback'].Text -like 'Cannot check whether Windows*' -and
+                     !$ui['password'].Visible -and !$ui['primary'].Visible -and !$ui['secondary'].Visible -and
+                     $ui['remove'].Visible -eq $installed -and $ui['disable'].Visible -eq $installed) 'Lock policy controls'
+            if ($installed) {
+                Require ((Test-Path "$dir\paused") -and !(Test-Path "$dir\armed")) 'Save rearmed fallback'
+                Require ($ui['help'].Text -like '*Choose Disable*') 'Missing recovery guidance'
+                $key.DeleteValue($name)
+                Pump 1800
+                Require ((Test-Path "$dir\paused") -and !(Test-Path "$dir\armed")) 'Policy removal rearmed fallback'
+                $key.SetValue($name,'0',[Microsoft.Win32.RegistryValueKind]::String)
+                Press disable
+                Require (!(Test-Path $vault) -and !(Test-Path "$dir\armed") -and
+                         !(Test-Path "$dir\paused") -and (Read-OptOut) -eq 1) 'Disable failed'
+                Remove-Manager
+            } else {
+                Require ($originalOptOut -eq (Read-OptOut) -and !(Test-Path $data)) 'Unexpected enrollment'
+            }
+            Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Lock check changed settings'
+            Require ($key.GetValueKind($name) -eq 'String' -and $key.GetValue($name) -eq '0') 'Lock policy changed'
+            Report "PASS lock policy refusal installed=$installed"
+        } finally { $key.DeleteValue($name,$false) }
+    } finally { $key.Dispose() }
+}
 function Read-TestPassword {
     Report 'Waiting for masked disposable account password'
     $inputSecret=Read-Host 'Disposable test password' -AsSecureString
@@ -499,7 +542,16 @@ try {
         $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
         Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $original.lsa) 'Opening setup changed the log'
         if (!$original.lsa) { Require ($ui['help'].Text -like '*LSA event log*') 'Missing log notice' }
-        $every=$Case -in 'owneralways','ownerlogoff','ownerarsopause'
+        if ($Case -eq 'ownerlockcheck') {
+            Test-LockPolicyConflict $false
+            $form.Dispose()
+            $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
+            $form.Show()
+            $form.Activate()
+            Pump 1500
+            $ui=$form.Controls
+        }
+        $every=$Case -in 'owneralways','ownerlogoff','ownerarsopause','ownercrash','ownerlockcheck'
         if ($every) { Press primary (New-TestPassword) } else { Press secondary (New-TestPassword) }
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
                  $originalOptOut -eq (Read-OptOut) -and
@@ -531,6 +583,7 @@ try {
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
+        if ($Case -eq 'ownerlockcheck') { Test-LockPolicyConflict $true }
         if ($UpgradeNotice) {
             $saved=(Get-Item $vault).LastWriteTimeUtc
             $prior=(Get-ItemProperty $config).EntryHash
@@ -571,7 +624,15 @@ try {
             Report "PASS $Case ready"
             $Restart=$true
         }
-        if ($Case -eq 'ownerreset') {
+        if ($Case -in 'ownerreset','ownercrash') {
+            if ($every) {
+                $settings=Get-ItemProperty $config
+                $boot=$settings.RecurringBoot
+                Require ($null -eq $settings.TrialBoot -and $null -eq $settings.TrialBootUtc -and
+                         $boot.Count -eq 4 -and [long]$boot[0] -gt 0 -and $boot[2] -eq '-1' -and
+                         [long]$boot[3] -gt 0) 'Missing initial recurring boot decision'
+                Report "Recurring baseline=$($boot[0]) ticks=$($boot[3])"
+            }
             # Gauge starts on the next boot. Record the last crash here so
             # a crash already in the base image cannot stand in for our reset.
             $query=[System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
@@ -583,11 +644,11 @@ try {
                 $previous=$reader.ReadEvent()
                 if ($null -eq $previous) { Report 'Boot event=41 absent' }
                 else {
-                    try { Report "Boot event=41 record=$($previous.RecordId)" }
+                    try { Report "Boot event=41 record=$($previous.RecordId) when=$($previous.TimeCreated.ToString('s'))" }
                     finally { $previous.Dispose() }
                 }
             } finally { $reader.Dispose() }
-            Report 'PASS ownerreset ready'
+            Report "PASS $Case ready"
             Pump 120000
             throw 'Reset did not occur'
         }

@@ -92,14 +92,31 @@ class Watch : ServiceBase
                 return;
             }
 #if OWNER_TRIAL
-            try { GuestSetup.CheckRestart(Compatibility.LastBoot(), false); }
+#if LAB_OBSERVE_SIGN_IN
+            bool readBoot = false;
+#endif
+            try
+            {
+                long boot = Compatibility.LastBoot();
+#if LAB_OBSERVE_SIGN_IN
+                readBoot = true;
+#endif
+                GuestSetup.CheckRestart(boot, false);
+            }
             catch (Exception e)
             {
                 // Refuse this boot, but keep watching for a later Fast Startup.
                 Bench.Note("Watch boot history unavailable " + e.GetType().Name);
                 using (var lab = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
-                using (lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
-                                        RegistryOptions.Volatile)) {}
+                using (var marker = lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                                                     RegistryOptions.Volatile))
+                {
+#if LAB_OBSERVE_SIGN_IN
+                    // Best effort, only after refusal. Never log exception messages or account data.
+                    try { marker.SetValue("ObserverHistoryFailure", BootHistory.Failure(readBoot, e), RegistryValueKind.DWord); }
+                    catch (Exception) { }
+#endif
+                }
             }
 #endif
         }
@@ -183,6 +200,7 @@ class Watch : ServiceBase
             // Never reopen used.once. Only this request can receive the grant.
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
+            checks.Reset();
             approved = returned = locked = logon = -1;
             pending = null;
             Interlocked.Exchange(ref start, -1);
@@ -205,6 +223,8 @@ class Watch : ServiceBase
 
     protected override void OnSessionChange(SessionChangeDescription d)
     {
+        // Do this before any early return or potentially blocking lookup.
+        checks.Invalidate();
         int sid = d.SessionId;
         int e = (int)d.Reason;
         if (e == 6)
@@ -259,8 +279,32 @@ class Watch : ServiceBase
 
     // Reply from the watchdog loop itself. A separate responder would mask a
     // blocked watchdog. Never reuse an earlier request or readiness report.
+    static readonly ConsoleChecks checks = new ConsoleChecks();
     static string lastCheck;
-    static void CheckBackup(int console)
+#if OWNER_TRIAL
+    static readonly LockPolicyWatch policyWatch = new LockPolicyWatch();
+
+    static bool PolicyConflict()
+    {
+        return policyWatch.Conflict(() => LockPolicy.CheckLoadedProfile(GuestSetup.AccountSid()));
+    }
+
+    static void CheckForPolicyChange(string user)
+    {
+        // A trial may already have consumed its marker. Never re-create it.
+        // Save the pause after responding to the provider and handling any
+        // current session. A write failure must not stop those protections.
+        if (!policyWatch.Blocked && user != "LabSeat") return;
+        if (GuestSetup.Marked("armed") && PolicyConflict())
+        {
+            checks.Invalidate();
+            File.Move(Bench.Root + "armed", Bench.Root + "paused");
+            Bench.Note("Watch paused for account lock policy");
+        }
+    }
+#endif
+
+    static void CheckBackup(int console, long revision)
     {
         using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab\service.ok", true))
         {
@@ -269,17 +313,36 @@ class Watch : ServiceBase
             if (String.IsNullOrEmpty(check) || check == lastCheck) return;
             lastCheck = check;
             string reply = key.GetValue("Reply") as string;
-            if (reply == check || reply == "!" + check) return;
+            if (reply == check || reply == "!" + check ||
+                (reply != null && reply.StartsWith(check + ":", StringComparison.Ordinal))) return;
 #if FROZEN_WATCH_TEST
             // Dedicated fault build only. The SCM and ready PID remain live.
             Bench.Note("Watch test frozen at request");
             Thread.Sleep(Timeout.Infinite);
 #endif
-            bool ok = false;
-            try { ok = Compatibility.ValidAttempt() && GuestSetup.BackupReady(); }
+            // The console sampled in Loop can change while checking the
+            // installation. Read it again before answering this challenge.
+            string answer = "!" + check;
+            try
+            {
+                if (Compatibility.ValidAttempt() && GuestSetup.BackupReady() && !Scope.Automatic(console)
+#if OWNER_TRIAL
+                    && !PolicyConflict()
+#endif
+                    )
+                {
+                    string role = LabSession.ConsoleUser(console);
+                    int connection;
+                    int flags = LabSession.State(console, out connection);
+                    answer = checks.Reply(revision, check, console, role, connection, flags,
+                                          LabSession.ConsoleId(), timer.ElapsedMilliseconds);
+                }
+            }
             catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
+            bool ok = answer[0] != '!';
             if (ok) approved = console;
-            key.SetValue("Reply", ok ? check : "!" + check);
+            else checks.Invalidate();
+            key.SetValue("Reply", answer);
             if (!ok) Bench.Note("Watch backup unavailable");
         }
     }
@@ -412,8 +475,15 @@ class Watch : ServiceBase
                 long tick = timer.ElapsedMilliseconds;
                 Interlocked.Add(ref active, Math.Min(1000L, tick - previousTick));
                 previousTick = tick;
+                long revision = checks.Revision;
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);
+                if (checks.Pending(tick))
+                {
+                    int connection;
+                    int flags = LabSession.State(id, out connection);
+                    checks.Observe(id, user, connection, flags, LabSession.ConsoleId());
+                }
                 if (n == 1 && bootRecord == 0)
                     NewHybridBoot(id);
 #if OWNER_TRIAL
@@ -433,13 +503,17 @@ class Watch : ServiceBase
                 if (n == 1 && id > 0)
                 {
                     CheckRequest(id, user == "empty", ref verified);
-                    if (user == "empty") CheckBackup(id);
+                    if (user == "empty") CheckBackup(id, revision);
                 }
                 if (n > 0 && !verified)
                     ProtectSession(id, ref verified);
+#if OWNER_TRIAL
+                if (n == 1) CheckForPolicyChange(user);
+#endif
             }
             catch (Exception e)
             {
+                checks.Invalidate();
                 Bench.Note("Watch error " + e.GetType().Name);
             }
             changed.WaitOne(timer.ElapsedMilliseconds < fastUntil ? 130 : 650);

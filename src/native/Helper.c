@@ -61,10 +61,12 @@ static DWORD flags(void)
 {
     LPWSTR p = 0;
     DWORD n = 0, v = 9;
-    if (WTSQuerySessionInformationW(NULL, sid, WTSSessionInfoEx, &p, &n))
+    if (WTSQuerySessionInformationW(NULL, sid, WTSSessionInfoEx, &p, &n) && p)
     {
-        if (n >= 20)
-            v = ((DWORD *)p)[4];
+        const WTSINFOEXW *info = (const WTSINFOEXW *)p;
+        if (n >= FIELD_OFFSET(WTSINFOEXW, Data.WTSInfoExLevel1.SessionFlags) + sizeof(LONG) &&
+            info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == sid)
+            v = info->Data.WTSInfoExLevel1.SessionFlags;
         WTSFreeMemory(p);
     }
     return v;
@@ -82,8 +84,12 @@ void WINAPI WinMainCRTStartup(void)
     int id = cmd[lstrlenW(cmd) - 1] - 48;
     if (id < 1 || id > 4)
         ExitProcess(4);
+#if defined(OWNER_TRIAL) && !defined(LAB_OBSERVE_SIGN_IN)
+    if (id == 3)
+        ExitProcess(4);
+#endif
 #ifdef OWNER_TRIAL
-    if (id == 3 || inputDesk() != 0)
+    if (inputDesk() != 0)
         ExitProcess(4);
 #endif
     role = id == 1 ? "First" : id == 2 ? "Second" : id == 3 ? "Observe" : "Input";
@@ -112,11 +118,19 @@ void WINAPI WinMainCRTStartup(void)
             record(role, "wrong_desktop", 1);
             ExitProcess(7);
         }
+        HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, INPUT_READY_EVENT);
+        if (!ready)
+            ExitProcess(10);
         DWORD began = GetTickCount();
         BOOL held = BlockInput(TRUE);
         record(role, "held", held);
         if (!held)
             ExitProcess(8);
+        if (!SetEvent(ready))
+        {
+            BlockInput(FALSE);
+            ExitProcess(11);
+        }
         mark(L"input.ok");
         BOOL cancelled = FALSE, timedOut = FALSE;
         DWORD previous = began, charged = 0, stalled = 0, postStall = 0;
@@ -177,11 +191,17 @@ void WINAPI WinMainCRTStartup(void)
                 break;
             }
         }
+        // Withdraw readiness before releasing input. The process and its
+        // receipt key can remain alive for cleanup after the release.
+        BOOL withdrawn = ResetEvent(ready);
         // Capture both ends of the call before any trace I/O can delay them.
         SYSTEMTIME before, after;
         GetLocalTime(&before);
         BOOL released = BlockInput(FALSE);
+        if (!withdrawn)
+            ExitProcess(12);
         GetLocalTime(&after);
+        CloseHandle(ready);
         CloseHandle(cancel);
         if (cancelled)
             record(role, "cancelled", 1);
@@ -236,12 +256,30 @@ void WINAPI WinMainCRTStartup(void)
             if (now - probe > 35)
             {
                 probe = now;
+#ifdef LAB_OBSERVE_SIGN_IN
+                // Bracket the WTS query without file I/O between samples.
+                // The input desktop may change independently of the lock flag.
+                SYSTEMTIME startQuery, endQuery;
+                GetLocalTime(&startQuery);
+                DWORD before = inputDesk();
+                DWORD f = flags();
+                DWORD after = inputDesk();
+                GetLocalTime(&endQuery);
+                if (f != lastF || before != d || after != before)
+                {
+                    recordAt(role, "query_begin", before, startQuery);
+                    recordAt(role, "state", f, endQuery);
+                    recordAt(role, "query_end", after, endQuery);
+                    lastF = f;
+                }
+#else
                 DWORD f = flags();
                 if (f != lastF)
                 {
                     lastF = f;
                     record(role, "state", f);
                 }
+#endif
             }
             if (now - beat >= 3000)
             {

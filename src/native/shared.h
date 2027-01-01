@@ -16,6 +16,7 @@ static LPCWSTR moduleFile(WCHAR *path, LPCWSTR leaf)
 }
 #define FILE_AT(leaf) moduleFile((WCHAR[MAX_PATH]){0}, leaf)
 #define INPUT_CANCEL_EVENT L"Local\\HomeRecoveryLab.InputCancel"
+#define INPUT_READY_EVENT L"Local\\HomeRecoveryLab.InputReady"
 
 static int caseNum(void)
 {
@@ -23,17 +24,25 @@ static int caseNum(void)
     if (GetSystemMetrics(SM_CLEANBOOT) != 0)
         return -1;
 #ifdef OWNER_TRIAL
-    DWORD mode, size = sizeof(mode);
+    DWORD mode, modeSize = sizeof(mode);
     if (GetFileAttributesW(FILE_AT(L"installed")) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(FILE_AT(L"journal")) == INVALID_FILE_ATTRIBUTES ||
         RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"SignInMode",
-                     RRF_RT_REG_DWORD, NULL, &mode, &size) || mode > 2)
+                     RRF_RT_REG_DWORD, NULL, &mode, &modeSize) || mode > 2)
         return -1;
+#ifndef LAB_OBSERVE_SIGN_IN
     return 1;
-#else
+#endif
+#endif
+#if !defined(OWNER_TRIAL) || defined(LAB_OBSERVE_SIGN_IN)
     WCHAR n[64];
     DWORD count = 64;
-    if (!GetComputerNameW(n, &count) || lstrcmpiW(n, L"HomeLab"))
+#ifdef LAB_OBSERVE_SIGN_IN
+    LPCWSTR machine = L"DeskTrial";
+#else
+    LPCWSTR machine = L"HomeLab";
+#endif
+    if (!GetComputerNameW(n, &count) || lstrcmpiW(n, machine))
         return -1;
     BYTE *b = HeapAlloc(GetProcessHeap(), 0, 65536);
     if (!b)

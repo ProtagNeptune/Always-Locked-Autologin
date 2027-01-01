@@ -85,12 +85,15 @@ class Gauge : ServiceBase
         int state = LabSession.State(d.SessionId);
         string end = Bench.Time();
         Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
-                   " state=" + state + ((int)d.Reason == 5 && state == 1 ? " sample=" + start + "/" + end : ""));
+                   " state=" + state + ((int)d.Reason == 5 ? " sample=" + start + "/" + end : ""));
     }
 
     static void Arso()
     {
         Thread.Sleep(28000);
+#if LAB_OBSERVE_SIGN_IN
+        ObserveBootMarker();
+#endif
         foreach (int code in new int[] { 27, 41, 6008, 1074 })
         {
             try
@@ -107,9 +110,15 @@ class Gauge : ServiceBase
                     var last = reader.ReadEvent())
                 {
                     if (last != null)
+                    {
                         Bench.Note("Boot event=" + code + " record=" + last.RecordId +
                                    " when=" + last.TimeCreated.Value.ToString("s") +
                                    (code == 27 ? " type=" + last.Properties[0].Value : ""));
+#if LAB_OBSERVE_SIGN_IN
+                        if (code == 27)
+                            ObserveRecurringBoot(last);
+#endif
+                    }
                     else
                         Bench.Note("Boot event=" + code + " absent");
                 }
@@ -195,6 +204,67 @@ class Gauge : ServiceBase
         return stamp >= cutoff;
     }
 
+#if LAB_OBSERVE_SIGN_IN
+    // Record a recurring approval only if it belongs to this exact Windows boot.
+    // A hard reset can roll back event record numbers.
+    static void ObserveRecurringBoot(System.Diagnostics.Eventing.Reader.EventRecord boot)
+    {
+        string result = "unconfirmed";
+        try
+        {
+            using (var lab = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab"))
+            {
+                if (lab == null || !Object.Equals(lab.GetValue("SignInMode"), 0)) return;
+                var saved = lab.GetValue("RecurringBoot") as string[];
+                long id, ticks;
+                if (saved != null && saved.Length == 4 && Int64.TryParse(saved[0], out id) &&
+                    Int64.TryParse(saved[3], out ticks) && id > 0 && id == boot.RecordId &&
+                    boot.TimeCreated.HasValue && ticks == boot.TimeCreated.Value.ToUniversalTime().Ticks)
+                    result = (saved[2] == "0" ? "allowed" : "declined") + " boot=" + id + " ticks=" + ticks;
+            }
+        }
+        catch (Exception) { result = "unreadable"; }
+        Bench.Note("Gauge recurring=" + result);
+    }
+
+    // Sample after startup, outside the provider's decision. Never open the marker for writing.
+    static void ObserveBootMarker()
+    {
+        string result;
+        try
+        {
+            using (var marker = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                       @"SOFTWARE\HomeRecoveryLab\used.once"))
+            {
+                if (marker == null)
+                    result = "absent";
+                else
+                {
+                    result = BootHistory.Describe(marker.GetValue("ObserverHistoryFailure"));
+                }
+            }
+        }
+        catch (Exception) { result = "unreadable"; }
+        Bench.Note("Gauge boot_marker=" + result);
+    }
+
+    // The guest file can span boots. Keep a few skipped measurements for
+    // manual review, never as timestamped events in the live serial stream.
+    static void EarlierReadings(string[] lines, int skipped)
+    {
+        var history = new System.Collections.Generic.List<string>();
+        var reading = new System.Text.RegularExpressions.Regex(
+            @"^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} Observe (query_begin|state|query_end)=[0-9]{1,10} pid=[0-9]{1,10}$");
+        for (int i = skipped - 1; i >= 0 && history.Count < 12; i--)
+            if (reading.IsMatch(lines[i]))
+                history.Add("Earlier " + lines[i]);
+        if (history.Count == 0)
+            return;
+        history.Reverse();
+        Bench.Note("Gauge observer history\n" + String.Join("\n", history));
+    }
+#endif
+
     static void Tail()
     {
         string path = Bench.Root + "trace.log";
@@ -210,17 +280,23 @@ class Gauge : ServiceBase
                 lines = text.Substring(0, text.LastIndexOf('\n') + 1)
                             .Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
             }
+            int skipped = 0;
             if (read == 0)
             {
                 DateTime now = DateTime.Now;
-                while (read < lines.Length && !Recent(lines[read], now))
-                    read++;
+                while (skipped < lines.Length && !Recent(lines[skipped], now))
+                    skipped++;
+                read = skipped;
             }
             if (lines.Length > read)
             {
                 Bench.Note("Trace\n" + String.Join("\n", lines, read, lines.Length - read));
                 read = lines.Length;
             }
+#if LAB_OBSERVE_SIGN_IN
+            if (skipped > 0)
+                EarlierReadings(lines, skipped);
+#endif
         }
         catch
         {
@@ -232,6 +308,9 @@ class Gauge : ServiceBase
         new Thread(Arso) { IsBackground = true }.Start();
         var timer = Stopwatch.StartNew();
         Bench.Note("Gauge ready");
+#if LAB_OBSERVE_SIGN_IN
+        Bench.Note("Gauge observer enabled");
+#endif
         string prev = "";
         long beat = 0, due = 0;
         while (true)
@@ -244,9 +323,13 @@ class Gauge : ServiceBase
                 {
                     string prefix = "Gauge n=" + Bench.Trial() + " sid=" + id + " user=" + LabSession.ConsoleUser(id);
                     string start = Bench.Time();
-                    int state = LabSession.State(id);
+                    int connection;
+                    int state = LabSession.State(id, out connection);
                     string end = Bench.Time();
                     string line = prefix + " state=" + state + Apps(id);
+#if LAB_OBSERVE_SIGN_IN
+                    line += " connection=" + connection;
+#endif
                     if (state == 1 || line != prev || timer.ElapsedMilliseconds > beat)
                     {
                         // Process enumeration can delay the log timestamp past input release.

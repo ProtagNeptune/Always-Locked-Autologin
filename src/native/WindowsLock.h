@@ -25,7 +25,8 @@ typedef struct
     DWORD detail;
 } LockCheck;
 
-static LockCheck removeWindowsLock(HKEY key, const FILETIME *expected, BOOL passwordResult)
+// A null event means the value and timestamp still match at this instant.
+static LockCheck inspectWindowsLock(HKEY key, const FILETIME *expected, BOOL passwordResult)
 {
     DWORD value = 0, type = 0, size = sizeof(value);
     FILETIME stamp;
@@ -38,6 +39,14 @@ static LockCheck removeWindowsLock(HKEY key, const FILETIME *expected, BOOL pass
         return (LockCheck){"native_stamp_error", rc};
     if (CompareFileTime(&stamp, expected))
         return (LockCheck){"native_changed", 0};
+    return (LockCheck){0};
+}
+
+static LockCheck removeWindowsLock(HKEY key, const FILETIME *expected, BOOL passwordResult)
+{
+    LockCheck check = inspectWindowsLock(key, expected, passwordResult);
+    if (check.event)
+        return check;
     return (LockCheck){"native_cleanup", RegDeleteValueW(key, LOCK_VALUE)};
 }
 

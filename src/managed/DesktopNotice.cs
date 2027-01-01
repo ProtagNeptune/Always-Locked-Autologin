@@ -57,9 +57,10 @@ internal static class DesktopNotice
     {
         Application.EnableVisualStyles();
         UpdateMode mode;
-        string reason = Compatibility.Evaluate(out mode) == Decision.Unknown
-            ? "The app could not check the Windows version or your settings."
-            : "Your Windows version changed.";
+        Decision decision = Compatibility.Evaluate(out mode);
+        string reason = decision == Decision.Pause ? "Your Windows version changed." :
+                        decision == Decision.Allow ? "Check that Windows lets you lock this account." :
+                        "The app could not check the Windows version or your settings.";
         using (var icon = NoticeIcon())
         using (var window = new Form())
         using (var title = new Font("Segoe UI", 14, FontStyle.Bold))

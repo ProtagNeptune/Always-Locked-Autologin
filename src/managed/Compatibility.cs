@@ -25,7 +25,11 @@ internal static class Compatibility
         using (var latest = reader.ReadEvent())
         {
             if (latest == null || !latest.RecordId.HasValue)
+#if LAB_OBSERVE_SIGN_IN
+                throw new BootHistory.MissingRecord(latest != null);
+#else
                 throw new InvalidOperationException("Cannot verify the latest Windows boot.");
+#endif
             return latest.RecordId.Value;
         }
     }

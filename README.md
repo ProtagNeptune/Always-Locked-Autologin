@@ -23,6 +23,16 @@ The app normally waits 10 seconds before requesting a disconnect. When we remove
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
+## Why might I need to sign in manually?
+
+In the **v0.2.2 draft**, the app checks twice that Windows reports the same console connected and locked with nobody signed in. The first approval expires after 15 seconds. If the service restarts between checks or sees the session unlock, Windows waits for you to sign in. The app also cancels if it detects a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
+
+If you see **Check Windows lock settings**, the app cannot confirm that your account allows locking. Setup and changes stop. If the service detects a policy conflict after setup, it pauses the app’s automatic sign-in. After correcting the policy, open the app and enter your password to enable it again.
+
+**Windows can still sign you in after a prepared restart.** Choose **Disable** to turn off both methods and remove the saved password. The service can miss a policy change when your profile is unloaded. Even when all checks pass, Windows can unlock the session during sign-in.
+
+In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. Removing the value left the app paused. **Disable** and **Uninstall** both worked.
+
 ## How do I update the app?
 
 The version at the top right identifies the EXE you opened. The installed files may still be from an earlier release.
