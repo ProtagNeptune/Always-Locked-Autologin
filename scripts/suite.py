@@ -267,33 +267,50 @@ def checkpoint_prefix(path, data):
     return prefix
 
 
-def observer_queries(events):
+def observer_queries(events, sid=None, *, paired=False):
     """Validate diagnostic query boundaries in observer write order."""
     records = [(stamp, message) for stamp, message in events
-               if message.startswith(("Observe query_", "Observe state="))]
+               if message.startswith(("Observe query_", "Observe state=", "Observe console_", "Observe session="))]
+    pid = None
+    labels = ("query_begin", "state", "query_end")
+    if paired and records:
+        stamp, session = records.pop(0)
+        owner = re.fullmatch(r"Observe session=([1-9]\d*) pid=([1-9]\d*)", session)
+        if not owner or owner[1] != sid or not records or records[0][0] != stamp:
+            return ["missing or mismatched desktop observer session"]
+        pid = owner[2]
+        labels = ("console_begin", *labels, "console_end")
+    elif any(m.startswith(("Observe console_", "Observe session=")) for _, m in records):
+        return ["unexpected console trace without observer version"]
     if any(message.startswith(v.OBSERVER) for _, message in events):
         submit = next((stamp for stamp, message in events if message.startswith("Trial submitted=1 ")), None)
-        if submit and (len(records) < 3 or not records[2][1].startswith("Observe query_end=")
-                       or not 0 < v.elapsed(records[2][0], submit) < 3_600_000):
+        end = len(labels) - 1
+        if submit and (len(records) <= end or not records[end][1].startswith(f"Observe {labels[-1]}=")
+                       or not 0 < v.elapsed(records[end][0], submit) < 3_600_000):
             return ["missing complete desktop observer query before submission"]
-    if not any(message.startswith("Observe query_") for _, message in records):
+    if not paired and not any(message.startswith("Observe query_") for _, message in records):
         return []  # Older diagnostic logs only reported state changes.
-    pid = None
     for i, (stamp, message) in enumerate(records):
-        label = ("query_begin", "state", "query_end")[i % 3]
+        label = labels[i % len(labels)]
         match = re.fullmatch(rf"Observe {label}=(\d+) pid=(\d+)", message)
         if not match or (pid is not None and match[2] != pid):
             return [f"{stamp}: inconsistent desktop observer query"]
         pid = match[2]
+        if label.startswith("console_") and match[1] != sid:
+            return [f"{stamp}: desktop observer could not confirm the physical console"]
         if i and v.elapsed(records[i - 1][0], stamp) >= 3_600_000:
             return [f"{stamp}: inconsistent desktop observer timing"]
-        if label == "query_end" and stamp != records[i - 1][0]:
+        shared_time = label in ("query_end", "console_end") or (paired and label == "query_begin")
+        if shared_time and stamp != records[i - 1][0]:
             return [f"{stamp}: inconsistent desktop observer timing"]
-    return ["incomplete desktop observer query"] if len(records) % 3 else []
+    return ["incomplete desktop observer query"] if len(records) % len(labels) else []
 
 
 def startup_warning(message, sid):
     """Return contrary evidence only. A silent helper cannot confirm protection."""
+    if sid and message.startswith("Observe console_"):
+        if not re.fullmatch(rf"Observe console_(begin|end)={sid} pid=\d+", message):
+            return "desktop observer could not confirm the physical console"
     if sid and re.match(rf"Gauge n=\d+ sid={sid} ", message):
         # Gauge reads the user first. Windows can attach the account before
         # the state query, even if the earlier name lookup found no user.
@@ -371,13 +388,21 @@ CALLBACK = re.compile(rf"Callback reason=(\d+) sid=(\d+) entered=({CALLBACK_CLOC
 def check_callbacks(boot, tail, *, strict):
     """Keep the original report deadlines and reject late evidence of an earlier callback."""
     before, after = boot.splitlines(), tail.splitlines()
+    paired = "Callback timing=2" in before
+    traces = any(" console=" in line and ("Gauge n=" in line or line.startswith("Callback "))
+                 for line in before + after)
+    if not paired and traces:
+        return ["missing console timing header"]
     if not any(line.startswith("Callback") for line in before + after):
         return []  # Older observer builds did not report callback entry.
     events = [m.groups() for line in before if (m := v.EVENT.match(line))]
     logons = [m[1] for _, message in events
               if (m := re.match(r"Gauge WTS=5 sid=(\d+) user=LabSeat ", message))]
-    if before.count("Callback timing=1") != 1 or len(logons) != 1:
+    header = "Callback timing=2" if paired else "Callback timing=1"
+    if before.count(header) != 1 or len(logons) != 1 or logons[0] == "0":
         return ["missing or ambiguous callback timing header or session"]
+    target = logons[0]
+    unlock_at = None
     lock_entries = []
     sign_in_end = None
     for lines, late in ((before, False), (after, True)):
@@ -389,13 +414,27 @@ def check_callbacks(boot, tail, *, strict):
             if not event:
                 continue
             reported, message = event.groups()
+            if paired and message.startswith("Gauge n="):
+                owner = re.findall(r" console=(-?\d+)/(-?\d+)(?= |$)", message)
+                if message.count(" console=") != 1 or len(owner) != 1:
+                    return ["missing or ambiguous console poll"]
+                # The same log may include a subsequent shutdown. Until unlock,
+                # a poll of another console can no longer confirm this session.
+                if strict and not unlock_at and (late or sign_in_end or " user=LabSeat " in message
+                                                 or f" sid={target} " in message):
+                    if owner[0] != (target, target) or f" sid={target} " not in message:
+                        return [f"{reported}: poll could not confirm the physical console"]
             if message != v.DEFERRED_OBSERVER and not message.startswith("Gauge WTS="):
                 continue
             detail = next(records, "")
             if message == v.DEFERRED_OBSERVER:
-                if late or detail != "Callback timing=1":
+                if late or detail != header:
                     return ["invalid callback timing header"]
                 continue
+            if paired:
+                detail, _, ids = detail.rpartition(" console=")
+                if not re.fullmatch(r"-?\d+/-?\d+/-?\d+", ids):
+                    return ["missing callback console readings"]
             match = CALLBACK.fullmatch(detail)
             if not match or not message.startswith(f"Gauge WTS={match[1]} sid={match[2]} "):
                 return ["missing or mismatched callback timing"]
@@ -406,8 +445,15 @@ def check_callbacks(boot, tail, *, strict):
                     not query_begin <= query_end <= v.elapsed(entered, reported) < 3_600_000 or
                     (reason == "5" and not message.endswith(f" sample={start}/{end}"))):
                 return ["inconsistent callback timing"]
-            if sid != logons[0]:
+            if paired and strict and not (unlock_at and 0 < v.elapsed(unlock_at, entered) < 43_200_000):
+                if (reason == "2" and sid == target) or (reason == "1" and sid != target):
+                    return [f"{entered}: physical console changed before confirmed unlock"]
+                if sid == target and ids.split("/") != [target] * 3:
+                    return [f"{entered}: callback could not confirm the physical console"]
+            if sid != target:
                 continue
+            if late and reason == "8":
+                unlock_at = reported
             if reason == "5" and not late:
                 sign_in_end = end
             if reason == "7":
@@ -529,7 +575,8 @@ def locked_start(boot, tail="", *, require_window=False):
             report(f"delayed report: {warning}", stamp)
     for error in window_findings(events, after, sid, required=require_window):
         report(error)
-    for error in deferred_trace_errors(events) + observer_queries(events):
+    paired = "Callback timing=2" in boot.splitlines()
+    for error in deferred_trace_errors(events) + observer_queries(events, sid, paired=paired):
         report(error)
     if not logon:
         report("missing or ambiguous sign-in observation")

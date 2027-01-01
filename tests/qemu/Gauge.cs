@@ -139,12 +139,19 @@ class Gauge : ServiceBase
     {
 #if LAB_OBSERVE_SIGN_IN
         string entered = Bench.Time();
+        int entryConsole = LabSession.ConsoleId();
 #endif
         if ((int)d.Reason == 5)
             sid = d.SessionId;
         string user = LabSession.ConsoleUser(d.SessionId);
         string start = Bench.Time();
+#if LAB_OBSERVE_SIGN_IN
+        int before = LabSession.ConsoleId();
+#endif
         int state = LabSession.State(d.SessionId);
+#if LAB_OBSERVE_SIGN_IN
+        int after = LabSession.ConsoleId();
+#endif
         string end = Bench.Time();
         string message = "Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
                          " state=" + state + ((int)d.Reason == 5 ? " sample=" + start + "/" + end : "");
@@ -152,7 +159,8 @@ class Gauge : ServiceBase
         // Keep the original report time and its replay limits. Attach the
         // earlier times to the same serial write, even for concurrent callbacks.
         message += "\nCallback reason=" + (int)d.Reason + " sid=" + d.SessionId +
-                   " entered=" + entered + " sample=" + start + "/" + end;
+                   " entered=" + entered + " sample=" + start + "/" + end +
+                   " console=" + entryConsole + "/" + before + "/" + after;
 #endif
         Bench.Note(message);
     }
@@ -325,8 +333,8 @@ class Gauge : ServiceBase
     {
         var history = new System.Collections.Generic.List<string>();
         var reading = new System.Text.RegularExpressions.Regex(
-            @"^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} Observe (query_begin|state|query_end)=[0-9]{1,10} pid=[0-9]{1,10}$");
-        for (int i = skipped - 1; i >= 0 && history.Count < 12; i--)
+            @"^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} Observe (session|console_begin|query_begin|state|query_end|console_end)=[0-9]{1,10} pid=[0-9]{1,10}$");
+        for (int i = skipped - 1; i >= 0 && history.Count < 21; i--)
             if (reading.IsMatch(lines[i]))
                 history.Add("Earlier " + lines[i]);
         if (history.Count == 0)
@@ -380,7 +388,7 @@ class Gauge : ServiceBase
         var timer = Stopwatch.StartNew();
         Bench.Note("Gauge ready");
 #if LAB_OBSERVE_SIGN_IN
-        Bench.Note("Gauge observer enabled trace=deferred\nCallback timing=1");
+        Bench.Note("Gauge observer enabled trace=deferred\nCallback timing=2");
         Bench.Note("Gauge input_trace=deferred");
 #endif
         string prev = "";
@@ -396,11 +404,17 @@ class Gauge : ServiceBase
                     string prefix = "Gauge n=" + Bench.Trial() + " sid=" + id + " user=" + LabSession.ConsoleUser(id);
                     string start = Bench.Time();
                     int connection;
+#if LAB_OBSERVE_SIGN_IN
+                    int before = LabSession.ConsoleId();
+#endif
                     int state = LabSession.State(id, out connection);
+#if LAB_OBSERVE_SIGN_IN
+                    int after = LabSession.ConsoleId();
+#endif
                     string end = Bench.Time();
                     string line = prefix + " state=" + state + Apps(id);
 #if LAB_OBSERVE_SIGN_IN
-                    line += " connection=" + connection;
+                    line += " connection=" + connection + " console=" + before + "/" + after;
 #endif
                     if (state == 1 || line != prev || timer.ElapsedMilliseconds > beat)
                     {

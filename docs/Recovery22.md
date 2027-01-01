@@ -2,6 +2,32 @@
 
 **An immediate disconnect did not reliably preserve the session.** Windows signed the user out on one boot and kept the session on another. Waiting for the sign-in script also did not delay every startup program.
 
+## Was the unlocked session attached to the console?
+
+**Yes, at both ends of the query.** On 2027-01-02 we reset a disposable Windows 11 Home 26300.10251 guest after enabling automatic sign-in on every boot. Windows recorded events 41 and 6008. We saw no LSA event 320. The app submitted the sign-in.
+
+The [diagnostic observers](../tests/qemu/Suite.md#check-the-first-sign-in-readings) used the Windows [physical console ID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid). The native observer ran in session 1. Its console readings before and after each query below were also 1.
+
+| Guest time | Observation |
+| --- | --- |
+| 00:31:42.087 to 00:31:42.096 | The native observer reported a locked session before submission. |
+| 00:31:42.277 | The app submitted the sign-in. |
+| 00:31:44.543 | Windows reported session 1 unlocked. The input desktop was Winlogon on both sides of the query. |
+| 00:31:44.738 to 00:31:44.742 | The native observer reported session 1 locked. Both desktop checks still identified Winlogon. |
+| 00:31:44.811 and 00:31:44.821 | The service began handling sign-in and lock notifications respectively. |
+| 00:31:44.825 to 00:31:44.845 | The service checked the sign-in state. It saw a lock. All three console IDs for this callback were 1. |
+| 00:32:16.253 | The observer reported the Default input desktop. The service polls on either side reported session 1 locked and attached. |
+
+The unlocked and locked results were **199 ms apart**. The first service callback began after both readings. The result rules out an observation of a different session at those sample times. It does not tell us how long Windows reported the unlocked state, what appeared on the display or whether an app could receive input. The added measurements can also affect timing.
+
+The first observer report after sign-in showed a maximum loop gap of 203 ms since the observer started. We do not know exactly when that gap occurred. The test ran alongside another VM. The diagnostic image had SHA-256 `6bbbf9097ccb05768571af9914728d3633916bc8db1f4183c7427efb45857c0b`.
+
+The Run and Startup programs both reported a lock in session 1. The pre-input recovery check passed. The stricter check flagged the unlocked reading, overlapping notifications and the later desktop change. We saved the pre-input evidence before the host monitor requested shutdown because a host reading was stale. Two further copies shut down under memory pressure before setup. These runs did not test whether the same programs survived unlock.
+
+### Did the service detect a real console change?
+
+Yes, during shutdown. The service received a [console disconnect notification](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for session 1 at 00:39:39.735. At callback entry and on both sides of the query, Windows returned no attached console. At 00:39:39.945 the service received a connection notification for session 2. All three readings gave 2. This verifies the service measurement during shutdown. We did not change consoles during sign-in.
+
 ## Test setup
 
 On 2026-12-31 we tested diagnostic builds based on `2823701` in QEMU. We used disposable copies of one Windows 11 Home 26300.10251 guest with a local account. We selected **Enable every boot** and then turned off Automatic Restart Sign-On (ARSO) for that account so the app would handle sign-in.
