@@ -247,6 +247,25 @@ The desktop observer recorded unlock at 22:03:32.060. The service entered its un
 
 We checked the third boot separately against the saved pre-input log. The recovery and unlock checks passed for that boot. The initial lock checks failed. We kept both earlier attempts in the capture and did not count the sequence as a passing crash profile.
 
+## What if the session changes after the second approval?
+
+Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.
+
+We tested a [simulated console connection](../tests/qemu/Suite.md) on Windows 11 Home 26300.10251. In this disposable image only, the first helper called its own notification handler after seeing the session marker. The provider waited up to 700 ms for the signal before its final check. We did not switch physical consoles. The image had SHA-256 `752d91a859e30eb74d2d941cbc50159fd0809411d40579d2d2d776f4c7f4c5a7`.
+
+| Guest time | Observation |
+| --- | --- |
+| 22:19:35.034 and 22:19:35.974 | The provider recorded both service approvals. |
+| 22:19:35.976 | The provider requested the Windows lock. |
+| 22:19:35.989 | The first helper recorded the simulated connection. The provider reported successful marker removal in the same millisecond. |
+| 22:19:35.993 | The provider removed the lock request and cancelled at the final check. It reported no submission or expiry. |
+| 22:19:35.997 | The input helper reported releasing input. Both lock helpers finished logging afterwards. |
+| 22:20:53.847 | Windows reported one sign-in after manual password entry. All eight console readings saved before manual input showed no user. |
+
+Explorer started and all 60 signed-in readings over 67 seconds showed an unlocked session. We saw no second lock. This test covers a notification the helper processed in time. Windows can still deliver it after the provider's final check.
+
+**Control pending.** Two attempts to start a fresh copy without the simulation or extra wait encountered host memory limits before installation. Neither tested automatic sign-in. Earlier successful boots used the previous helpers.
+
 ## What these tests cannot show
 
 These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.

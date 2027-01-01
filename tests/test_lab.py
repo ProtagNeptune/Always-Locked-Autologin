@@ -161,6 +161,11 @@ class BootTests(unittest.TestCase):
                                     require_windows_lock=required)["pass"]
 
         self.assertTrue(passes(trace))
+        for role in ("First", "Second"):
+            notice = f" {role} WTS=1 pid=404\n"
+            self.assertFalse(passes(trace + "12:00:00.019" + notice))
+            self.assertFalse(passes(trace + "12:00:00.020" + notice))
+            self.assertTrue(passes(trace + "12:00:00.021" + notice))
         self.assertFalse(passes(trace.replace("native_result_absent", "native_absent")))
         self.assertFalse(passes(trace.replace("Input release_begin", "Old release_begin")))
         removed = trace.replace("native_result_absent=1", "native_cleanup=0")

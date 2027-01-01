@@ -126,7 +126,9 @@ The first approval expires after 15 seconds on the service's stopwatch. This lim
 
 The provider starts a separate 1.8-second timer when it sends the second request. Waiting for the reply and preparing the sign-in share that time. In the [delayed QEMU test](Recovery22.md#when-does-the-second-approval-expire), a 2.3-second pause after the lock request caused the provider to cancel. Manual sign-in still worked. In the normal run the provider logged submission 4 ms after logging approval. That run passed recovery and failed the strict lock check. The timer cannot interrupt an operation or prevent a pause after the last check.
 
-**A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. A notification can arrive after the service decides to approve the second request. Neither check controls what Windows displays after submission.
+After the second approval, either lock helper can still withdraw readiness if it receives a session change before the provider's final check. In a [QEMU test with a simulated connection](Recovery22.md#what-if-the-session-changes-after-the-second-approval), the provider cancelled and returned control to the user. Both helpers were still running when it cancelled.
+
+**A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. Windows can deliver a notification after the final check. Neither the service nor the helpers control what Windows displays after submission.
 
 The [offline tests](../tests/SessionRecoveryTests.cs) simulate notifications during and between checks, a service restart, a console that moves away and back, and a repeated or mismatched second request. They also cover an unlocked or unreadable poll between safe readings and a second request just before or at the deadline. The [paired check tests](#what-happened-with-the-paired-checks) are separate from the earlier guest results.
 

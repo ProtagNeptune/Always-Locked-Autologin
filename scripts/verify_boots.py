@@ -145,6 +145,13 @@ def windows_request(events, required, errors, measures):
         errors.append("missing unique Windows lock submission")
         return
     submit, pid = steps[0]
+    # Lock helpers flush their notifications later. Use the guest timestamps,
+    # even if a notification appears after the password result in the file.
+    for stamp, message in events:
+        if message.startswith(("First WTS=", "Second WTS=")):
+            if not 0 < elapsed(events[submit][0], stamp) < 43_200_000:
+                errors.append("lock helper saw a session change before or at submission")
+                break
     approvals = [i for i, (_, m) in enumerate(events) if m == f"Trial watch_ok=1 pid={pid}"]
     results = [i for i, (_, m) in enumerate(events) if m == f"Trial status=0 pid={pid}"]
     if len(approvals) != 2 or len(results) != 1 or not native:
