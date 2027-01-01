@@ -264,7 +264,35 @@ We tested a [simulated console connection](../tests/qemu/Suite.md) on Windows 11
 
 Explorer started and all 60 signed-in readings over 67 seconds showed an unlocked session. We saw no second lock. This test covers a notification the helper processed in time. Windows can still deliver it after the provider's final check.
 
-**Control pending.** Two attempts to start a fresh copy without the simulation or extra wait encountered host memory limits before installation. Neither tested automatic sign-in. Earlier successful boots used the previous helpers.
+### Did the updated helpers still allow automatic sign-in?
+
+**Yes, on one of nine resets across two disposable guests.** The Run and Startup programs started behind the lock and survived one unlock. The early observer still saw an unlocked session.
+
+We removed the simulation and the extra wait. The diagnostic image had SHA-256 `4905351ccb509f3aced65e55dac86c4aba5ca5ff17028b490e032d2cea83640c`. Two copies hit host memory limits before installation. Neither tested sign-in.
+
+On the next copy, all seven resets stopped before the new helper check. The provider reported no password submission. We signed in manually after resets 2, 3, 4 and 6. All four attempts worked.
+
+| Reset | Where automatic sign-in stopped |
+| --- | --- |
+| 1, 2 and 6 | The boot history query returned error 1722 while Windows Event Log was starting. The host monitor paused the guest for about 31 seconds during reset 2 because of memory pressure. |
+| 3, 4, 5 and 7 | The first service check failed. On reset 7, Windows Recovery first reported insufficient memory for a RAM disk (`0xc0000017`). We selected **Retry** before Windows started. |
+
+The provider records `service_timeout` for several failures, including a refusal. On reset 5, only 212 ms separated the attempt marker and the failed check. The log does not establish that the 3.5-second wait expired.
+
+On a fresh copy, the first reset again stopped at error 1722. Windows reported Event Log running when we checked after the error. We reset again from the sign-in screen without entering a password. Windows recorded events 41 and 6008 with new timestamps. The observer found no LSA event 320. We checked this second reset separately because the first reset did not complete automatic sign-in.
+
+| Guest time on the second reset | Observation |
+| --- | --- |
+| 23:03:50.564 and 23:03:57.711 | The service approved both checks. |
+| 23:03:57.718 | The provider submitted the password. Windows reported success at 23:03:58.381. |
+| 23:03:59.718 and 23:03:59.877 | The early observer sampled an unlocked session, then a locked session. The 159 ms between samples does not measure desktop exposure. |
+| 23:03:59.883 | Both lock helpers recorded sign-in after the provider's final check. |
+| 23:04:00.085 | The input helper reported a lock and released input. |
+| 23:04:00.133 | The service sampled a locked session for both sign-in and lock. Its readings alone missed the earlier unlocked state. |
+| 23:06:15.811 and 23:07:16.204 | The Run and Startup programs each reported a locked session. The Startup program could neither read nor write the password store. |
+| 23:08:02.859 and 23:08:02.902 | After manual input, the service polled an unlocked session and then logged the unlock notification. The timing check was inconclusive. |
+
+The host monitor briefly paused the guest for memory pressure after both programs had started and before manual input. We matched both programs and Explorer by session, process ID and start time across unlock. The startup and recovery checks passed on this boot. The continuous-lock check failed. This was a diagnostic comparison, not a pass of the full suite.
 
 ## What these tests cannot show
 
