@@ -425,12 +425,19 @@ def locked_start(boot, tail=""):
     logons = [(t, m) for t, m in events if m.startswith("Gauge WTS=5 ")]
     logon = re.match(r"Gauge WTS=5 sid=(\d+) user=LabSeat ", logons[0][1]) if len(logons) == 1 else None
     sid = logon[1] if logon else None
+    # Keep one example of each finding. A change of input desktop can occur
+    # well after an unlocked reading, even while the service reports a lock.
+    findings = {}
+
+    def report(reason, stamp=None):
+        findings.setdefault(reason, f"{stamp}: {reason}" if stamp else reason)
+
     # The diagnostic observer can see a transition before the service
     # receives sign-in. Its first reading can precede credential submission.
     for stamp, message in events:
         warning = startup_warning(message, sid)
         if warning:
-            return [f"{stamp}: {warning}"]
+            report(warning, stamp)
     # A batch may arrive after manual input, even after the unlock report.
     # Never use the tail to supply a missing observation. Treat ties and
     # ambiguous clock order conservatively, as for the unlock poll below.
@@ -442,9 +449,9 @@ def locked_start(boot, tail=""):
             continue
         stamp, message = event.groups()
         if message.startswith(v.OBSERVER):
-            return ["sign-in observer header arrived after the pre-input capture"]
+            report("sign-in observer header arrived after the pre-input capture")
         if TRACE_MARKER.match(message):
-            return ["lock helper batch marker arrived after the pre-input capture"]
+            report("lock helper batch marker arrived after the pre-input capture")
         if lock_notice.match(message):
             helper_locks.append(stamp)
         warning = startup_warning(message, sid)
@@ -456,12 +463,12 @@ def locked_start(boot, tail=""):
             if query:
                 stamp = query[1]
         if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
-            return [f"{stamp}: delayed report: {warning}"]
-    errors = deferred_trace_errors(events) + observer_queries(events)
-    if errors:
-        return errors
+            report(f"delayed report: {warning}", stamp)
+    for error in deferred_trace_errors(events) + observer_queries(events):
+        report(error)
     if not logon:
-        return ["missing or ambiguous sign-in observation"]
+        report("missing or ambiguous sign-in observation")
+        return list(findings.values())
     seen_logon = False
     for stamp, message in events:
         if not message.startswith(("Gauge WTS=5 ", "Gauge WTS=7 ", "Gauge n=")):
@@ -473,22 +480,24 @@ def locked_start(boot, tail=""):
         if not seen_logon and " user=LabSeat " not in message:
             continue
         if not re.match(rf"Gauge (?:WTS=[57]|n=1) sid={sid} user=LabSeat ", message):
-            return [f"{stamp}: ambiguous session during startup"]
+            report("ambiguous session during startup", stamp)
+            continue
         readings = re.findall(r" state=(\S+)", message)
         if readings != ["0"]:
             state = "unlocked" if "1" in readings else "unknown"
-            return [f"{stamp}: {state} session during startup"]
+            report(f"{state} session during startup", stamp)
     # An observer can report a locked sign-in after the helper already saw
     # the lock. Compare guest timestamps, since trace batches arrive late.
     reported, detail = logons[0]
     query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", detail)
     if " sample=" in detail and (not query or v.elapsed(query[1], query[2]) > v.elapsed(query[1], reported)
                                  or v.elapsed(query[1], reported) >= 3_600_000):
-        return ["inconsistent sign-in sample timing"]
-    observed = query[2] if query else reported
-    if any(v.elapsed(stamp, observed) < 3_600_000 for stamp in helper_locks):
-        return ["sign-in observation may already reflect a helper lock notification"]
-    return []
+        report("inconsistent sign-in sample timing")
+    else:
+        observed = query[2] if query else reported
+        if any(v.elapsed(stamp, observed) < 3_600_000 for stamp in helper_locks):
+            report("sign-in observation may already reflect a helper lock notification")
+    return list(findings.values())
 
 
 def explorer_processes(records, state, *, after_unlock=None):

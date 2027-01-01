@@ -17,6 +17,8 @@ Windows controls the switch from the sign-in desktop to the user's desktop. Micr
 
 The [Windows restart policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowslogon) covers eligible planned boots. Its **Always Enabled** option concerns BitLocker requirements. It does not document a way to prepare a sign-in after an unexpected loss of power.
 
+The [machine inactivity limit](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/interactive-logon-machine-inactivity-limit) cannot protect the start of sign-in. Windows measures inactivity in an existing session. A positive timeout leaves time before the lock, and zero disables the policy.
+
 ### Would a separate desktop keep startup apps hidden?
 
 Windows can [assign a thread to a desktop](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop). That choice affects where the thread creates its windows. A task launched independently can still use the default desktop. Moving the shell to a separate desktop would leave that task outside the app's control.
@@ -128,7 +130,9 @@ The provider starts a separate 1.8-second timer when it sends the second request
 
 After the second approval, either lock helper can still withdraw readiness if it receives a session change before the provider's final check. In a [QEMU test with a simulated connection](Recovery22.md#what-if-the-session-changes-after-the-second-approval), the provider cancelled and returned control to the user. Both helpers were still running when it cancelled.
 
-In the [comparison without the simulation](Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight of nine resets stopped before that check. On the remaining reset, the early observer sampled an unlocked session 165 ms before either helper recorded sign-in. Both helpers recorded the notification after submission. The service saw a locked session by the time it sampled sign-in. Withdrawing on notification could no longer prevent the earlier unlocked state.
+In the [comparison without the simulation](Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight of nine resets stopped before that check. On the remaining reset, the early observer sampled an unlocked session 165 ms before either helper recorded sign-in. A service poll also reported an unlocked session. Both helpers recorded the notification after submission. By the time the service handled the sign-in notification it saw a lock. Withdrawing on notification could no longer prevent the earlier unlocked state.
+
+The [replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now keeps separate findings for session state and the input desktop. We rechecked nine saved automatic sign-ins from different diagnostic builds. These were nine boots that reached sign-in, a different set from the nine resets above. All nine included an unlocked reading. Six also recorded the Default input desktop before manual input. These selected captures cannot establish a failure rate or show which windows appeared. Future display and input checks must cover the interval after the first lock notification through manual unlock.
 
 **A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. Windows can deliver a notification after the final check. Neither the service nor the helpers control what Windows displays after submission.
 

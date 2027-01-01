@@ -42,6 +42,8 @@ When checking a successful fallback sign-in, the verifier rejects a recorded can
 
 ### Check the first sign-in readings
 
+With `--require-locked-start`, the replay reports one example of each distinct startup warning per boot. Check the guest timestamps because it groups findings by check. A delayed report can describe an earlier event. For example, [one reset](../../docs/Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in) produced both an unlocked reading and a later change to the Default input desktop while the service reported a lock.
+
 For an independent view of the handoff, build a separate QEMU image with the optional observer. Use a new image path outside the checkout.
 
 ```powershell

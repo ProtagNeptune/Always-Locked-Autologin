@@ -311,6 +311,41 @@ class SuiteTests(unittest.TestCase):
             with self.subTest(records=records):
                 self.assertTrue(suite.locked_start(records + logon))
 
+    def test_report_independent_startup_findings_once(self):
+        boot = """12:00:00.800 Observe state=1 pid=17
+12:00:00.959 Observe state=0 pid=17
+12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0
+12:00:33.000 Observe desktop=1 pid=17
+12:00:34.000 Observe sample=10 pid=17
+12:00:35.000 Gauge n=1 sid=1 user=LabSeat state=0 connection=0
+12:00:37.000 Observe sample=10 pid=17
+12:00:40.000 Observe desktop=0 pid=17
+"""
+        expected = [
+            "12:00:00.800: desktop observer sampled an unlocked session during startup",
+            "12:00:33.000: Default input desktop during startup",
+            "12:00:34.000: observer sample did not confirm both Winlogon and a locked session",
+        ]
+        self.assertEqual(suite.locked_start(boot), expected)
+        tail = """12:00:41.000 Observe WTS=8 pid=17
+12:00:39.000 First WTS=15 pid=22
+12:00:39.001 First WTS=15 pid=22
+"""
+        self.assertEqual(suite.locked_start(boot, tail), expected + [
+            "12:00:39.000: delayed report: First recorded a desktop switch notification during startup",
+        ])
+
+    def test_service_reading_and_partial_query_survive_other_warnings(self):
+        boot = """12:00:00.800 Observe query_begin=1 pid=17
+12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=1
+12:00:02.000 Gauge n=1 sid=1 user=LabSeat state=1 connection=0
+"""
+        self.assertEqual(suite.locked_start(boot), [
+            "12:00:00.800: Default input desktop during startup",
+            "incomplete desktop observer query",
+            "12:00:01.000: unlocked session during startup",
+        ])
+
     def test_locked_session_report_does_not_override_desktop_observations(self):
         logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
         state = "12:00:00.800 Observe state={} pid=17\n"
