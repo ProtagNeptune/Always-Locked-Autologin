@@ -49,6 +49,25 @@ The [Crash test](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) chec
 
 In [four earlier QEMU resets](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), the service found the signed-in account active and unlocked before either helper recorded sign-in. The difference was 26 to 46 ms. This measures the time between observations. It does not show how long the desktop was accessible.
 
+## Windows 11 Home reset tests on 2027-01-01
+
+We used fresh copies of the Windows 11 Home 26300.10251 guest. We kept Windows restart sign-in enabled, selected **Enable every boot** and reset QEMU without asking Windows to shut down. Each test used a local account and a diagnostic build. We checked the boot history and saved the log before any manual input.
+
+**Early refusal.** On the first attempt at `7d9db1b`, the service reported an event log error when it checked the last boot. The observer could read the new boot and unexpected shutdown events later. The app left the console empty. This run did not reach the lock helpers.
+
+**A helper stopped working but stayed alive.** We repeated the test at `2ee138f`, which also updates the version shown in the window. In the lab copy only, we made the first helper leave its loop after the Windows lock request and kept its process alive. We made the provider wait for that signal so we could test its final check.
+
+The app cancelled before submitting the password. The input helper reported releasing input 2 ms later. The first helper was still running 762 ms after cancellation. Windows accepted one manual sign-in. Both the Run and Startup programs started in that session. We saw no second lock before shutdown.
+
+**Automatic recovery failed on both control runs.** We tested the same build at `2ee138f` twice without the simulated helper failure or the extra wait. Both resets produced new boot and unexpected shutdown records. Both times the service reported `last_boot_failed reason=event_log_error` and declined automatic sign-in. The observer read the new records later. Neither run showed password submission, input blocking, sign-in or startup programs. On the last run we dismissed the lock screen and confirmed that Windows asked for a password.
+
+This error comes from the first [boot history query](../src/managed/Compatibility.cs). We do not know why the query threw an exception. Reading the records later cannot establish what was available when the service started. The verifier rejected both runs as automatic recovery tests.
+
+### Earlier captures checked again
+
+- **Policy pause.** In an earlier [policy test](../tests/qemu/README.md#account-lock-policy), the service paused fallback and the test removed the policy before a reset. The replay confirmed a new crash, a paused installation and an empty console until manual sign-in. Both programs started afterwards. Removal restored the original settings.
+- **Startup programs.** In a separate earlier reset, the two original programs survived unlock. The stricter replay found an unlocked desktop observation during sign-in. The log also listed the lock before sign-in and left the unlock timing uncertain. We could verify process continuity from the saved captures, but we could not count this as a passing end-to-end run.
+
 ## What these tests cannot show
 
 We ran each case once or twice. These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.
