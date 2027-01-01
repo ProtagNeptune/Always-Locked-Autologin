@@ -6,3 +6,11 @@ static BOOL withinCheckWindow(ULONGLONG start, ULONGLONG now, DWORD timeout)
 {
     return start != 0 && now >= start && now - start < timeout;
 }
+
+// All stop signals and process exits must be absent. Readiness is a
+// positive signal. A failed wait cannot satisfy either condition.
+static BOOL handoffReady(DWORD session, DWORD console, DWORD stop, DWORD ready)
+{
+    return session && session != 0xffffffffu && session == console &&
+           stop == WAIT_TIMEOUT && ready == WAIT_OBJECT_0;
+}

@@ -540,6 +540,10 @@ Yes, while it still controls the submission. In the [second expiry test](Recover
 
 The marker is useful for timing a test. It can appear on a cancelled attempt, so any test of a stall after submission also needs the provider's submission record. The first two boots refused automatic sign-in after a boot history error. The third needed a retry in Windows Recovery. This test cannot establish unattended recovery after a crash.
 
+The provider also [checks for withdrawal after creating the marker](Recovery22.md#what-if-a-helper-withdraws-while-the-provider-marks-the-session). It compares the console ID, checks the original process handles and the lock helpers' stop signal, then checks the input helper's readiness and the deadline. None of the waits for those handles blocks. This catches a helper that has already withdrawn. The checks are separate and do not reserve the console or control what Windows does after submission.
+
+In the withdrawal test the provider cancelled 220 ms after logging the second approval. The deadline had not expired. In [both control boots](Recovery22.md#did-the-extra-check-still-allow-normal-recovery), the apps survived unlock and the strict lock check failed. On the unexpected reset the observer sampled an unlocked session 255 ms before the first lock helper received the sign-in notification. The service saw a locked session at notification time. An earlier notification to the helpers alone would still leave us without a guarantee from Windows.
+
 ### Pending QEMU checks
 
 | Test | Required evidence |

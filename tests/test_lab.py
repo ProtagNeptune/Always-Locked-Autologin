@@ -105,7 +105,8 @@ class BootTests(unittest.TestCase):
         for failure in ("watch_unconfirmed=1", "input_unconfirmed=1",
                         "helper_stopped=0", "helper_stopped=2", "helper_wait_error=6",
                         "lock_helper_unavailable=0", "lock_helper_unavailable=4294967295",
-                        "console_unconfirmed=1", "request_unconfirmed=1", "approval_expired=1", "cancelled=1"):
+                        "console_unconfirmed=1", "request_unconfirmed=1", "handoff_unconfirmed=1",
+                        "approval_expired=1", "cancelled=1"):
             with self.subTest(failure=failure):
                 # The provider can flush a pre-submission event after the lock report.
                 trace = RECURRING + f"12:00:00.018 Trial {failure} pid=401\n"
