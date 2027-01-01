@@ -31,7 +31,9 @@ If you see **Check Windows lock settings**, the app cannot confirm that your acc
 
 **Windows can still sign you in after a prepared restart.** Choose **Disable** to turn off both methods and remove the saved password. The service can miss a policy change when your profile is unloaded. Even when all checks pass, Windows can unlock the session during sign-in.
 
-In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. Removing the value left the app paused. **Disable** and **Uninstall** both worked.
+In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. The pause survived removal of the value and an unexpected restart. **Disable** and **Uninstall** both worked.
+
+The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
 
 ## How do I update the app?
 

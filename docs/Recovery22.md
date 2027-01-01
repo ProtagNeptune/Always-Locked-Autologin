@@ -39,6 +39,16 @@ On the second attempt, we paused the script for 20 seconds after Windows locked 
 
 Windows reported the unlock 349 ms after that reading. The script recognised the unlock and let startup continue at 367 ms. All three programs ran in the original session. We observed no second lock or sign-out for the next 62 seconds. This test measured how the script handled the unlock. It did not measure how quickly someone could type a password.
 
+## Lock helpers and crash recovery
+
+The two lock helpers now keep up to 64 events each in memory while they try to lock Windows. A slow log write can no longer delay the next attempt inside that loop. Each helper records the time of each event and writes the events after the loop ends.
+
+Either helper can signal that it has stopped while its process is still running. The provider creates a new signal for each attempt. It cancels if the signal already exists, a helper sets it before a check, or the check fails. It also checks the original process handles. These checks cannot detect every hang or prevent a failure after the last check.
+
+The [Crash test](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) checks whether an unexpected reset led to automatic sign-in. The [extra replay checks](../tests/qemu/Suite.md#check-the-first-sign-in-readings) compare the first lock readings and track both startup programs through unlock. A crash can lose buffered events. Incomplete batches leave the evidence inconclusive.
+
+In [four earlier QEMU resets](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), the service found the signed-in account active and unlocked before either helper recorded sign-in. The difference was 26 to 46 ms. This measures the time between observations. It does not show how long the desktop was accessible.
+
 ## What these tests cannot show
 
 We ran each case once or twice. These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.

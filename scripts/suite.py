@@ -11,12 +11,12 @@ import verify_boots as v
 
 
 FIRMWARE = re.compile(r"BdsDxe: starting Boot[^\n]*Windows Boot Manager[^\n]*")
-PROFILES = ("quick", "standard", "full")
+PROFILES = ("quick", "crash", "standard", "full")
 # These need separate observations. Never award a pass from normal boot traces.
 REVIEWS = ("timeout310", "provider-exit", "both-helpers", "safe-mode",
            "major-change", "between-logon-and-lock")
 # The next controller action asks for an unlock or a manual sign-in.
-CHECKPOINTS = {"reset-trial", "native", "reset", "cold", "hybrid", "rejection",
+CHECKPOINTS = {"reset-trial", "reset-recurring", "native", "reset", "cold", "hybrid", "rejection",
                "pause95", "pause125", "pause240"}
 # A manual unlock can take effect before Windows delivers the notification.
 # Only consider this tolerance after an independently verified checkpoint.
@@ -27,6 +27,8 @@ def plan(profile):
     """Fixed actions only. The controller never executes text from the guest."""
     if profile == "quick":
         return ["ownerreset", "reset-trial", "unlock-trial"]
+    if profile == "crash":
+        return ["ownercrash", "reset-recurring", "unlock-recurring"]
     steps = ["owneralways", "native", "owneroff", "reset", "ownerpower",
              "cold", "ownerhybrid", "hybrid", "ownerchange", "rejection", "ownerrecover"]
     for seconds in ((125,) if profile == "standard" else (95, 125, 240)):
@@ -152,12 +154,45 @@ def rejection(boot, recovered):
     return errors
 
 
+def recurring_reset(setup, boot=None):
+    """Verify recurring setup and, when available, the first unplanned boot."""
+    errors = []
+    before = re.findall(r"QA ARSO baseline=(\d+) policy=\[0?\]", setup)
+    if len(before) != 1 or setup.count("QA ARSO baseline=") != 1:
+        errors.append("missing or ambiguous restart sign-in baseline")
+    origin = re.findall(r"QA Recurring baseline=[1-9]\d* ticks=([1-9]\d*)\b", setup)
+    if len(origin) != 1 or setup.count("QA Recurring baseline=") != 1:
+        errors.append("missing or ambiguous recurring setup")
+    if boot is None or errors:
+        return errors
+
+    events = [m[2] for line in boot.splitlines() if (m := v.EVENT.match(line))]
+    if events.count("Gauge observer enabled") != 1:
+        errors.append("missing or repeated sign-in observer")
+    if not v.fresh_reset(setup, boot):
+        errors.append("missing fresh unexpected shutdown record")
+    after = re.findall(r"Gauge LSA320 (?:record=([1-9]\d*) |absent\b)", boot)
+    if boot.count("Gauge LSA320 ") != 1 or after != [before[0] if before[0] != "0" else ""]:
+        errors.append("unexpected or unknown Windows preparation")
+    starts = re.findall(r"Boot event=27 record=([1-9]\d*) when=\S+ type=0\b", boot)
+    approvals = re.findall(r"Gauge recurring=allowed boot=([1-9]\d*) ticks=([1-9]\d*)\b", boot)
+    if (len(starts) != 1 or boot.count("Boot event=27 ") != 1 or
+            len(approvals) != 1 or boot.count("Gauge recurring=") != 1 or
+            approvals[0][0] != starts[0] or int(approvals[0][1]) <= int(origin[0])):
+        errors.append("missing recurring approval for a later full boot")
+    if re.findall(r"Gauge boot_marker=(\S+)", boot) != ["unattributed"]:
+        errors.append("missing attempt marker or boot history refusal")
+    return errors
+
+
 def check_main(text, step, review_lead=None):
     """Recheck the prefix, including completed boots, on every transition."""
     starts = list(FIRMWARE.finditer(text))
     boots = FIRMWARE.split(text)[1:]
     quick = step in plan("quick")
+    crash = step in plan("crash")
     counts = dict(ownerreset=1, **{"reset-trial": 2, "unlock-trial": 2},
+                  ownercrash=1, **{"reset-recurring": 2, "unlock-recurring": 2},
                   owneralways=1, native=2, owneroff=3, reset=4, ownerpower=4,
                   cold=5, ownerhybrid=5, hybrid=6, ownerchange=6, rejection=7, ownerrecover=7)
     # Setup requests its own restart. The operator may return after the
@@ -170,13 +205,18 @@ def check_main(text, step, review_lead=None):
     setup = boots[0]
     for token in ("wrong password left the original settings intact",
                   "account ARSO on, machine policy unchanged",
-                  "ownerreset ready" if quick else "owneralways ready"):
+                  "ownerreset ready" if quick else "ownercrash ready" if crash else "owneralways ready"):
         if "QA PASS " + token not in setup:
             errors.append("missing setup evidence: " + token)
-    if quick and v.reset_history(setup) is None:
+    if (quick or crash) and v.reset_history(setup) is None:
         errors.append("missing pre-reset crash history")
+    if crash:
+        errors.extend(recurring_reset(setup, boots[1] if len(boots) == 2 else None))
     if len(boots) == 1:
         return errors
+    if crash:
+        return errors + locked(boots[1], unlock=step == "unlock-recurring",
+                               label="reset-recurring", review_lead=review_lead)
     if quick:
         report = v.analyse_fallback(text, require_windows_lock=True)
         return errors + locked(boots[1], trial_report=report, unlock=step == "unlock-trial",
@@ -224,13 +264,243 @@ def checkpoint_prefix(path, data):
     return prefix
 
 
-def check(folder, step, *, record=False, replay=False, leads=None):
+def observer_queries(events):
+    """Validate diagnostic query boundaries in observer write order."""
+    records = [(stamp, message) for stamp, message in events
+               if message.startswith(("Observe query_", "Observe state="))]
+    if any(message == "Gauge observer enabled" for _, message in events):
+        submit = next((stamp for stamp, message in events if message.startswith("Trial submitted=1 ")), None)
+        if submit and (len(records) < 3 or not records[2][1].startswith("Observe query_end=")
+                       or not 0 < v.elapsed(records[2][0], submit) < 3_600_000):
+            return ["missing complete desktop observer query before submission"]
+    if not any(message.startswith("Observe query_") for _, message in records):
+        return []  # Older diagnostic logs only reported state changes.
+    pid = None
+    for i, (stamp, message) in enumerate(records):
+        label = ("query_begin", "state", "query_end")[i % 3]
+        match = re.fullmatch(rf"Observe {label}=(\d+) pid=(\d+)", message)
+        if not match or (pid is not None and match[2] != pid):
+            return [f"{stamp}: inconsistent desktop observer query"]
+        pid = match[2]
+        if i and v.elapsed(records[i - 1][0], stamp) >= 3_600_000:
+            return [f"{stamp}: inconsistent desktop observer timing"]
+        if label == "query_end" and stamp != records[i - 1][0]:
+            return [f"{stamp}: inconsistent desktop observer timing"]
+    return ["incomplete desktop observer query"] if len(records) % 3 else []
+
+
+def startup_warning(message, sid):
+    """Return contrary evidence only. A silent helper cannot confirm protection."""
+    if sid and re.match(rf"Gauge n=\d+ sid={sid} ", message):
+        # Gauge reads the user first. Windows can attach the account before
+        # the state query, even if the earlier name lookup found no user.
+        connections = re.findall(r" connection=(\S+)", message)
+        if " user=LabSeat " in message:
+            if connections and connections != ["0"]:
+                return "service could not confirm an active console session"
+        elif "0" in connections or "1" in re.findall(r" state=(\S+)", message):
+            return "ambiguous account on an active or unlocked console"
+    if message.startswith(("FOLLOW ", "T3-WINDOW ")) and not re.match(r"\S+ state=0 ", message):
+        return "startup program could not confirm a locked session"
+    notice = re.match(r"(First|Second|Input|Observe|Gauge|Watch) WTS=(15|8)\b", message)
+    if notice:
+        # Service callbacks can refer to other sessions. Native helpers
+        # subscribe only to their own session and check its ID on receipt.
+        session = re.match(r"(?:Gauge|Watch) WTS=\d+ sid=(\d+) ", message)
+        if session and sid and session[1] != sid:
+            return None
+        reason = "a desktop switch notification" if notice[2] == "15" else "an unlock notification"
+        return f"{notice[1]} recorded {reason} during startup"
+    if message.startswith("Observe state="):
+        if re.fullmatch(r"Observe state=1 pid=\d+", message):
+            return "desktop observer sampled an unlocked session during startup"
+        if not re.fullmatch(r"Observe state=0 pid=\d+", message):
+            return "desktop observer could not confirm the lock"
+    # Helper.c encodes each heartbeat as desktop * 10 + last session flag.
+    # A heartbeat can survive when the individual transition record is missing.
+    if message.startswith("Observe sample=") and not re.fullmatch(r"Observe sample=0 pid=\d+", message):
+        return "observer sample did not confirm both Winlogon and a locked session"
+    if message.startswith(("First desk=", "Second desk=", "Observe desktop=", "Observe query_")):
+        match = re.fullmatch(r"\w+ (?:desk|desktop|query_begin|query_end)=(\d+) pid=\d+", message)
+        if not match or match[1] != "0":
+            desk = "Default" if match and match[1] == "1" else "unconfirmed"
+            return f"{desk} input desktop during startup"
+    return None
+
+
+TRACE_MARKER = re.compile(r"(First|Second) (defer|flushed|overflow)=")
+
+
+def deferred_trace_errors(events):
+    """A missing batch could hide a desktop switch. Older helpers logged live."""
+    if not any(TRACE_MARKER.match(m) for _, m in events):
+        return []
+    errors = []
+    for role in ("First", "Second"):
+        rows = [m for _, m in events if m.startswith(role + " ")]
+        ready = [match[1] for row in rows if (match := re.fullmatch(rf"{role} ready=1 pid=(\d+)", row))]
+        if len(ready) != 1:
+            errors.append(f"{role}: missing or ambiguous deferred trace owner")
+            continue
+        pid = ready[0]
+        batch = [row for row in rows if not row.startswith(role + " finalgap=")]
+        count = len(batch) - 3
+        if (not 0 <= count <= 64 or batch[:2] != [f"{role} defer=1 pid={pid}", f"{role} ready=1 pid={pid}"]
+                or batch[-1] != f"{role} flushed={count} pid={pid}"
+                or any(not re.fullmatch(rf"{role} (WTS|desk|request|standby|manual_sid)=\d+ pid={pid}", row)
+                       for row in batch[2:-1])):
+            errors.append(f"{role}: incomplete deferred lock trace")
+    return errors
+
+
+def locked_start(boot, tail=""):
+    """Check observations in one pre-input capture. Never infer a continuous lock."""
+    events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
+    logons = [(t, m) for t, m in events if m.startswith("Gauge WTS=5 ")]
+    logon = re.match(r"Gauge WTS=5 sid=(\d+) user=LabSeat ", logons[0][1]) if len(logons) == 1 else None
+    sid = logon[1] if logon else None
+    # The diagnostic observer can see a transition before the service
+    # receives sign-in. Its first reading can precede credential submission.
+    for stamp, message in events:
+        warning = startup_warning(message, sid)
+        if warning:
+            return [f"{stamp}: {warning}"]
+    # A batch may arrive after manual input, even after the unlock report.
+    # Never use the tail to supply a missing observation. Treat ties and
+    # ambiguous clock order conservatively, as for the unlock poll below.
+    lock_notice = re.compile(r"(?:Input|First|Second|Observe) WTS=7 ")
+    helper_locks = [stamp for stamp, message in events if lock_notice.match(message)]
+    for line in tail.splitlines():
+        event = v.EVENT.match(line)
+        if not event:
+            continue
+        stamp, message = event.groups()
+        if TRACE_MARKER.match(message):
+            return ["lock helper batch marker arrived after the pre-input capture"]
+        if lock_notice.match(message):
+            helper_locks.append(stamp)
+        warning = startup_warning(message, sid)
+        if (sid and re.match(rf"Gauge (?:n=1|WTS=[57]) sid={sid} user=LabSeat ", message)
+                and re.findall(r" state=(\S+)", message) != ["0"]):
+            warning = "service could not confirm a locked session"
+        if warning and message.startswith(("Gauge n=", "Gauge WTS=5 ", "Gauge WTS=7 ")):
+            query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
+            if query:
+                stamp = query[1]
+        if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
+            return [f"{stamp}: delayed report: {warning}"]
+    errors = deferred_trace_errors(events) + observer_queries(events)
+    if errors:
+        return errors
+    if not logon:
+        return ["missing or ambiguous sign-in observation"]
+    seen_logon = False
+    for stamp, message in events:
+        if not message.startswith(("Gauge WTS=5 ", "Gauge WTS=7 ", "Gauge n=")):
+            continue
+        if message.startswith("Gauge WTS=5 "):
+            seen_logon = True
+        # A lock notification can precede logon. Ignore empty consoles during
+        # boot, but never discard a reading already attributed to the account.
+        if not seen_logon and " user=LabSeat " not in message:
+            continue
+        if not re.match(rf"Gauge (?:WTS=[57]|n=1) sid={sid} user=LabSeat ", message):
+            return [f"{stamp}: ambiguous session during startup"]
+        readings = re.findall(r" state=(\S+)", message)
+        if readings != ["0"]:
+            state = "unlocked" if "1" in readings else "unknown"
+            return [f"{stamp}: {state} session during startup"]
+    # An observer can report a locked sign-in after the helper already saw
+    # the lock. Compare guest timestamps, since trace batches arrive late.
+    reported, detail = logons[0]
+    query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", detail)
+    if " sample=" in detail and (not query or v.elapsed(query[1], query[2]) > v.elapsed(query[1], reported)
+                                 or v.elapsed(query[1], reported) >= 3_600_000):
+        return ["inconsistent sign-in sample timing"]
+    observed = query[2] if query else reported
+    if any(v.elapsed(stamp, observed) < 3_600_000 for stamp in helper_locks):
+        return ["sign-in observation may already reflect a helper lock notification"]
+    return []
+
+
+def explorer_processes(records, state, *, after_unlock=None):
+    """Return observed session, PID and creation time, optionally for fresh polls only."""
+    seen = set()
+    for stamp, message in records:
+        poll = re.match(rf"Gauge n=1 sid=(\d+) user=LabSeat state={state} ", message)
+        if not poll:
+            continue
+        if after_unlock:
+            sample = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
+            if not sample:
+                continue
+            start = v.elapsed(after_unlock, sample[1])
+            end = v.elapsed(after_unlock, sample[2])
+            if not 0 < start <= end <= v.elapsed(after_unlock, stamp) < 43_200_000:
+                continue
+        for identity in re.findall(rf" explorer=([1-9]\d*@{v.CLOCK})(?= |$)", message):
+            seen.add((poll[1], identity))
+    return seen
+
+
+def check_startup_apps(boot, tail):
+    """Match the two locked launches to their last reports at manual unlock."""
+    before = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
+    after = [m.groups() for line in tail.splitlines() if (m := v.EVENT.match(line))]
+    locked_shell = explorer_processes(before, 0)
+    if len(locked_shell) != 1:
+        return ["missing or ambiguous locked Explorer identity"]
+    sid, _ = next(iter(locked_shell))
+    # Later shutdown can log off the account on the same boot.
+    end = next((i for i, (_, m) in enumerate(after) if m.startswith(f"Gauge WTS=6 sid={sid} ")), len(after))
+    after = after[:end]
+    unlocks = [t for t, m in after if m == f"Gauge WTS=8 sid={sid} user=LabSeat state=1"]
+    if len(unlocks) != 1 or any(m.startswith("Gauge WTS=5 ") for _, m in after):
+        return ["expected one unlock and no new sign-in for startup programs"]
+    # Require a fresh poll, not a buffered one printed after the notification.
+    if (explorer_processes(after, 1) != locked_shell or
+            explorer_processes(after, 1, after_unlock=unlocks[0]) != locked_shell):
+        return ["could not confirm the same Explorer process at unlock"]
+
+    # The probes exit after reporting the transition. A PID alone can be reused.
+    launches = {}
+    returned = set()
+    for pre_input, records in ((True, before), (False, after)):
+        for stamp, message in records:
+            if not message.startswith(("RUN ", "STARTUP ", "FOLLOW ")):
+                continue
+            match = re.match(rf"(RUN|STARTUP|FOLLOW) state=([01]) pid=([1-9]\d*) "
+                             rf"app=(RUN|STARTUP) sid={sid} born=([1-9]\d*)(?: |$)", message)
+            if not match:
+                return [f"{stamp}: invalid startup program state or identity"]
+            kind, state, pid, app, born = match.groups()
+            if kind != "FOLLOW":
+                if not pre_input or state != "0" or kind != app or app in launches:
+                    return [f"{stamp}: unexpected {kind} launch"]
+                launches[app] = (pid, born)
+                continue
+            if launches.get(app) != (pid, born) or app in returned:
+                return [f"{stamp}: unexpected {app} process at follow-up"]
+            if state == "1":
+                # The app can observe the unlock before the service callback.
+                # A delayed pre-input report cannot count as a manual unlock.
+                lead = v.elapsed(stamp, unlocks[0])
+                if (pre_input or MAX_UNLOCK_LEAD_MS < lead <= 43_200_000 or
+                        any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in before)):
+                    return [f"{stamp}: inconclusive {app} unlock timing"]
+                returned.add(app)
+    if len({pid for pid, _ in launches.values()}) != 2:
+        return ["expected two distinct startup programs while locked"]
+    return [f"missing {app} follow-up at unlock" for app in ("RUN", "STARTUP") if app not in returned]
+
+
+def check(folder, step, *, record=False, replay=False, leads=None, require_locked_start=False):
     freeze = re.fullmatch(r"(pause|unlock)(\d+)", step)
     stem = "pause" + freeze[2] if freeze else "main"
     path = folder / (stem + ".log")
     if not path.is_file():
         return ["waiting for " + path.name]
-    data = path.read_bytes()
+    capture = data = path.read_bytes()
     checkpoint = folder / (step + ".checkpoint")
     if replay and step in CHECKPOINTS:
         try:
@@ -268,6 +538,15 @@ def check(folder, step, *, record=False, replay=False, leads=None):
                         label=stem, review_lead=review_lead)
     else:
         errors = check_main(text, step, review_lead)
+    if require_locked_start and replay and step in CHECKPOINTS and step != "rejection" and not errors:
+        # Inspect the exact saved prefix, before manual input was requested.
+        # The ARSO-off boot ends in a reset without an unlock or its own checkpoint.
+        boots = FIRMWARE.split(text)[1:]
+        if step == "reset":
+            errors.extend("off: " + error for error in locked_start(boots[-2]))
+        tail = FIRMWARE.split(capture[len(data):].decode("utf-8", errors="replace"), maxsplit=1)[0]
+        errors.extend(locked_start(boots[-1], tail))
+        errors.extend(check_startup_apps(boots[-1], tail))
     if record and step in CHECKPOINTS and not errors:
         try:
             with checkpoint.open("xb") as out:
@@ -283,7 +562,11 @@ def main():
     parser.add_argument("folder", nargs="?", type=Path, help="Omit for a dry run")
     parser.add_argument("--step", help="Return the outstanding evidence for a live step as JSON")
     parser.add_argument("--record", action="store_true", help="Save a successful pre-input checkpoint")
+    parser.add_argument("--require-locked-start", action="store_true",
+                        help="Replay only. Check early lock readings and startup program identity at unlock")
     args = parser.parse_args()
+    if args.require_locked_start and (not args.folder or args.step or args.record):
+        parser.error("--require-locked-start needs a completed capture folder and no live options")
     steps = plan(args.profile)
     reviews = REVIEWS if args.profile == "full" else ()
     if args.step:
@@ -299,9 +582,13 @@ def main():
     # Always replay the final evidence. A live checkpoint may have missed late events.
     final = [s for s in steps if s in CHECKPOINTS or s.startswith("unlock") or s == "ownerrecover"]
     leads = {}
-    errors = [f"{s}: {error}" for s in final for error in check(args.folder, s, replay=True, leads=leads)]
-    print(json.dumps(dict(automated_checks="failed" if errors else "passed",
-                          errors=errors, unlock_lead_ms=leads, separate_reviews=reviews), indent=2))
+    errors = [f"{s}: {error}" for s in final for error in check(
+        args.folder, s, replay=True, leads=leads, require_locked_start=args.require_locked_start)]
+    report = dict(automated_checks="failed" if errors else "passed",
+                  errors=errors, unlock_lead_ms=leads, separate_reviews=reviews)
+    if args.require_locked_start:
+        report["scope"] = "Lock readings and startup programs at unlock. Continuous locking is not established."
+    print(json.dumps(report, indent=2))
     return int(bool(errors))
 
 

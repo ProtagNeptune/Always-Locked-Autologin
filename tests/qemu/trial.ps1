@@ -5,6 +5,7 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'once','spent','broken','safechange','damagedsafe','solo','profile','personal',
                     'ownerprep','owner','ownerremove','ownersafe','ownerverify',
                     'ownerplan','ownermenu','ownerreset','ownercrash','ownerplain','ownerpolicy','ownerlockcheck',
+                    'ownerlockreset','ownerlockrecover',
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend','ownerchange','ownerrecover',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
@@ -34,7 +35,7 @@ $cls='{9A4F6C37-4699-4D70-8215-6F5097CD3F2A}'
 $testName=if ($renamed) { $expectedAdmin } else { 'TestDesk' }
 $config='HKLM:\SOFTWARE\HomeRecoveryLab'
 $enrolling=$Case -in 'owner','ownerplan','ownermenu','ownerreset','ownerplain','ownerpolicy','owneralways',
-                     'ownerlogoff','ownerlogon','ownerarsopause','ownercrash','ownerlockcheck'
+                     'ownerlogoff','ownerlogon','ownerarsopause','ownercrash','ownerlockcheck','ownerlockreset'
 $historyLog='Microsoft-Windows-LSA/Operational'
 $preference='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\UserARSO\' +
             [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -127,6 +128,12 @@ function Test-LockPolicyConflict([bool]$installed) {
                 $key.DeleteValue($name)
                 Pump 1800
                 Require ((Test-Path "$dir\paused") -and !(Test-Path "$dir\armed")) 'Policy removal rearmed fallback'
+                if ($Case -eq 'ownerlockreset') {
+                    $key.Flush()
+                    Require ($key.GetValueNames() -notcontains $name) 'Policy still present'
+                    Report 'PASS policy removed while fallback stayed paused'
+                    return
+                }
                 $key.SetValue($name,'0',[Microsoft.Win32.RegistryValueKind]::String)
                 Press disable
                 Require (!(Test-Path $vault) -and !(Test-Path "$dir\armed") -and
@@ -542,7 +549,7 @@ try {
         $original=[IO.File]::ReadAllText("$probe\baseline.json") | ConvertFrom-Json
         Require ((Get-WinEvent -ListLog $historyLog).IsEnabled -eq $original.lsa) 'Opening setup changed the log'
         if (!$original.lsa) { Require ($ui['help'].Text -like '*LSA event log*') 'Missing log notice' }
-        if ($Case -eq 'ownerlockcheck') {
+        if ($Case -in 'ownerlockcheck','ownerlockreset') {
             Test-LockPolicyConflict $false
             $form.Dispose()
             $form=[Activator]::CreateInstance($assembly.GetType('Manager'),$true)
@@ -551,7 +558,7 @@ try {
             Pump 1500
             $ui=$form.Controls
         }
-        $every=$Case -in 'owneralways','ownerlogoff','ownerarsopause','ownercrash','ownerlockcheck'
+        $every=$Case -in 'owneralways','ownerlogoff','ownerarsopause','ownercrash','ownerlockcheck','ownerlockreset'
         if ($every) { Press primary (New-TestPassword) } else { Press secondary (New-TestPassword) }
         Require ($ui['feedback'].Text -like 'Windows rejected*' -and
                  $originalOptOut -eq (Read-OptOut) -and
@@ -583,7 +590,7 @@ try {
         Report 'PASS account ARSO on, machine policy unchanged'
         $last=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-LSA/Operational';Id=320} -MaxEvents 1 -ErrorAction SilentlyContinue
         Report "ARSO baseline=$([long]$last.RecordId) policy=[$($original.arso)]"
-        if ($Case -eq 'ownerlockcheck') { Test-LockPolicyConflict $true }
+        if ($Case -in 'ownerlockcheck','ownerlockreset') { Test-LockPolicyConflict $true }
         if ($UpgradeNotice) {
             $saved=(Get-Item $vault).LastWriteTimeUtc
             $prior=(Get-ItemProperty $config).EntryHash
@@ -624,7 +631,7 @@ try {
             Report "PASS $Case ready"
             $Restart=$true
         }
-        if ($Case -in 'ownerreset','ownercrash') {
+        if ($Case -in 'ownerreset','ownercrash','ownerlockreset') {
             if ($every) {
                 $settings=Get-ItemProperty $config
                 $boot=$settings.RecurringBoot
@@ -656,6 +663,25 @@ try {
             Report 'PASS ownermenu ready'
             return
         }
+    } elseif ($Case -eq 'ownerlockrecover') {
+        $userPolicy=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Policies\System')
+        if ($userPolicy) {
+            try { Require ($userPolicy.GetValueNames() -notcontains 'DisableLockWorkstation') 'Policy still present' }
+            finally { $userPolicy.Dispose() }
+        }
+        Require ($ui['status'].Text -eq 'Automatic sign-in paused' -and
+                 $ui['help'].Text -like 'Check your Windows lock settings*' -and
+                 $ui['disable'].Visible -and $ui['remove'].Visible -and $ui['primary'].Visible -and
+                 (Test-Path "$dir\paused") -and !(Test-Path "$dir\armed") -and
+                 (Get-ItemProperty $config).SignInMode -eq 0 -and
+                 (Test-Path $vault) -and (Read-OptOut) -eq 0) 'Missing policy pause after reset'
+        Report 'PASS fallback stayed paused after reset with policy absent'
+        Press disable
+        Require (!(Test-Path $vault) -and !(Test-Path "$dir\paused") -and
+                 !(Test-Path "$dir\armed") -and (Read-OptOut) -eq 1) 'Disable failed after reset'
+        Remove-Manager
+        Require ((Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Baseline not restored'
+        Report 'PASS paused removal restored baseline after reset'
     } elseif ($Case -in 'ownerlogcold','ownerlogend') {
         Check-Enabled
         $decision=(Get-ItemProperty $config).RecurringBoot[2]
