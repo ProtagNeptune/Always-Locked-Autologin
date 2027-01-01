@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Replay a synthetic controller run without a VM, input or credentials."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import suite
@@ -484,6 +488,15 @@ Gauge recurring=allowed boot=18 ticks=2000
             self.assertEqual(suite.check(root, unlock, replay=True), [])
             errors = suite.check(root, reset, replay=True, require_locked_start=True)
             self.assertIn("unlocked", errors[0])
+
+    def test_crash_replay_labels_modified_guest_even_on_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for modified in (False, True):
+                setup = SETUP + ("QA PASS guest EventLog dependency confirmed\n" if modified else "")
+                (Path(folder) / "main.log").write_bytes(setup.encode())
+                with patch.object(sys, "argv", ["suite", "crash", folder]), redirect_stdout(StringIO()) as out:
+                    self.assertEqual(suite.main(), 1)
+                self.assertEqual("guest_change" in json.loads(out.getvalue()), modified)
 
     def test_quick_needs_trial_and_unlock(self):
         setup = SETUP + "QA Boot event=41 absent\nQA PASS ownerreset ready\n"

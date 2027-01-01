@@ -596,6 +596,10 @@ def main():
         args.folder, s, replay=True, leads=leads, require_locked_start=args.require_locked_start)]
     report = dict(automated_checks="failed" if errors else "passed",
                   errors=errors, unlock_lead_ms=leads, separate_reviews=reviews)
+    if args.profile == "crash" and (args.folder / "main.log").is_file():
+        with (args.folder / "main.log").open("rb") as capture:
+            if any(b"QA PASS guest EventLog dependency confirmed" in line for line in capture):
+                report["guest_change"] = "The test fixture added a Windows Event Log dependency."
     if args.require_locked_start:
         report["scope"] = "Lock readings and startup programs at unlock. Continuous locking is not established."
     print(json.dumps(report, indent=2))
