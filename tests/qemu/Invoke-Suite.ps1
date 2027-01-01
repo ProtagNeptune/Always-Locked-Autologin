@@ -5,7 +5,7 @@ Host coordinator. Supply a trusted lab adapter for guest input, power and
 overlay operations. Never invoke trial.ps1 on the host. See Suite.md.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('quick','standard','full')][string]$Profile,
+    [Parameter(Mandatory)][ValidateSet('quick','crash','standard','full')][string]$Profile,
     [Parameter(Mandatory)][string]$Folder,
     [Parameter(Mandatory)][scriptblock]$Control,
     [ValidateRange(1,3600)][int]$TimeoutSeconds=600

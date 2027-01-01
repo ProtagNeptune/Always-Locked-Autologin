@@ -72,6 +72,7 @@ For the paired checks, run a control boot after an unexpected reset. Verify both
 - Restart the service between requests. The provider can detect the loss of the original process before asking for the second approval. Distinguish that cancellation from a negative reply or a timeout.
 - [Restart the service after both approvals](../../docs/ContinuousLock.md#service-restart-after-both-approvals). Confirm the Windows lock request and cleanup receipt before the restart. Check that the replacement service started before the final check. Require `watch_unconfirmed=1`, successful cleanup of the unchanged request, cancellation and input release.
 - [Release input before handoff](../../docs/ContinuousLock.md#what-if-the-input-helper-releases-input-but-keeps-running). In the disposable guest, delay the provider after the lock request. Have the input helper release input after observing its own cleanup receipt. Keep it running through the provider's final check. Require `input_unconfirmed=1`, cleanup and cancellation. Confirm that the same helper was still alive after cancellation. A helper exit alone tests a different check.
+- Stop one [lock helper](../../docs/Recovery22.md#lock-helpers-and-crash-recovery) after the provider saves the lock request. Keep the helper alive after it signals that it has stopped. Require `lock_helper_unavailable=0`, removal of the unchanged request, cancellation and input release. Match the process ID at readiness and after cancellation. Check that Windows still allows one manual sign-in.
 
 For each cancellation, verify that the app submitted no credentials and manual sign-in worked. If the check failed before the input helper started, input should stay available throughout. Compare guest timestamps because trace batches can arrive late. Two matching session numbers in an older log cannot establish that the service linked the checks.
 
@@ -145,6 +146,8 @@ Windows can [reuse record numbers after a reset](../../docs/ContinuousLock.md#wh
 ### Crash with restart sign-in enabled
 
 Use the [observer image](#check-the-first-sign-in-readings) on a fresh disposable copy. Quick tests a one-boot trial. Standard and Full turn off the Windows account setting before the reset. This additional test keeps the setting on throughout.
+
+Use `-Profile crash` with the [coordinator](#running-with-a-lab-controller), or run the steps below manually. The coordinator records the checkpoint itself. Run the extra lock check separately after it finishes.
 
 1. **ownercrash** runs `trial.ps1 ownercrash` in the guest. Choose **Enable every boot**. The fixture checks the account setting and records the original boot and crash history.
 2. **reset-recurring** resets the VM through QEMU within 120 seconds of `PASS ownercrash ready`. Wait for the service decision, lock and both startup programs before sending input. Save the checkpoint with `suite crash $CaptureFolder --step reset-recurring --record`. A manual prompt with no signed-in user fails automatic recovery.

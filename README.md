@@ -31,7 +31,11 @@ If you see **Check Windows lock settings**, the app cannot confirm that your acc
 
 **Windows can still sign you in after a prepared restart.** Choose **Disable** to turn off both methods and remove the saved password. The service can miss a policy change when your profile is unloaded. Even when all checks pass, Windows can unlock the session during sign-in.
 
-In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. Removing the value left the app paused. **Disable** and **Uninstall** both worked.
+In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. The pause survived removal of the value and an unexpected restart. **Disable** and **Uninstall** both worked.
+
+The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
+
+**After a crash, Windows may still ask for your password.** In [two v0.2.2 tests](docs/Recovery22.md#windows-11-home-reset-tests-on-2027-01-01), the app could not read the Windows boot history. It skipped automatic sign-in, so startup apps had to wait for manual sign-in.
 
 ## How do I update the app?
 
@@ -165,6 +169,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | --- | --- |
 | [Service restarted between checks](docs/ContinuousLock.md#service-restart-between-checks) | Automatic sign-in stopped. Manual sign-in worked. |
 | [Input helper released input early](docs/ContinuousLock.md#early-input-release-after-an-unexpected-reset) | The app cancelled even though the helper was still running. |
+| [Lock helper stopped but stayed alive](docs/Recovery22.md#windows-11-home-reset-tests-on-2027-01-01) | The app cancelled before submitting the password. One manual sign-in started both programs. |
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
 
