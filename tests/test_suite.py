@@ -70,6 +70,37 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_strict_observer_must_survive_handoff(self):
+        boot = """23:59:59.600 Gauge observer enabled trace=deferred
+Callback timing=2
+23:59:59.700 Observe ready=1 pid=17
+23:59:59.710 Observe session=1 pid=17
+23:59:59.710 Observe console_begin=1 pid=17
+23:59:59.710 Observe query_begin=0 pid=17
+23:59:59.712 Observe state=0 pid=17
+23:59:59.712 Observe query_end=0 pid=17
+23:59:59.712 Observe console_end=1 pid=17
+23:59:59.800 Trial submitted=1 pid=18
+00:00:00.010 Gauge WTS=5 sid=1 user=LabSeat state=0
+00:00:00.012 Observe WTS=5 pid=17
+00:00:00.020 Observe WTS=7 pid=17
+00:00:00.040 Input released=1 pid=19
+"""
+        pulse = "00:00:02.701 Observe sample=0 pid=17\n00:00:02.702 Observe gap=81 pid=17\n"
+
+        def observer_errors(before, after=""):
+            return [e for e in suite.locked_start(before, after) if "desktop observer" in e]
+
+        self.assertEqual(observer_errors(boot + pulse), [])
+        self.assertTrue(observer_errors(boot, pulse))
+        for bad in (boot, boot + pulse.splitlines()[0], boot + pulse.replace("gap=81 pid=17", "gap=81 pid=22"),
+                    boot + pulse.replace("02.701", "00.040"), boot.replace("WTS=7", "WTS=4") + pulse,
+                    boot.replace("Observe WTS=5", "Observe WTS=1") + pulse,
+                    boot.replace("00:00:00.040", "23:59:59.600") + pulse,
+                    boot.replace("59.700", "59.800") + pulse, boot + pulse.replace("02.702", "02.700")):
+            with self.subTest(bad=bad):
+                self.assertTrue(observer_errors(bad))
+
     def test_callback_and_poll_console_ownership(self):
         prefix = ("12:00:00.000 Gauge observer enabled trace=deferred\nCallback timing=2\n"
                   "12:00:00.110 Gauge WTS=5 sid=1 user=LabSeat state=0 sample=12:00:00.105/12:00:00.106\n"

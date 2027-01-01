@@ -22,6 +22,8 @@ The unlocked and locked results were **199 ms apart**. The first service callbac
 
 The first observer report after sign-in showed a maximum loop gap of 203 ms since the observer started. We do not know exactly when that gap occurred. The test ran alongside another VM. The diagnostic image had SHA-256 `6bbbf9097ccb05768571af9914728d3633916bc8db1f4183c7427efb45857c0b`.
 
+The same observer recorded readiness before submission, both session notifications and a sample with its gap at 00:31:45.165, after input release. To check the verifier, we separately omitted readiness, each notification and the gap records from copies in memory. Strict replay flagged each omission. These were replay tests. We did not stop the observer inside the guest.
+
 The Run and Startup programs both reported a lock in session 1. The pre-input recovery check passed. The stricter check flagged the unlocked reading, overlapping notifications and the later desktop change. We saved the pre-input evidence before the host monitor requested shutdown because a host reading was stale. Two further copies shut down under memory pressure before setup. These runs did not test whether the same programs survived unlock.
 
 ### Did the service detect a real console change?
