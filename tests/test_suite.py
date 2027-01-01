@@ -192,6 +192,32 @@ class SuiteTests(unittest.TestCase):
         self.assertIn("desktop switch", suite.locked_start(boot.replace("First WTS=5", "First WTS=15") + end)[0])
         self.assertIn("helper lock", suite.locked_start(boot.replace("01.011", "00.999") + end)[0])
 
+    def test_observer_identifies_deferred_format_even_if_all_batch_markers_are_lost(self):
+        header = "12:00:00.001 Gauge observer enabled trace=deferred\n"
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        attempt = """12:00:00.010 Observe query_begin=0 pid=9
+12:00:00.011 Observe state=0 pid=9
+12:00:00.011 Observe query_end=0 pid=9
+12:00:00.020 Trial submitted=1 pid=10
+"""
+        batches = "".join(
+            f"12:00:00.015 {role} defer=1 pid={pid}\n"
+            f"12:00:00.016 {role} ready=1 pid={pid}\n"
+            f"12:00:01.010 {role} WTS=7 pid={pid}\n"
+            f"12:00:01.011 {role} flushed=1 pid={pid}\n"
+            for role, pid in (("First", 11), ("Second", 12)))
+        no_markers = "".join(line for line in batches.splitlines(True)
+                             if " defer=" not in line and " flushed=" not in line)
+        boot = header + attempt + logon
+        self.assertEqual(suite.locked_start(boot + batches), [])
+        self.assertIn("incomplete", suite.locked_start(boot + no_markers)[0])
+        self.assertIn("missing", suite.locked_start(boot)[0])
+        self.assertTrue(suite.locked_start(boot.replace("deferred", "other") + batches))
+        self.assertTrue(suite.locked_start(header + boot + batches))
+        self.assertTrue(suite.locked_start(attempt + logon, header))
+        self.assertEqual(suite.locked_start(boot.replace(" trace=deferred", "") + no_markers), [])
+        self.assertEqual(suite.locked_start(header + logon), [])  # Windows handled sign-in.
+
     def test_locked_start_distinguishes_late_observation_from_late_logging(self):
         logon = "22:24:09.238 Gauge WTS=5 sid=1 user=LabSeat state=0"
         lock = "22:24:09.236 Input WTS=7 pid=3476\n"
@@ -428,6 +454,10 @@ Gauge recurring=allowed boot=18 ticks=2000
         self.assertTrue(suite.check_main(setup + "QA Recurring baseline=5 ticks=2\n", start))
         self.assertTrue(suite.check_main(setup + "QA ARSO baseline=7 policy=[]\n", start))
         self.assertEqual(suite.check_main(main, reset), [])
+        current = main.replace("Gauge observer enabled", "Gauge observer enabled trace=deferred")
+        self.assertEqual(suite.check_main(current, reset), [])
+        self.assertTrue(suite.check_main(current.replace("trace=deferred", "trace=other"), reset))
+        self.assertTrue(suite.check_main(current.replace("watch_locked_sid=1", "watch_locked_sid=2"), reset))
         self.assertTrue(suite.check_main(main, unlock))
         self.assertEqual(suite.check_main(main + UNLOCK, unlock), [])
         self.assertTrue(suite.check_main(main, "reset-trial"))
@@ -439,6 +469,7 @@ Gauge recurring=allowed boot=18 ticks=2000
                          ("allowed", "declined"), ("unattributed", "last_boot_failed"),
                          ("unattributed", "last_boot_failed reason=no_record"),
                          ("unattributed", "last_boot_failed reason=event_log_error"),
+                         ("unattributed", "last_boot_failed reason=event_log_error win32=1722 eventlog_after=running"),
                          ("unattributed", "restart_check_failed"), ("boot_marker", "missing"),
                          ("submitted=1", "submitted=0"), ("STARTUP state=0", "STARTUP state=1")):
             with self.subTest(old=old, new=new):

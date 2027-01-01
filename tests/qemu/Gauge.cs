@@ -311,7 +311,7 @@ class Gauge : ServiceBase
         var timer = Stopwatch.StartNew();
         Bench.Note("Gauge ready");
 #if LAB_OBSERVE_SIGN_IN
-        Bench.Note("Gauge observer enabled");
+        Bench.Note("Gauge observer enabled trace=deferred");
 #endif
         string prev = "";
         long beat = 0, due = 0;
