@@ -343,6 +343,31 @@ The monitor paused the guest for about three seconds when host readings went sta
 
 The ordinary Crash replay passed. The [strict replay with the window required](../tests/qemu/Suite.md#optional-input-window) failed. It flagged the unlocked readings and the later input desktop change. Verifying the window after unlock cannot cover the time before it opened.
 
+## When does input return after cancellation?
+
+If the provider cancels after creating the session marker, it signals the input helper before trying to remove that marker or the Windows lock request. It also signals the helper before cleanup when Windows rejects the password. The provider still waits for cleanup before returning to Windows.
+
+The [thread that blocked input](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) must release it. That thread now keeps its input and session reports in memory until it calls Windows to restore input. If the call fails, the thread exits without waiting to write a log. The missing release report leaves the result unverified.
+
+Other operations can still delay cancellation, including an earlier registry write or an unresponsive helper. Restoring input does not guarantee that the password prompt is ready. It also tells us nothing about continuous protection on a successful sign-in.
+
+### QEMU cancellation with delayed cleanup
+
+On 2027-01-02 we tested a disposable Windows 11 Home 26300.10251 guest. Two earlier attempts ended during setup when the host ran short of memory. We ran the timing check alone. The monitor recorded no pause during the test.
+
+After an unexpected reset, both service checks passed. The lab copy forced a refusal at the final check after the provider created the session marker. It delayed cleanup by six seconds and delayed the input helper's log by 1.2 seconds after release. These delays are absent from the app. The diagnostic image had SHA-256 `13d561a347ee6e46072d8506aec45b3a092c2826875c40cd1d4db0ce0a0adb91`.
+
+| Guest time | Observation |
+| --- | --- |
+| 00:14:13.339 | The provider recorded the refusal and the start of the cleanup delay. |
+| 00:14:13.341 | The helper reported a successful input release, 2 ms after the refusal. |
+| 00:14:14.601 | The helper finished writing the buffered event and recorded the cancellation. |
+| 00:14:19.370 to 00:14:19.375 | Cleanup resumed. The provider removed the session marker and lock request and cancelled without submitting credentials. |
+| 00:15:21.311 | Windows reported one manual sign-in after we selected the password option. |
+| 00:16:05.821 | Explorer was running in the same unlocked session. We saw no second lock during the 44 seconds after sign-in. |
+
+This test checked the order of operations. It did not time the first usable keystroke or simulate a registry call that never returns. Both deletions succeeded. We did not test a failed deletion, a Windows password rejection during automatic sign-in or a successful automatic sign-in with this build.
+
 ## What these tests cannot show
 
 These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.

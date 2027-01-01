@@ -51,6 +51,28 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_deferred_input_reports_keep_original_times_and_require_the_whole_batch(self):
+        header = "12:00:00.001 Gauge input_trace=deferred\n"
+        held = "12:00:00.010 Input held=1 pid=402\n"
+        lock = "12:00:02.198 Input locked=1 pid=402\n"
+        footer = "12:00:03.510 Input flushed=4 pid=402\n"
+        batch = (held + "12:00:01.000 Input WTS=5 pid=402\n"
+                 "12:00:02.190 Input WTS=7 pid=402\n" + lock + footer)
+        trace = RECURRING.replace(held, header).replace(lock, batch)
+
+        def verify(text):
+            return provider_attempt(next(sessions(text)), owner=True, recurring=True)
+
+        self.assertTrue(verify(trace)["pass"])
+        for damaged in (trace.replace(footer, ""), trace.replace("flushed=4", "overflow=4"),
+                        trace.replace("flushed=4", "flushed=5"), trace.replace(footer, footer * 2),
+                        trace.replace(header, header * 2), trace.replace("deferred", "unknown"),
+                        trace.replace("03.510 Input flushed", "02.198 Input flushed"),
+                        trace.replace("flushed=4 pid=402", "flushed=4 pid=999"),
+                        trace.replace("12:00:02.190 Input WTS=7 pid=402\n", "")):
+            with self.subTest(damaged=damaged):
+                self.assertIn("input trace", " ".join(verify(damaged)["errors"]))
+
     def test_reset_can_reuse_all_record_numbers(self):
         previous = RESET_EVENTS.replace("12:00", "11:59")
         self.assertTrue(fresh_reset(previous, RESET_EVENTS))

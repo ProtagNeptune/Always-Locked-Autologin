@@ -124,6 +124,14 @@ Helpers can report events in batches. The replay reads past the checkpoint up to
 
 The flag is for offline replay. It does not change the live test sequence or its timeouts. **A pass cannot prove continuous locking.** The last recorded guest timestamp can precede the operator's first input. Unrecorded activity, gaps between samples and events after that timestamp can still escape this check. The existing checks for later events still apply.
 
+### Input release after cancellation
+
+The input helper buffers up to 64 reports while it holds input. It writes them after release, using the original event times. A new diagnostic service announces this with `Gauge input_trace=deferred`. For an app sign-in or password rejection, replay requires a complete batch from the original helper. It checks the count and process ID on `Input flushed` and rejects overflow. Older captures without either marker use the previous checks.
+
+For a [cancellation test](../../docs/Recovery22.md#when-does-input-return-after-cancellation), compare the helper's `release_begin` and `released` times with the provider's cleanup times. Check manual sign-in separately. The time a report reaches the serial log can differ from the time of the event.
+
+Do not use the arrival of `Input held=1` to trigger a live test. The helper now writes that report after it releases input. The batch footer appears before the release record in the file. Replay checks that the footer timestamp is at or after the release time.
+
 ### Optional input window
 
 For [diagnostic captures with a test window](../../docs/Recovery22.md#did-input-reach-a-program), strict replay checks the window's own event times. Its `ready` report must precede the checkpoint. Record any pre-unlock test input before saving that checkpoint. After Windows confirms a manual unlock, click the same window once and press F6 once. Keep the log running until both reports arrive.

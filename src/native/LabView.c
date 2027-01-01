@@ -832,6 +832,7 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         *expired = TRUE;
         return FALSE;
     }
+    BOOL marked = FALSE;
     requestWindowsLock(attempt->inputPid);
     if (sameWatch(&attempt->watch) && requestStillPresent() && onSignInDesktop(session) &&
         helpersRunning(attempt) && inputReady(attempt))
@@ -839,6 +840,7 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
         if (!*expired && beginAttempt(session))
         {
+            marked = TRUE;
             *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
             if (!*expired)
             {
@@ -847,9 +849,13 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
             }
             if (!attempt->handoffFailed && !*expired)
                 return TRUE;
-            cancelAttempt();
         }
     }
+    // Nothing will be submitted. Signal first, even if removing our
+    // session marker or the Windows request takes a long time.
+    finishInputAttempt(TRUE);
+    if (marked)
+        cancelAttempt();
     clearRequest(FALSE);
     return FALSE;
 }
@@ -942,6 +948,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
 {
+    if (a < 0)
+        finishInputAttempt(TRUE);
     finishWindowsLock(TRUE);
     if (s)
         *s = NULL;
@@ -950,7 +958,6 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
     if (a < 0)
     {
         cancelAttempt();
-        finishInputAttempt(TRUE);
         if (!trialAttempt &&
             !MoveFileExW(FILE_AT(L"armed"), FILE_AT(L"rejected"), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
             && !DeleteFileW(FILE_AT(L"armed")))

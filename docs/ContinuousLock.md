@@ -164,7 +164,9 @@ If a process has exited or the check fails, the provider cancels the attempt wit
 
 Both lock helpers used to write to the trace file before processing the sign-in notification and before calling `LockWorkStation`. A slow write could delay both helpers. We have no evidence that a slow write caused the unlocked readings in earlier tests.
 
-The development helpers now keep up to 64 events each in memory during the lock loop. They record the original times and write the batch after leaving the loop. The input helper and desktop observer still report live events.
+Each lock helper now keeps up to 64 events in memory during the lock loop. It records the original times and writes the batch after leaving the loop. The desktop observer still reports live events.
+
+The input helper also buffers up to 64 events while it holds input. It writes them after release. In the [delayed cleanup test](Recovery22.md#qemu-cancellation-with-delayed-cleanup), the helper reported release 2 ms after the provider refused sign-in. Cleanup resumed about six seconds later. The test did not measure when Windows first accepted input or what happens if a registry call hangs.
 
 Before either lock helper writes its batch, it [signals](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) that it has stopped. Both helpers share one signal for the attempt. The provider refuses to reuse an existing signal. It cancels if it sees the signal or cannot check it before submission. It still checks the original process handles in case a helper exits without signalling.
 
@@ -571,10 +573,10 @@ The control boot started both programs behind the lock and kept them through unl
 | Test | Required evidence |
 | --- | --- |
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
-| The provider cannot remove the marker after cancellation | Verify that input returns and a manual sign-in stays unlocked. Test a blocked write separately from the delay after a successful write. |
+| The provider cannot remove the marker after cancellation | The [simulated delay](Recovery22.md#qemu-cancellation-with-delayed-cleanup) ended in successful removal. Test failed removal and a blocked registry call separately. Verify that input returns and a manual sign-in stays unlocked. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Check an actual detach or desktop change. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
-| Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |
+| Display and input through sign-in | The [test window](Recovery22.md#did-the-window-see-the-first-unlocked-reading) opened after the lock. Start it earlier and compare display captures and input events with both observers. Record any time the window could not observe. |
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
 

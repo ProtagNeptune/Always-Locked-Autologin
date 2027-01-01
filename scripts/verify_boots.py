@@ -51,6 +51,30 @@ def sessions(text):
         yield group
 
 
+def input_trace_errors(events, pid):
+    """Keep live legacy logs readable. Never accept a truncated deferred batch."""
+    headers = [m for _, m in events if m.startswith("Gauge input_trace=")]
+    batch = [m for _, m in events if m.startswith((
+        "Input held=", "Input WTS=", "Input locked=", "Input flushed=", "Input overflow="))]
+    if not headers and not any(m.startswith(("Input flushed=", "Input overflow=")) for m in batch):
+        return []
+    if headers and headers != ["Gauge input_trace=deferred"]:
+        return ["unexpected input trace header"]
+    count = len(batch) - 1
+    if (not 1 <= count <= 64 or batch[0] != f"Input held=1 pid={pid}"
+            or batch[-1] != f"Input flushed={count} pid={pid}"
+            or any(not re.fullmatch(rf"Input (?:WTS=\d+|locked=1) pid={pid}", m)
+                   for m in batch[1:-1])):
+        return ["incomplete or inconsistent input trace"]
+    # The footer is written before the timestamped release record. Compare
+    # event times, including midnight rollover, rather than serial order.
+    flush = next(t for t, m in events if m == batch[-1])
+    releases = [t for t, m in events if m == f"Input released=1 pid={pid}"]
+    if len(releases) != 1 or elapsed(releases[0], flush) >= 43_200_000:
+        return ["input trace does not confirm release before flush"]
+    return []
+
+
 def input_check(events, logon, errors, measures, *, paused=False):
     """The native trace arrives in batches. Compare its own timestamps."""
     held = [(t, m) for t, m in events if m.startswith("Input held=")]
@@ -59,6 +83,7 @@ def input_check(events, logon, errors, measures, *, paused=False):
         errors.append("missing or ambiguous input helper readiness")
         return
     pid = helper.group(1)
+    errors.extend(input_trace_errors(events, pid))
     stamps = [held[0][0]]
     for label in ("locked", "released"):
         entries = [t for t, m in events if m == f"Input {label}=1 pid={pid}"]

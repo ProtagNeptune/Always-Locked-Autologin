@@ -12,9 +12,9 @@ static DWORD sid;
 static volatile DWORD fired, locked, loggedOff;
 static HANDLE stopping;
 
-// Only the two lock helpers defer tracing. The same thread pumps WTS
-// notifications and retries the lock, so a slow file must not delay either.
-// The observer and input helper still supply live signals to the lab.
+// The lock and input helpers pump WTS messages on the same thread that
+// requests a lock or releases input. Keep trace file I/O off that path.
+// Only the diagnostic observer needs live session readings.
 static struct
 {
     const char *event;
@@ -172,9 +172,13 @@ void WINAPI WinMainCRTStartup(void)
             ExitProcess(10);
         DWORD began = GetTickCount();
         BOOL held = BlockInput(TRUE);
-        record(role, "held", held);
         if (!held)
+        {
+            record(role, "held", 0);
             ExitProcess(8);
+        }
+        deferTrace = TRUE;
+        traceLock("held", 1);
         if (!SetEvent(ready))
         {
             BlockInput(FALSE);
@@ -205,7 +209,7 @@ void WINAPI WinMainCRTStartup(void)
                 break;
             if (locked && flags() == 0)
             {
-                record(role, "locked", 1);
+                traceLock("locked", 1);
                 break;
             }
             if (!fired && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0)
@@ -247,11 +251,15 @@ void WINAPI WinMainCRTStartup(void)
         SYSTEMTIME before, after;
         GetLocalTime(&before);
         BOOL released = BlockInput(FALSE);
-        if (!withdrawn)
+        // If release failed, exit before any file I/O. Windows restores
+        // input when the blocking thread exits.
+        if (!withdrawn || !released)
             ExitProcess(12);
         GetLocalTime(&after);
+        DWORD elapsed = GetTickCount() - began;
         CloseHandle(ready);
         CloseHandle(cancel);
+        finishTrace();
         if (cancelled)
             record(role, "cancelled", 1);
         else if (timedOut)
@@ -263,7 +271,7 @@ void WINAPI WinMainCRTStartup(void)
         }
         recordAt(role, "release_begin", 1, before);
         recordAt(role, "released", released, after);
-        record(role, "elapsed", GetTickCount() - began);
+        record(role, "elapsed", elapsed);
         recoverAbandonedRequest();
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
