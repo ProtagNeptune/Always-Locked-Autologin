@@ -805,10 +805,12 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     return S_OK;
 }
 
-// The marker write can stall. Check the original process objects and
-// withdrawal signals again without waiting on the service or logging.
+// The marker write can stall. Recheck the request and input desktop before
+// the final handle checks. Keep logging out of the interval before cleanup.
 static BOOL stillReady(const HelperAttempt *attempt, DWORD session)
 {
+    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event;
+    DWORD desktop = matches ? inputDesk() : 9;
     HANDLE stop[2 + ARRAYSIZE(attempt->processes)];
     stop[0] = attempt->lockStopping;
     stop[1] = attempt->watch.process;
@@ -817,7 +819,7 @@ static BOOL stillReady(const HelperAttempt *attempt, DWORD session)
     DWORD console = WTSGetActiveConsoleSessionId();
     DWORD stopped = WaitForMultipleObjects(ARRAYSIZE(stop), stop, FALSE, 0);
     DWORD ready = WaitForSingleObject(attempt->inputReady, 0);
-    return handoffReady(session, console, stopped, ready);
+    return handoffReady(session, console, stopped, ready, matches, desktop);
 }
 
 // The caller holds requestGuard. A timeout before the hint must leave
@@ -837,8 +839,12 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
         if (!*expired && beginAttempt(session))
         {
-            attempt->handoffFailed = !stillReady(attempt, session);
             *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+            if (!*expired)
+            {
+                attempt->handoffFailed = !stillReady(attempt, session);
+                *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+            }
             if (!attempt->handoffFailed && !*expired)
                 return TRUE;
             cancelAttempt();

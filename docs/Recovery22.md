@@ -163,6 +163,35 @@ On each boot the Run and Startup programs started while locked. One password unl
 
 We checked the saved logs for each boot separately with the [recovery and lock checks](../scripts/suite.py). The shutdown interrupted the original test sequence. We did not count it as a complete run of the crash suite.
 
+### What if the lock request or desktop changes?
+
+Writing the session marker can take time. In the development version, the provider checks the lock request again after the write. It requires the same value, type and registry key timestamp. It also checks that Winlogon is still the input desktop, then checks the console and helper signals. The original 1.8-second limit includes these checks. A timeout cannot interrupt a call that has already started.
+
+The [offline decision tests](../tests/ApprovalTests.c) reject an unconfirmed request and a Default, other or unknown input desktop. These decisions apply only while the provider still controls submission. Windows can switch desktops or ignore the lock request afterwards.
+
+We tested on disposable Windows 11 Home 26300.10251 guests with a local account and the normal service startup order. Each fault was confined to a separate observer image.
+
+**Request removed.** The first reset stopped at boot history error 1722 before the test could run. On the next reset both service checks passed. The fixture removed the app's own unchanged request immediately after the marker write. At 21:09:14.579 the provider reported that the marker was removed, the request was absent and sign-in was cancelled. The input helper reported release in the same millisecond. The deadline had not expired.
+
+All nine console readings in the capture before manual input showed no user. We saw no password submission or automatic sign-in. Windows accepted one manual sign-in at 21:10:26.304. The Run and Startup programs started at 21:12:02.081 and 21:12:58.283. All 175 subsequent signed-in readings through 21:13:11.518 showed an unlocked session. We saw no lock notification.
+
+**Desktop query unavailable.** On a fresh guest the first reset stopped at error 1722. The second stopped when the service did not give its second approval. We signed in manually and reset the guest again. Only the third reset reached the test. The fixture changed a successful Winlogon reading to the code for an unreadable desktop. We did not physically detach the console.
+
+At 21:21:02.803 on the second boot, the app cancelled before requesting a lock. On the third boot at 21:24:23.534, it cancelled after creating the marker. It reported successful removal of both the marker and the unchanged request, then released input. All seven console readings before manual input showed no user. We saw no password submission. Windows accepted one manual sign-in at 21:25:28.374. Both programs and Explorer ran in that session. All 135 signed-in readings through 21:27:41.780 showed an unlocked session.
+
+**Control without either fault.** The observer image had SHA-256 `5065d6577b04a28d877881ee28d4544a5069200b9b77fa9ed357a3e1fe2a46c7`. The first unexpected reset reached automatic sign-in. The [crash replay](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) passed the checkpoint before manual input but **failed the full run**.
+
+| Guest time | Observation |
+| --- | --- |
+| 21:34:49.849 | The provider recorded submission after both service approvals. |
+| 21:34:51.486 | The desktop observer sampled an unlocked session with Winlogon on both sides of the query. A separate service poll also reported unlocked. |
+| 21:34:51.715 | The observer sampled a lock. The service saw a locked session when the sign-in notification arrived at 21:34:51.723. |
+| 21:36:28.161 and 21:37:30.307 | The Run and Startup programs started while locked. |
+| 21:38:18.101 and 21:38:18.121 | After password entry, the same Startup and Run processes reported an unlocked session. The desktop observer received its unlock notification at 21:38:18.119. |
+| 21:38:18.162 to 21:38:19.960 | The service began an unlocked poll, then received its unlock notification 1,798 ms later. |
+
+The replay allows at most 1,000 ms between an early poll and the service notification. Both the service poll and the Startup report fell outside this limit, so unlock timing remains inconclusive. A separate comparison matched the original process IDs and start times for both programs and Explorer. The strict check also failed on the earlier unlocked reading during automatic sign-in. The 229 ms between the desktop observer's readings cannot tell us whether the desktop appeared or received input.
+
 ### Earlier captures checked again
 
 - **Policy pause.** In an earlier [policy test](../tests/qemu/README.md#account-lock-policy), the service paused fallback and the test removed the policy before a reset. The replay confirmed a new crash, a paused installation and an empty console until manual sign-in. Both programs started afterwards. Removal restored the original settings.
