@@ -84,7 +84,15 @@ We repeated the reset on a fresh copy of Windows 11 Home 26300.10251. Both image
 
 **The strict lock check failed.** The desktop observer sampled an unlocked session at 18:29:18.462, 70 ms before the first lock helper recorded sign-in. Its next sample reported a locked session at 18:29:18.699. The service’s first sign-in reading also reported a lock. The 237 ms between observer readings is a sampling interval. We did not measure how long the session was unlocked, whether the desktop appeared or whether an app received input.
 
-One run per configuration cannot establish that the dependency prevented the error. The [comparison procedure](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) now exposes the guest change through an optional switch. We tested the change directly in the guest script before adding the switch. Repeat both cases before considering an installer change. Check upgrades, removal and manual sign-in when the service cannot start.
+### Reset within seconds of setup
+
+We repeated the comparison on another fresh guest using the [optional test switch](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) from `5993e07`. The three executables matched the previous tests. The guest confirmed the dependency and reported ready at 18:42:42. The controller requested the reset at 18:42:45. The previous comparison waited about 40 seconds.
+
+The app recognised the configured account and approved sign-in for the new full boot. Windows recorded events 41 and 6008 and no LSA event 320. **Both observers saw an unlocked session.** The desktop observer recorded it at 18:43:19.651. The service recorded it at sign-in at 18:43:20.008 and received the lock notification at 18:43:20.028. The strict replay failed again.
+
+The host monitor paused the guest for about 38 seconds after the lock notification and before the programs started. The Run and Startup programs both reported a locked launch. The first attempt to unlock produced no unlock notification. Windows still reported a locked session and showed the password prompt again. We do not know why. The second attempt unlocked the same session. The recovery replay matched Explorer and both programs across that single recorded unlock. Do not use this run to compare startup speeds.
+
+Two successful recoveries in modified guests cannot establish that the dependency prevented error 1722. Before considering an installer change, repeat the comparison with the usual service order and check upgrades, removal and manual sign-in when the service cannot start.
 
 ### Earlier captures checked again
 
