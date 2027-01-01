@@ -25,6 +25,7 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 #include "shared.h"
 #include "Scope.h"
 #include "WindowsLock.h"
+#include "Approval.h"
 #include <wincrypt.h>
 typedef ICredentialProviderCredential2 Tile;
 typedef ICredentialProvider View;
@@ -242,7 +243,8 @@ static BOOL sameWatch(const WatchInstance *watch)
     return FALSE;
 }
 
-static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR phase, DWORD timeout)
+static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR phase, DWORD timeout,
+                       ULONGLONG *approvedStart)
 {
     WCHAR request[40], expected[56], reply[56];
     request[0] = phase;
@@ -259,11 +261,11 @@ static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR ph
     int chars = wsprintfW(expected, L"%s:P:%u", request, session);
     int prefix = lstrlenW(request);
     BOOL ok = FALSE;
-    DWORD start = GetTickCount();
+    ULONGLONG start = GetTickCount64();
     if (!RegSetValueExW(key, L"Request", 0, REG_SZ, (const BYTE *)request,
                         (lstrlenW(request) + 1) * sizeof(WCHAR)))
     {
-        while (GetTickCount() - start < timeout)
+        while (withinCheckWindow(start, GetTickCount64(), timeout))
         {
             DWORD size = sizeof(reply);
             if (!RegGetValueW(key, NULL, L"Reply", RRF_RT_REG_SZ, NULL, reply, &size))
@@ -285,6 +287,10 @@ static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR ph
         }
     }
     RegCloseKey(key);
+    // The registry read and the service identity check can themselves stall.
+    ok = ok && withinCheckWindow(start, GetTickCount64(), timeout);
+    if (ok && approvedStart)
+        *approvedStart = start;
 #ifdef LAB_OBSERVE_SIGN_IN
     if (ok)
         record("Trial", "watch_locked_sid", session);
@@ -523,6 +529,7 @@ static const struct { WCHAR role; LPCWSTR ready; } helpers[] = {
 typedef struct
 {
     WatchInstance watch;
+    ULONGLONG finalCheckStart;
     HANDLE processes[ARRAYSIZE(helpers)];
     HANDLE inputReady;
     HANDLE lockStopping;
@@ -751,7 +758,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     if (watch->pid)
         watch->process = OpenProcess(SYNCHRONIZE, FALSE, watch->pid);
     GUID pair;
-    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) || !checkWatch(watch, &pair, L'A', 3500))
+    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) || !checkWatch(watch, &pair, L'A', 3500, NULL))
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -782,7 +789,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     if (!ready || !sameWatch(watch) || !allowed(expected) || !startHelpers(attempt) ||
-        !checkWatch(watch, &pair, L'B', 1800) || !allowed(expected))
+        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart) || !allowed(expected))
     {
         finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
@@ -795,6 +802,33 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     out->cbSerialization = at;
     out->rgbSerialization = buf;
     return S_OK;
+}
+
+// The caller holds requestGuard. A timeout before the hint must leave
+// any other request alone. A slow marker write can also outlive approval.
+static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
+{
+    ULONGLONG start = attempt->finalCheckStart;
+    if (!withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS))
+    {
+        *expired = TRUE;
+        return FALSE;
+    }
+    requestWindowsLock(attempt->inputPid);
+    if (sameWatch(&attempt->watch) && requestStillPresent() && onSignInDesktop(session) &&
+        helpersRunning(attempt) && inputReady(attempt))
+    {
+        *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+        if (!*expired && beginAttempt(session))
+        {
+            if (withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS))
+                return TRUE;
+            *expired = TRUE;
+            cancelAttempt();
+        }
+    }
+    clearRequest(FALSE);
+    return FALSE;
 }
 
 static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
@@ -852,16 +886,13 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     // The helpers, logon script and watchdog all treat this marker as
     // authority to lock. A provider exit during setup must leave it absent.
     DWORD session = 0;
+    BOOL expired = FALSE;
     if (ProcessIdToSessionId(GetCurrentProcessId(), &session) && session && !automaticSession(session) &&
         sameWatch(&attempt.watch) && helpersRunning(&attempt) && onSignInDesktop(session) &&
         inputReady(&attempt))
     {
         AcquireSRWLockExclusive(&requestGuard);
-        requestWindowsLock(attempt.inputPid);
-        // The request can fail, the console can change or a helper can exit.
-        // Even a matching request cannot prove that Windows will honour it.
-        if (sameWatch(&attempt.watch) && requestStillPresent() && onSignInDesktop(session) &&
-            helpersRunning(&attempt) && inputReady(&attempt) && beginAttempt(session))
+        if (publishIfFresh(&attempt, session, &expired))
         {
             closeHelperHandles(&attempt);
             *out = prepared;
@@ -872,13 +903,14 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
             ReleaseSRWLockExclusive(&requestGuard);
             return S_OK;
         }
-        clearRequest(FALSE);
         ReleaseSRWLockExclusive(&requestGuard);
     }
     finishInputAttempt(TRUE);
     closeHelperHandles(&attempt);
     SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
     CoTaskMemFree(prepared.rgbSerialization);
+    if (expired)
+        record("Trial", "approval_expired", 1);
     record("Trial", "cancelled", 1);
     return S_OK;
 }

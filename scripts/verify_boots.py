@@ -229,7 +229,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     windows_request(events, require_windows_lock, errors, measures)
     failures = ("Trial watch_unconfirmed=", "Trial input_unconfirmed=", "Trial helper_stopped=",
                 "Trial helper_wait_error=", "Trial lock_helper_unavailable=", "Trial console_unconfirmed=",
-                "Trial request_unconfirmed=", "Trial cancelled=1 ")
+                "Trial request_unconfirmed=", "Trial approval_expired=", "Trial cancelled=1 ")
     if any(m.startswith(failures) for _, m in events):
         errors.append("provider cancelled or failed a pre-sign-in check")
     starts = [(i, t, m) for i, (t, m) in enumerate(events)
