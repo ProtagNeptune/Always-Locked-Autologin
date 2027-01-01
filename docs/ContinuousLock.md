@@ -632,3 +632,11 @@ The helpers recorded the two notifications **4.583 seconds apart**. The test did
 Microsoft documents [WTS_SESSION_DESKTOP_READY](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) as a notification that Windows has switched to the user's desktop. Windows ignores the receiver's return value. A helper can record the switch but cannot use the message to prevent it.
 
 The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now flags that notification before manual input. It also checks for delayed reports from the same boot. The absence of a notification cannot establish continuous protection.
+
+### Can a lock reading tell us what the user saw or could do?
+
+No. In the [reset comparison](Recovery22.md#what-did-the-screen-show), the observer reported the default input desktop while the service reported a locked session. Selected QEMU frames showed the clock, wallpaper and password prompt. The captures have gaps and the host and guest clocks can differ. The frames cannot establish continuous coverage.
+
+The [input window check](../tests/qemu/Suite.md#optional-input-window) answers a narrower question. Did one application handle a click or F6 before unlock? In an earlier test with both backup locks stopped, the answer was yes. When the backup lock ran late, the window recorded both inputs only after unlock. Neither result covers other apps or the time before the window opened.
+
+Keep the warning. A successful input check cannot replace a Windows guarantee that the user desktop stays inaccessible from before sign-in until authenticated unlock.

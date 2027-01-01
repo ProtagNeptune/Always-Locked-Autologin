@@ -124,6 +124,18 @@ Helpers can report events in batches. The replay reads past the checkpoint up to
 
 The flag is for offline replay. It does not change the live test sequence or its timeouts. **A pass cannot prove continuous locking.** The last recorded guest timestamp can precede the operator's first input. Unrecorded activity, gaps between samples and events after that timestamp can still escape this check. The existing checks for later events still apply.
 
+### Optional input window
+
+For [diagnostic captures with a test window](../../docs/Recovery22.md#did-input-reach-a-program), strict replay checks the window's own event times. Its `ready` report must precede the checkpoint. Record any pre-unlock test input before saving that checkpoint. After Windows confirms a manual unlock, click the same window once and press F6 once. Keep the log running until both reports arrive.
+
+The check flags input before the checkpoint. It also flags a late report if the window handled the input at or before the unlock notification. Both control events must come from the original process in an unlocked session on the default desktop, in order. A successful control shows that the window could receive those inputs after unlock. It cannot show where earlier input went or cover time before the window opened.
+
+Normal builds have no window. For a completed Crash capture from a diagnostic build with the window, use the following command. It includes the strict startup checks and fails if all window reports are missing.
+
+```powershell
+.\scripts\lab.ps1 suite crash $CaptureFolder --require-window
+```
+
 ## Running with a lab controller
 
 Prepare a powered-off [ownerprep guest](README.md#windows-installer) and the matching read-only test drive. Use a disposable local account. Enable hibernation and Fast Startup in the guest for Standard and Full. Match disk and firmware copies. Never share writable state or start a second VM.
