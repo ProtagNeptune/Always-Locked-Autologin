@@ -639,4 +639,6 @@ No. In the [reset comparison](Recovery22.md#what-did-the-screen-show), the obser
 
 The [input window check](../tests/qemu/Suite.md#optional-input-window) answers a narrower question. Did one application handle a click or F6 before unlock? In an earlier test with both backup locks stopped, the answer was yes. When the backup lock ran late, the window recorded both inputs only after unlock. Neither result covers other apps or the time before the window opened.
 
+In the [new crash test](Recovery22.md#did-the-window-see-the-first-unlocked-reading), the service and the early observer both saw the session unlocked during sign-in. The test window opened about 20 seconds after the lock notification. It received both inputs after manual unlock and neither while it was in the background. Moving that window earlier could extend the observation period. It could not establish protection before sign-in.
+
 Keep the warning. A successful input check cannot replace a Windows guarantee that the user desktop stays inaccessible from before sign-in until authenticated unlock.

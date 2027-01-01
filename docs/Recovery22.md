@@ -324,6 +324,25 @@ We also replayed six saved Crash captures without a test window. Five passed the
 
 Four attempts to run a fresh window test ended during setup. The host monitor requested shutdown for memory pressure and all four guests exited cleanly. None reached the test reset.
 
+### Did the window see the first unlocked reading?
+
+**No.** On the next attempt, the window opened about 20 seconds after Windows reported a lock. We ran Windows 11 Home 26300.10251 alone in QEMU and reset it once after setup. We added a window to the lab copy of the sign-in script and forwarded its reports through the test service. The provider, lock helpers and installed monitoring service used the same code as [the v0.2.2 comparison](https://github.com/ProtagNeptune/Always-Locked-Autologin/tree/207d0766040d6ecf46c2e1941fc14b6be80e6ace). The extra process can affect timing.
+
+| Guest time | Observation |
+| --- | --- |
+| 23:46:45.933 to 23:46:46.274 | The early observer sampled an unlocked session and then a locked one. The service also reported unlocked at sign-in and locked 215 ms later. |
+| 23:47:05.975 | The window opened in the locked session. It was in the background. |
+| 23:47:17.893 and 23:47:17.895 | The window and the observer both identified the input desktop as `Default`. The window still reported a locked session. |
+| 23:48:28.184 and 23:49:28.135 | The Run and Startup programs started behind the lock. |
+| 23:50:18.590 | Windows reported a manual unlock. Both programs and Explorer survived. |
+| 23:50:31.657 and 23:50:32.857 | The same window recorded a click and then F6. |
+
+Before manual unlock, QEMU sent one click and one F6 press. Windows showed the password prompt. The background window recorded neither input. It did not have keyboard focus, so this tells us little about where F6 went. After unlock, the window had focus and received both inputs. We cannot place the first click relative to the switch back to `Winlogon` using the host and guest clocks.
+
+The monitor paused the guest for about three seconds when host readings went stale. That pause came after the first switch to `Default` and before the input test. It did not interrupt the first pair of session readings. The 341 ms between those readings does not measure how long the desktop was visible or usable.
+
+The ordinary Crash replay passed. The [strict replay with the window required](../tests/qemu/Suite.md#optional-input-window) failed. It flagged the unlocked readings and the later input desktop change. Verifying the window after unlock cannot cover the time before it opened.
+
 ## What these tests cannot show
 
 These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.
