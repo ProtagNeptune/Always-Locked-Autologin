@@ -43,7 +43,9 @@ One proposal is to start the usual apps in a separate session for the same accou
 
 The same documentation covers disconnecting a user who has already signed in. It gives no assurance that a vacant sign-in session can survive disconnection and complete sign-in. Our [earlier tests](Recovery22.md) disconnected the user after sign-in. They did not test this proposal.
 
-Any future test must record [which session owns the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) alongside the session lock flag. Treat a missing console ID during a switch as inconclusive. Check that the same Explorer and startup processes survive authentication. A successful transfer alone cannot establish that Windows protects the console if every helper stops.
+The [new observer test](Recovery22.md#was-the-unlocked-session-attached-to-the-console) recorded [which session owned the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) before and after each lock query. On the existing fallback path, the unlocked reading came from the attached session. The first service callback missed it. The session was already reporting a lock by then.
+
+This rules out treating the early unlocked reading as a sample from a different session on that boot. It leaves the separate-session proposal untested. A future test would need to show that the console remained protected while the other session started, including if every helper stopped. Treat a missing console ID during a switch as inconclusive. Check that the same Explorer and startup processes survive authentication.
 
 ### Can Windows isolate the apps until unlock?
 
@@ -575,7 +577,7 @@ The control boot started both programs behind the lock and kept them through unl
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
 | The provider cannot remove the marker after cancellation | The [simulated delay](Recovery22.md#qemu-cancellation-with-delayed-cleanup) ended in successful removal. Test failed removal and a blocked registry call separately. Verify that input returns and a manual sign-in stays unlocked. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
-| The local console changes | Check an actual detach or desktop change. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
+| The local console changes | We [observed a detach during shutdown](Recovery22.md#did-the-service-detect-a-real-console-change). Repeat during sign-in. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
 | Display and input through sign-in | The [test window](Recovery22.md#did-the-window-see-the-first-unlocked-reading) opened after the lock. Start it earlier and compare display captures and input events with both observers. Record any time the window could not observe. |
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.

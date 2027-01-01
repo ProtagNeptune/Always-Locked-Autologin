@@ -285,6 +285,9 @@ void WINAPI WinMainCRTStartup(void)
     mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
     DWORD charged = 0, lastTry = 0;
+#ifdef LAB_OBSERVE_SIGN_IN
+    DWORD lastConsole = sid;
+#endif
     BOOL postLogon = FALSE, standby = FALSE;
     while (GetTickCount() - start < 300000)
     {
@@ -323,15 +326,23 @@ void WINAPI WinMainCRTStartup(void)
                 // The input desktop may change independently of the lock flag.
                 SYSTEMTIME startQuery, endQuery;
                 GetLocalTime(&startQuery);
+                DWORD consoleBefore = WTSGetActiveConsoleSessionId();
                 DWORD before = inputDesk();
                 DWORD f = flags();
                 DWORD after = inputDesk();
+                DWORD consoleAfter = WTSGetActiveConsoleSessionId();
                 GetLocalTime(&endQuery);
-                if (f != lastF || before != d || after != before)
+                if (f != lastF || before != d || after != before ||
+                    consoleBefore != lastConsole || consoleAfter != consoleBefore)
                 {
+                    if (lastF == 100)
+                        recordAt(role, "session", sid, startQuery);
+                    recordAt(role, "console_begin", consoleBefore, startQuery);
                     recordAt(role, "query_begin", before, startQuery);
                     recordAt(role, "state", f, endQuery);
                     recordAt(role, "query_end", after, endQuery);
+                    recordAt(role, "console_end", consoleAfter, endQuery);
+                    lastConsole = consoleAfter;
                     lastF = f;
                 }
 #else

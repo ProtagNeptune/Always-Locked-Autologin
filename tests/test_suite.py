@@ -70,6 +70,45 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_callback_and_poll_console_ownership(self):
+        prefix = ("12:00:00.000 Gauge observer enabled trace=deferred\nCallback timing=2\n"
+                  "12:00:00.110 Gauge WTS=5 sid=1 user=LabSeat state=0 sample=12:00:00.105/12:00:00.106\n"
+                  "Callback reason=5 sid=1 entered=12:00:00.100 sample=12:00:00.105/12:00:00.106 console=1/1/1\n")
+        tail = POLL.replace(" sample=", " console=1/1 sample=")
+        self.assertEqual(suite.check_callbacks(prefix, tail, strict=True), [])
+        for ids in ("-1/1/1", "1/2/1", "1/1/2"):
+            changed = prefix.replace("console=1/1/1", "console=" + ids)
+            self.assertTrue(suite.check_callbacks(changed, tail, strict=True))
+            self.assertEqual(suite.check_callbacks(changed, tail, strict=False), [])
+        for poll in (POLL, tail.replace("1/1 ", "1/-1 "), tail.replace("1/1 ", "2/1 "),
+                     tail.replace("1/1 ", "1/1 console=1/1 ")):
+            self.assertTrue(suite.check_callbacks(prefix, poll, strict=True))
+        for bad in (prefix.replace("timing=2", "timing=1"), prefix.replace(" console=1/1/1", "")):
+            self.assertTrue(suite.check_callbacks(bad, tail, strict=False))
+        unlock = NOTICE + ("Callback reason=8 sid=1 entered=12:01:00.100 "
+                           "sample=12:01:00.120/12:01:00.130 console=1/1/1\n")
+        detach = ("12:01:02.120 Gauge WTS=2 sid=1 user=empty state=-1\n"
+                  "Callback reason=2 sid=1 entered=12:01:02.100 sample=12:01:02.100/12:01:02.120 console=-1/-1/-1\n")
+        self.assertIn("changed", suite.check_callbacks(prefix, detach, strict=True)[0])
+        self.assertEqual(suite.check_callbacks(prefix, unlock + detach, strict=True), [])
+        late = detach.replace("entered=12:01:02.100", "entered=12:00:00.100")
+        self.assertTrue(suite.check_callbacks(prefix, unlock + late, strict=True))
+        self.assertTrue(suite.check_callbacks(prefix, detach.replace("-1/-1/-1", "1/1/1"), strict=True))
+
+    def test_console_brackets_around_native_query(self):
+        rows = ("session=1", "console_begin=1", "query_begin=0", "state=0", "query_end=0", "console_end=1")
+        query = "".join(f"12:00:00.00{int(i >= 3)} Observe {field} pid=17\n" for i, field in enumerate(rows))
+        header = "Callback timing=2\n12:00:00.005 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        self.assertEqual(suite.locked_start(header + query), [])
+        for bad in (query.replace("session=1", "session=2"), query.replace("console_begin=1", "console_begin=4294967295"),
+                    query.replace("console_end=1", "console_end=2"), query.replace("session=1 pid=17", "session=1 pid=18"),
+                    query.replace(".001 Observe console_end", ".002 Observe console_end"),
+                    query.splitlines(keepends=True)[0], "".join(query.splitlines(keepends=True)[:-1])):
+            self.assertTrue(suite.locked_start(header + bad))
+        self.assertTrue(suite.locked_start(header.replace("timing=2", "timing=1") + query))
+        delayed = "12:00:00.002 Observe console_end=2 pid=17\n"
+        self.assertIn("delayed report", suite.locked_start(header + query, delayed)[0])
+
     def test_rejection_checks_deferred_input_even_without_logon(self):
         boot = dict(captures())["rejection"]
         header = "12:00:00.001 Gauge input_trace=deferred\n"

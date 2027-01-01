@@ -35,6 +35,8 @@ The app also cancels if it detects a service restart between checks, an unlocked
 
 If the app cancels at the final check or Windows rejects the password, it now asks the helper to [restore keyboard and mouse input before cleanup](docs/Recovery22.md#when-does-input-return-after-cancellation). You may still need to wait for Windows to show the sign-in prompt.
 
+After a [simulated crash](docs/Recovery22.md#was-the-unlocked-session-attached-to-the-console), Windows briefly reported the session attached to the console as unlocked. The sign-in screen was still the input desktop at both checks. We could not tell whether the user's desktop was visible or usable between checks.
+
 If either lock helper reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, the app leaves sign-in to you. A notification can still arrive too late to cancel.
 
 In [nine resets with the updated helpers](docs/Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight stopped at earlier checks. On the one automatic sign-in, both programs started behind the lock. Two observers saw an unlocked session earlier. The [test report](tests/qemu/Suite.md#check-the-first-sign-in-readings) now shows later warnings too, including a change of input desktop while Windows reported a lock.
