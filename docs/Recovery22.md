@@ -299,6 +299,31 @@ The host monitor briefly paused the guest for memory pressure after both program
 
 The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) originally stopped at the first unlocked reading. Replaying the same capture now reports the service reading and the later desktop change too. These are separate observations. We did not record continuous video or measure where input went during the change to `Default`.
 
+## What did the screen show?
+
+Between the second reset above and the manual unlock attempt, QEMU took 243 screen samples and saved 65 distinct frames. We inspected selected frames around the changes in the guest log.
+
+| Host capture times | What the samples showed |
+| --- | --- |
+| 23:03:51.216 to 23:04:01.010 | 28 samples of the same lock screen with the clock. The next frame showed the account and a spinner. |
+| 23:04:09.799 to 23:04:33.975 | 66 samples of the lock screen with the clock. |
+| 23:04:36.600 to 23:05:07.462 | 12 samples of the wallpaper without the clock. The next frame showed the password prompt. |
+
+These are host capture times. The guest recorded the session state and input desktop on its own clock. We cannot match a frame to the 159 ms between readings or rule out a change between samples. A report of `Default` alone does not tell us what was visible.
+
+### Did input reach a program?
+
+We checked the [earlier QEMU window tests](Protection21.md) separately. The test window recorded its own clicks and F6 presses. The service added a second timestamp when it forwarded each report. We used the window's timestamp to check when it handled the input.
+
+* **Both backup locks stopped.** The window recorded a click at 00:10:28.104 and F6 at 00:10:29.025. Windows had recorded no unlock. The new check flagged both inputs.
+* **The backup lock ran late.** Windows reported unlock at 00:13:07.354. The same window recorded a click at 00:13:17.630 and F6 at 00:13:18.257. It had recorded neither before unlock. The replay still flagged an earlier unlocked reading and a change to the `Default` input desktop.
+
+Those logs predate the current checkpoints. For this comparison we split the reports at Windows' unlock notification, or used the whole boot when there was no unlock. These are separate diagnostic runs. They cannot tell us where input went during the reset shown above.
+
+We also replayed six saved Crash captures without a test window. Five passed the ordinary checks. One had inconclusive unlock timing. All six failed the strict startup checks. Asking the [replay to require the window](../tests/qemu/Suite.md#optional-input-window) preserved those findings and flagged missing window reports in each capture.
+
+Four attempts to run a fresh window test ended during setup. The host monitor requested shutdown for memory pressure and all four guests exited cleanly. None reached the test reset.
+
 ## What these tests cannot show
 
 These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.

@@ -419,7 +419,66 @@ def check_callbacks(boot, tail, *, strict):
     return []
 
 
-def locked_start(boot, tail=""):
+WINDOW_EVENT = re.compile(
+    rf"Window ({v.CLOCK}) (\w+) state=(\d+) desk=(\d+) pid=([1-9]\d*)")
+
+
+def window_findings(before, after, sid, *, required=False):
+    """Check optional QEMU window reports against the manual unlock control."""
+    ready = []
+    windows = set()
+    receipts = []
+    errors = []
+    for pre_input, rows in ((True, before), (False, after)):
+        for logged, message in rows:
+            if not message.startswith("Window "):
+                continue
+            row = WINDOW_EVENT.fullmatch(message)
+            if not row:
+                errors.append("malformed test window report")
+                continue
+            handled, action, state, desktop, pid = row.groups()
+            if action in ("entry_started", "entry_exit", "entry_request", "delay"):
+                continue  # Older diagnostics also recorded the parent process.
+            windows.add(pid)
+            if v.elapsed(handled, logged) >= 43_200_000:
+                errors.append("ambiguous test window timestamp")
+            if action == "ready" and pre_input:
+                ready.append(pid)
+            elif action in ("click", "F6"):
+                if pre_input:
+                    errors.append(f"{handled}: test window received {action} before manual unlock")
+                else:
+                    receipts.append((handled, action, state, desktop))
+            elif action not in ("background", "foreground"):
+                errors.append("unexpected test window event or late start")
+            early = pre_input or any(not 0 < v.elapsed(t, handled) < 43_200_000 for t, _ in before)
+            if early and state != "0":
+                errors.append("test window could not confirm the lock")
+            if early and desktop == "1":
+                errors.append("test window reported the Default input desktop")
+    if not windows and not errors:
+        return ["missing test window reports"] if required else []
+    if len(ready) != 1 or windows != set(ready):
+        return errors + ["missing or ambiguous test window at the checkpoint"]
+    notice = f"Gauge WTS=8 sid={sid} "
+    unlocks = [(t, m) for t, m in after if m.startswith(notice)]
+    if len(unlocks) != 1 or unlocks[0][1] != notice + "user=LabSeat state=1":
+        return errors + ["missing or ambiguous unlock for the test window"]
+    # The window timestamps its own messages. The service can forward a
+    # pre-unlock click after it has already logged the unlock notification.
+    previous = unlocks[0][0]
+    for handled, action, state, desktop in receipts:
+        if (state != "1" or desktop != "1"
+                or not 0 < v.elapsed(previous, handled) < 43_200_000):
+            errors.append(f"{handled}: cannot confirm {action} in the same window after unlock")
+        previous = handled
+    if [r[1] for r in receipts] != ["click", "F6"]:
+        errors.append("expected one click followed by F6 in the unlocked test window")
+    return errors
+
+
+def locked_start(boot, tail="", *, require_window=False):
     """Check observations in one pre-input capture. Never infer a continuous lock."""
     events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
     logons = [(t, m) for t, m in events if m.startswith("Gauge WTS=5 ")]
@@ -443,11 +502,13 @@ def locked_start(boot, tail=""):
     # ambiguous clock order conservatively, as for the unlock poll below.
     lock_notice = re.compile(r"(?:Input|First|Second|Observe) WTS=7 ")
     helper_locks = [stamp for stamp, message in events if lock_notice.match(message)]
+    after = []
     for line in tail.splitlines():
         event = v.EVENT.match(line)
         if not event:
             continue
         stamp, message = event.groups()
+        after.append((stamp, message))
         if message.startswith(v.OBSERVER):
             report("sign-in observer header arrived after the pre-input capture")
         if TRACE_MARKER.match(message):
@@ -464,6 +525,8 @@ def locked_start(boot, tail=""):
                 stamp = query[1]
         if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
             report(f"delayed report: {warning}", stamp)
+    for error in window_findings(events, after, sid, required=require_window):
+        report(error)
     for error in deferred_trace_errors(events) + observer_queries(events):
         report(error)
     if not logon:
@@ -571,7 +634,8 @@ def check_startup_apps(boot, tail):
     return [f"missing {app} follow-up at unlock" for app in ("RUN", "STARTUP") if app not in returned]
 
 
-def check(folder, step, *, record=False, replay=False, leads=None, require_locked_start=False):
+def check(folder, step, *, record=False, replay=False, leads=None, require_locked_start=False,
+          require_window=False):
     freeze = re.fullmatch(r"(pause|unlock)(\d+)", step)
     stem = "pause" + freeze[2] if freeze else "main"
     path = folder / (stem + ".log")
@@ -621,11 +685,11 @@ def check(folder, step, *, record=False, replay=False, leads=None, require_locke
         boots = FIRMWARE.split(text)[1:]
         tail = FIRMWARE.split(capture[len(data):].decode("utf-8", errors="replace"), maxsplit=1)[0]
         errors.extend(check_callbacks(boots[-1], tail, strict=require_locked_start))
-        if require_locked_start:
+        if require_locked_start or require_window:
             if step == "reset":
                 errors.extend("off: " + error for error in locked_start(boots[-2]))
                 errors.extend("off: " + error for error in check_callbacks(boots[-2], "", strict=True))
-            errors.extend(locked_start(boots[-1], tail))
+            errors.extend(locked_start(boots[-1], tail, require_window=require_window))
             errors.extend(check_startup_apps(boots[-1], tail))
     if record and step in CHECKPOINTS and not errors:
         try:
@@ -644,7 +708,13 @@ def main():
     parser.add_argument("--record", action="store_true", help="Save a successful pre-input checkpoint")
     parser.add_argument("--require-locked-start", action="store_true",
                         help="Replay only. Check early lock readings and startup program identity at unlock")
+    parser.add_argument("--require-window", action="store_true",
+                        help="Crash replay only. Require strict startup checks and input window controls")
     args = parser.parse_args()
+    if args.require_window:
+        if args.profile != "crash" or not args.folder or args.step or args.record:
+            parser.error("--require-window needs a completed crash capture and no live options")
+        args.require_locked_start = True
     if args.require_locked_start and (not args.folder or args.step or args.record):
         parser.error("--require-locked-start needs a completed capture folder and no live options")
     steps = plan(args.profile)
@@ -663,7 +733,8 @@ def main():
     final = [s for s in steps if s in CHECKPOINTS or s.startswith("unlock") or s == "ownerrecover"]
     leads = {}
     errors = [f"{s}: {error}" for s in final for error in check(
-        args.folder, s, replay=True, leads=leads, require_locked_start=args.require_locked_start)]
+        args.folder, s, replay=True, leads=leads, require_locked_start=args.require_locked_start,
+        require_window=args.require_window)]
     report = dict(automated_checks="failed" if errors else "passed",
                   errors=errors, unlock_lead_ms=leads, separate_reviews=reviews)
     if args.profile == "crash" and (args.folder / "main.log").is_file():

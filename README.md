@@ -21,6 +21,8 @@ In [diagnostic tests for v0.2.2](docs/Recovery22.md), the scheduled app saw a lo
 
 In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. A [follow-up test](docs/Recovery22.md#when-did-the-service-start-checking-the-session) showed why the service can miss that gap. By the time it checked the session during sign-in, Windows had already sent it a lock notification.
 
+A lock reading alone cannot tell you what was visible or which app received input. We [reviewed screen captures and checked the test window’s input records](docs/Recovery22.md#what-did-the-screen-show) separately.
+
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.

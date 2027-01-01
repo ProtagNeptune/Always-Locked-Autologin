@@ -167,6 +167,51 @@ class SuiteTests(unittest.TestCase):
                     self.assertIn("delayed report", suite.locked_start(prefix, event)[0])
         self.assertEqual(suite.locked_start(prefix + RUN_RETURN.replace("state=1", "state=0")), [])
 
+    def test_window_receipts_use_the_handler_time(self):
+        prefix = ("12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+                  "12:00:02.000 Window 12:00:01.900 ready state=0 desk=9 pid=53\n"
+                  "12:00:32.000 Gauge n=1 sid=1 user=LabSeat state=0\n")
+        click = "12:01:01.000 Window 12:01:00.500 click state=1 desk=1 pid=53\n"
+        key = "12:01:02.000 Window 12:01:01.500 F6 state=1 desk=1 pid=53\n"
+        control = NOTICE + click + key
+        self.assertEqual(suite.locked_start(prefix, control), [])
+        for action in (click, key):
+            with self.subTest(action=action):
+                findings = suite.locked_start(prefix + action, control)
+                self.assertIn("before manual unlock", " ".join(findings))
+        delayed = "12:01:02.500 Window 12:00:31.999 background state=1 desk=9 pid=53\n"
+        self.assertIn("test window could not confirm", " ".join(suite.locked_start(prefix, control + delayed)))
+        for stamp in ("12:00:59.999", "12:01:00.200", "12:01:01.001"):
+            with self.subTest(stamp=stamp):
+                late = control.replace("12:01:00.500", stamp)
+                self.assertIn("window", " ".join(suite.locked_start(prefix, late)))
+
+    def test_window_control_requires_both_inputs_and_one_identity(self):
+        ready = "23:59:58.000 Window 23:59:57.900 ready state=0 desk=9 pid=53\n"
+        unlock = NOTICE.replace("12:01:00.200", "23:59:59.999")
+        click = "00:00:01.000 Window 00:00:00.500 click state=1 desk=1 pid=53\n"
+        key = "00:00:02.000 Window 00:00:01.500 F6 state=1 desk=1 pid=53\n"
+
+        def events(text):
+            return [suite.v.EVENT.fullmatch(line).groups() for line in text.splitlines()]
+
+        control = unlock + click + key
+        self.assertEqual(suite.window_findings(events(ready), events(control), "1"), [])
+        for before, after in (
+                ("", control), (ready * 2, control), (ready, click + key),
+                (ready, unlock + control), (ready, unlock + key), (ready, unlock + click),
+                (ready, control + key), (ready, unlock + key + click),
+                (ready, control.replace("01.500 F6", "00.400 F6")),
+                (ready, control.replace("pid=53", "pid=54")),
+                (ready, control.replace("sid=1", "sid=2")),
+                (ready, control.replace("desk=1", "desk=9")),
+                (ready, control.replace("F6 state=1", "F6 state=0")),
+                (ready.replace("desk=9", "desk=1"), control),
+                (ready.replace("state=0", "state=1"), control),
+                (ready + "23:59:58.001 Window broken\n", control)):
+            with self.subTest(before=before, after=after):
+                self.assertTrue(suite.window_findings(events(before), events(after), "1"))
+
     def test_desktop_switch_or_unlock_invalidates_locked_polls(self):
         logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
         for role in ("First", "Second", "Input", "Observe", "Gauge", "Watch"):
@@ -580,6 +625,13 @@ Gauge recurring=allowed boot=18 ticks=2000
             self.assertEqual(suite.check(root, unlock, replay=True), [])
             errors = suite.check(root, reset, replay=True, require_locked_start=True)
             self.assertIn("unlocked", errors[0])
+            self.assertNotIn("missing test window reports", errors)
+            argv = ["suite", "crash", folder, "--require-window"]
+            with patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as out:
+                self.assertEqual(suite.main(), 1)
+            findings = json.loads(out.getvalue())["errors"]
+            self.assertIn("reset-recurring: missing test window reports", findings)
+            self.assertTrue(any("unlocked" in message for message in findings))
 
     def test_crash_replay_labels_modified_guest_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:
