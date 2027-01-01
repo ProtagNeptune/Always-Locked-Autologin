@@ -285,14 +285,19 @@ On a fresh copy, the first reset again stopped at error 1722. Windows reported E
 | --- | --- |
 | 23:03:50.564 and 23:03:57.711 | The service approved both checks. |
 | 23:03:57.718 | The provider submitted the password. Windows reported success at 23:03:58.381. |
-| 23:03:59.718 and 23:03:59.877 | The early observer sampled an unlocked session, then a locked session. The 159 ms between samples does not measure desktop exposure. |
+| 23:03:59.718 | The early observer sampled an unlocked session. The input desktop read `Winlogon` immediately before and after the query. |
+| 23:03:59.821 to 23:03:59.859 | A separate service poll also reported the signed-in account unlocked on the active console. |
+| 23:03:59.877 | The early observer sampled a locked session. The 159 ms between its readings does not measure desktop exposure. |
 | 23:03:59.883 | Both lock helpers recorded sign-in after the provider's final check. |
 | 23:04:00.085 | The input helper reported a lock and released input. |
-| 23:04:00.133 | The service sampled a locked session for both sign-in and lock. Its readings alone missed the earlier unlocked state. |
+| 23:04:00.133 | Both the sign-in and lock callbacks sampled a locked session. The service poll had caught the earlier unlocked state. |
+| 23:04:32.201 to 23:04:59.344 | The observer recorded a change to the `Default` input desktop and then back to `Winlogon`. Eight periodic reports identified `Default` with a last known locked state. Four service polls reported a locked session during this interval. |
 | 23:06:15.811 and 23:07:16.204 | The Run and Startup programs each reported a locked session. The Startup program could neither read nor write the password store. |
 | 23:08:02.859 and 23:08:02.902 | After manual input, the service polled an unlocked session and then logged the unlock notification. The timing check was inconclusive. |
 
 The host monitor briefly paused the guest for memory pressure after both programs had started and before manual input. We matched both programs and Explorer by session, process ID and start time across unlock. The startup and recovery checks passed on this boot. The continuous-lock check failed. This was a diagnostic comparison, not a pass of the full suite.
+
+The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) originally stopped at the first unlocked reading. Replaying the same capture now reports the service reading and the later desktop change too. These are separate observations. We did not record continuous video or measure where input went during the change to `Default`.
 
 ## What these tests cannot show
 
