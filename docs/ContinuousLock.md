@@ -499,11 +499,27 @@ We selected Windows sign-in options and opened the password prompt with the mous
 
 This checks cancellation when the service observes a change. It cannot detect what happens between samples or establish protection after a successful submission. The [earlier reset with both approvals](#did-both-checks-pass-after-an-unexpected-restart) still shows why that distinction matters.
 
+### Did the provider detect a helper that stopped working?
+
+**Yes, when the signal arrived before the final check.** In the [v0.2.2 backport test](Recovery22.md#windows-11-home-reset-tests-on-2027-01-01), both console checks passed. A diagnostic delay kept the provider waiting after the Windows lock request. The first helper left its lock loop, set the shared signal and stayed alive before writing its batch.
+
+| Guest time | Observation |
+| --- | --- |
+| 16:32:45.181 | The provider recorded its Windows lock request. |
+| 16:32:45.195 | The wait for the stop signal completed. The provider detected the unavailable helper. |
+| 16:32:45.199 | The provider cancelled without submitting the password. |
+| 16:32:45.201 | The input helper reported releasing input. |
+| 16:32:45.961 | The first helper reported that it had seen cancellation. Its process ID matched the one at readiness. |
+
+We tested a stop before the final check. The delay made the order predictable. It did not measure how often this happens or simulate a blocked disk write. Both control resets without the delay stopped at the boot history check, so they provided no evidence about the handoff.
+
+**The remaining gap starts after the last check.** If the helper stops after the provider has handed control to Windows, its signal cannot recall the submission. A [credential provider](https://learn.microsoft.com/en-us/windows/win32/secauthn/credential-providers-in-windows) has no enforcement role. A successful [lock request](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) only starts the operation. Moving this check later cannot establish the guarantee.
+
 ### Pending QEMU checks
 
 | Test | Required evidence |
 | --- | --- |
-| A lock helper stops while writing its batch | Stop its lock loop before the final check. Keep its process alive during the write. Verify cancellation, input release and manual sign-in. |
+| A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
 | Reset just after setup | Check that the installation and account match survive a reset within seconds of setup. Record whether the provider ran before interpreting a manual prompt. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |

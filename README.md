@@ -169,7 +169,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | --- | --- |
 | [Service restarted between checks](docs/ContinuousLock.md#service-restart-between-checks) | Automatic sign-in stopped. Manual sign-in worked. |
 | [Input helper released input early](docs/ContinuousLock.md#early-input-release-after-an-unexpected-reset) | The app cancelled even though the helper was still running. |
-| [Lock helper stopped but stayed alive](docs/Recovery22.md#windows-11-home-reset-tests-on-2027-01-01) | The app cancelled before submitting the password. One manual sign-in started both programs. |
+| [Lock helper stopped but stayed alive](docs/ContinuousLock.md#did-the-provider-detect-a-helper-that-stopped-working) | The app cancelled before submitting the password. One manual sign-in started both programs. |
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
 
