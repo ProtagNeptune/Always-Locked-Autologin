@@ -121,7 +121,22 @@ The normal run **failed the strict lock check**. The observer saw an unlocked se
 
 On the delayed run, Windows accepted one manual password sign-in and started Explorer. The service recorded no lock during the next 44 seconds. The helper reported blocking input for 2,625 ms. The deadline prevented a late submission but did not cut the wait short. The host monitor briefly paused the guest after cancellation. A separate attempt ended during setup when the host reached its temperature limit. We excluded it from the comparison.
 
-We tested expiry before the session marker. We did not reproduce a stall inside the marker write, a failure to remove it or a pause after the final time check.
+### What if the session marker already exists when approval expires?
+
+The helpers use a temporary marker to recognise an automatic sign-in. If it survives cancellation, they could lock a later manual sign-in. In a separate diagnostic build we waited 2,300 ms immediately after the marker was created and before the provider checked the deadline again.
+
+We kept the usual service order. On the first two resets the app refused automatic sign-in because the boot query returned error 1722. Windows Event Log was still starting when the app checked. Neither boot reached the delay. After a third reset Windows Recovery reported insufficient memory for a RAM disk (`0xc0000017`). We selected **Retry**. The resulting boot recorded events 41 and 6008, no LSA event 320 and two service approvals. This run required operator input before Windows started.
+
+| Guest time | Observation |
+| --- | --- |
+| 19:45:54.761 | The provider started the delay after creating the marker. |
+| 19:45:54.773 | The independent observer detected the marker. A marker alone cannot confirm submission. |
+| 19:45:57.064 | The provider reported successful removal of the marker and temporary Windows lock request. |
+| 19:45:57.066 | The provider recorded expiry and cancellation. The input helper reported release after blocking input for 2,656 ms. |
+| 19:47:02.676 | Windows reported a manual sign-in. All ten console samples before we interacted with the sign-in screen showed no user. |
+| 19:48:20.676 | Explorer and both startup programs were running in the same session. All 84 console samples after sign-in showed an unlocked session. We saw no lock notification in those 78 seconds. |
+
+This case tested the time check immediately after a successful write. We did not reproduce a stall inside the write, a failure to remove the marker or a pause after the final time check.
 
 ### Earlier captures checked again
 
@@ -130,4 +145,4 @@ We tested expiry before the session marker. We did not reproduce a stall inside 
 
 ## What these tests cannot show
 
-We ran each case once or twice. These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.
+These diagnostic builds do not verify the release EXE or establish a failure rate. The tests did not measure desktop visibility or input delivery during the unlocked readings. They do not establish continuous locking. We did not test Windows Hello, a Microsoft account or a physical PC.
