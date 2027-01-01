@@ -534,12 +534,18 @@ We tested a stop before the final check. The delay made the order predictable. I
 
 **The remaining gap starts after the last check.** If the helper stops after the provider has handed control to Windows, its signal cannot recall the submission. A [credential provider](https://learn.microsoft.com/en-us/windows/win32/secauthn/credential-providers-in-windows) has no enforcement role. A successful [lock request](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) only starts the operation. Moving this check later cannot establish the guarantee.
 
+### Can the provider still cancel after creating the sign-in marker?
+
+Yes, while it still controls the submission. In the [second expiry test](Recovery22.md#what-if-the-session-marker-already-exists-when-approval-expires), the service saw the temporary marker during a delay after its creation. The provider then detected the expired approval and reported that it removed the marker and the lock request. Input returned. After manual sign-in, Explorer and both startup programs ran in the same session. We recorded no lock during the following 78 seconds.
+
+The marker is useful for timing a test. It can appear on a cancelled attempt, so any test of a stall after submission also needs the provider's submission record. The first two boots refused automatic sign-in after a boot history error. The third needed a retry in Windows Recovery. This test cannot establish unattended recovery after a crash.
+
 ### Pending QEMU checks
 
 | Test | Required evidence |
 | --- | --- |
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
-| Approval expires while creating the automatic sign-in marker | Confirm that the provider cancels before submission, clears the marker and the temporary lock request, and releases input. Verify that a subsequent manual sign-in stays unlocked. |
+| The provider cannot remove the marker after cancellation | Verify that input returns and a manual sign-in stays unlocked. Test a blocked write separately from the delay after a successful write. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
 | Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |

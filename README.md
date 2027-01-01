@@ -29,6 +29,8 @@ In the **v0.2.2 draft**, the app checks twice that Windows reports the same cons
 
 The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
 
+In [two delay tests](docs/Recovery22.md#when-does-the-second-approval-expire), the app cancelled automatic sign-in and returned control to the keyboard and mouse. We could sign in manually both times. On a normal boot, Windows still reported an unlocked session during automatic sign-in.
+
 If you see **Check Windows lock settings**, the app cannot confirm that your account allows locking. Setup and changes stop. If the service detects a policy conflict after setup, it pauses the app’s automatic sign-in. After correcting the policy, open the app and enter your password to enable it again.
 
 **Windows can still sign you in after a prepared restart.** Choose **Disable** to turn off both methods and remove the saved password. The service can miss a policy change when your profile is unloaded. Even when all checks pass, Windows can unlock the session during sign-in.
