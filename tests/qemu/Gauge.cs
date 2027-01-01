@@ -137,14 +137,24 @@ class Gauge : ServiceBase
 
     protected override void OnSessionChange(SessionChangeDescription d)
     {
+#if LAB_OBSERVE_SIGN_IN
+        string entered = Bench.Time();
+#endif
         if ((int)d.Reason == 5)
             sid = d.SessionId;
         string user = LabSession.ConsoleUser(d.SessionId);
         string start = Bench.Time();
         int state = LabSession.State(d.SessionId);
         string end = Bench.Time();
-        Bench.Note("Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
-                   " state=" + state + ((int)d.Reason == 5 ? " sample=" + start + "/" + end : ""));
+        string message = "Gauge WTS=" + (int)d.Reason + " sid=" + d.SessionId + " user=" + user +
+                         " state=" + state + ((int)d.Reason == 5 ? " sample=" + start + "/" + end : "");
+#if LAB_OBSERVE_SIGN_IN
+        // Keep the original report time and its replay limits. Attach the
+        // earlier times to the same serial write, even for concurrent callbacks.
+        message += "\nCallback reason=" + (int)d.Reason + " sid=" + d.SessionId +
+                   " entered=" + entered + " sample=" + start + "/" + end;
+#endif
+        Bench.Note(message);
     }
 
     static void Arso()
@@ -370,7 +380,7 @@ class Gauge : ServiceBase
         var timer = Stopwatch.StartNew();
         Bench.Note("Gauge ready");
 #if LAB_OBSERVE_SIGN_IN
-        Bench.Note("Gauge observer enabled trace=deferred");
+        Bench.Note("Gauge observer enabled trace=deferred\nCallback timing=1");
 #endif
         string prev = "";
         long beat = 0, due = 0;
