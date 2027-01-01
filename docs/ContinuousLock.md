@@ -1,0 +1,497 @@
+# What would establish continuous locking in v0.3.0?
+
+**The current design does not establish continuous locking.** The goal covers the local console from the start of automatic sign-in until the user authenticates to unlock Windows. The desktop must stay hidden and must not accept keyboard, mouse or touch input. Normal interaction with the Windows sign-in screen must remain available.
+
+## What protects the session?
+
+| Mechanism | What the evidence supports |
+| --- | --- |
+| [Windows Automatic Restart Sign-On](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) | Windows prepares sign-in for eligible restarts and shutdowns. In the [countdown tests](RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash), neither abrupt reset resulted in automatic sign-in. |
+| [Credential provider](https://learn.microsoft.com/en-us/windows/win32/secauthn/credential-providers-in-windows) | The provider submits credentials. Windows enforces authentication. A report that the helpers are running cannot establish what Windows will display after sign-in. |
+| [Experimental lock request](WindowsLock.md#what-can-go-wrong) | The app asks Windows to lock at sign-in. We have no documented assurance that Windows will honour the request on every supported boot. |
+| [LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) and [BlockInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) | A lock request is asynchronous. Windows can restore input when the blocking thread exits. Neither action establishes a lock before sign-in. |
+
+## Who controls the screen during sign-in?
+
+Windows controls the switch from the sign-in desktop to the user's desktop. Microsoft [describes two triggers](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops) for that switch. The shell can signal that it is ready, or 30 seconds can elapse. [Delaying Explorer](Recovery22.md) cannot keep the sign-in desktop active indefinitely. A scheduled task can also start before Explorer.
+
+The [Windows restart policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowslogon) covers eligible planned boots. Its **Always Enabled** option concerns BitLocker requirements. It does not document a way to prepare a sign-in after an unexpected loss of power.
+
+### Would a separate desktop keep startup apps hidden?
+
+Windows can [assign a thread to a desktop](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop). That choice affects where the thread creates its windows. A task launched independently can still use the default desktop. Moving the shell to a separate desktop would leave that task outside the app's control.
+
+[SwitchDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-switchdesktop) changes which desktop is visible and receives input. It offers no way to reserve that desktop until an authenticated unlock. Microsoft also documents that a process associated with a secure desktop, including a custom UserInit process, cannot use this call to switch desktops. A blank desktop would give us no assurance that Windows will keep the user's desktop hidden if the app stops.
+
+### Can the provider wait for a lock before letting Windows proceed?
+
+The provider can [return credentials or decline to submit them](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/ne-credentialprovider-credential_provider_get_serialization_response). That interface has no option to make submission conditional on Windows keeping the desktop locked. A lock flag on the vacant console describes the session before authentication. It cannot confirm what happens when Windows signs the user in.
+
+By the time [ReportResult](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/nf-credentialprovider-icredentialprovidercredential-reportresult) runs, Windows has an authentication result. Windows [ignores the return value of session change messages](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change). Neither interface lets a helper veto a desktop switch. The older [GINA shell activation callback](https://learn.microsoft.com/en-us/windows/win32/api/winwlx/nf-winwlx-wlxactivateusershell) is unavailable on Windows 11.
+
+The missing step is a Windows commitment **before submission** that the new session will stay protected even if the provider, helpers and service all exit. If Windows cannot make that commitment, the design must decline submission. Declining on every unexpected restart would still leave crash recovery unsolved.
+
+[Unattended Power Automate flows](https://learn.microsoft.com/en-us/power-automate/desktop-flows/run-unattended-desktop-flows) keep the local screen locked while they run in a Remote Desktop session. They do not start the console session. [Windows Home](https://learn.microsoft.com/en-us/power-automate/desktop-flows/requirements) also lacks the unattended cloud runtime. This cannot provide the requested local session after a crash.
+
+### Can Windows isolate the apps until unlock?
+
+The user must get back the same Windows account, session and running programs. These alternatives change what starts or who can interact with it.
+
+| Windows feature | What happens at the console |
+| --- | --- |
+| [Assigned Access](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/) | A single-app kiosk runs an interactive app above the lock screen. The multi-app option exposes a restricted desktop. Windows Home supports neither mode. |
+| [Custom Logon](https://learn.microsoft.com/en-us/windows/configuration/custom-logon/) | It can hide the Welcome screen. It leaves Winlogon's credential handling unchanged and makes no commitment to keep the desktop locked. |
+| [Agent workspace](https://support.microsoft.com/en-gb/windows/ai/ai-features/experimental-agentic-features) | The preview runs apps in a separate session under a separate account. Unlocking the user's account does not return to that session. |
+
+## What if Windows policy prevents locking?
+
+Microsoft documents [Remove Lock Computer](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-ctrlaltdel#disablelockcomputer) as a restriction on the user. The development manager reads `DisableLockWorkstation` in the signed-in account's loaded registry hive. It accepts an absent restriction or a zero DWORD. A missing hive, a failed read, an unexpected type or size, or a nonzero value stops setup. The app never changes this policy.
+
+The manager checks when it displays the controls, before verifying the password, after checking the account again and just before activation. A refusal before installation leaves the existing settings intact. A failure during installation uses the normal rollback procedure. **If sign-in is already enabled, choose Disable before restarting.** Uninstall remains available.
+
+### What if the policy changes after setup?
+
+The development service checks the policy while it recognises the configured user at the console. It also checks before each of the two fallback approvals. It reads the account's [loaded settings](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-hives) under `HKEY_USERS`. It never loads an offline profile.
+
+If the service detects a restriction, malformed data or a read error, it refuses further approvals. It moves the app's `armed` file to `paused` so the next boot also skips fallback. If the move fails, the running service remembers the refusal and retries. A crash before it saves the pause could lose that decision. The service keeps monitoring any automatic sign-in already in progress.
+
+The pause leaves the Windows restart sign-in preference unchanged. Windows can still handle a prepared restart. After correcting the policy, open the manager and enter the account password to enable fallback again.
+
+**The service can miss a change.** Windows normally has no account profile loaded before sign-in. In that case the service has no new policy reading. The account can also sign out or the computer can crash between checks. An absent restriction cannot establish that Windows will keep the desktop locked during sign-in.
+
+### QEMU results
+
+On 2027-01-01 we ran [the account policy test](../tests/qemu/README.md#account-lock-policy) on Windows 11 Home 26300.10251. The fixture changed the registry type while the manager was open. It used the string `0` in place of a DWORD.
+
+The earlier image checked the policy during setup. Its SHA-256 was `95de67e93b8c3faa5b48e58a23c2ee5234f923eebc4b3b0ddc2ffe3568bd469e`. The manager refused to save changes, but the existing installation stayed active.
+
+We repeated the test with the service check. The new image had SHA-256 `0361c845c9323b26c822ac84b6943c9be188bb31df683d5cf7fdef1fa3eb092e`.
+
+| Action | Result |
+| --- | --- |
+| Test on next boot | The manager reported the policy problem. The original settings remained intact. |
+| Remove the test value and enable every boot | The manager rejected a wrong password, then accepted the correct disposable password. |
+| Reintroduce the invalid value and wait without clicking | The service paused fallback before the fixture pressed **Save changes**. The saved file remained in place and Windows restart sign-in stayed on. |
+| Save without a password and remove the invalid value | The manager refused the change. Fallback was still paused 1.8 seconds after the fixture removed the value. |
+| Disable, cancel removal, then uninstall | Disable removed the saved password and turned off restart sign-in. Cancelling preserved the installation. Uninstall restored the settings checked by the fixture. |
+
+All [27 offline checks](../tests/LockPolicyTests.cs) passed, including an explicit restriction, failed reads and a profile unloading after a refusal. The guest test covered the invalid type and the absent value. We did not enable the restriction, restart the paused guest or attempt automatic sign-in in this test.
+
+### Did the policy pause survive an unexpected reset?
+
+Yes, in one [separate Windows 11 Home test](../tests/qemu/README.md#unexpected-reset-after-a-policy-pause) on build 26300.10251. The diagnostic image had SHA-256 `82a4636379455df17ac5a87229296be8c46f8f07a50b8453ee1db0a369782529`.
+
+We enabled sign-in on every boot. The service paused fallback after detecting the invalid policy value. We removed that value before resetting QEMU. This let us check whether the saved pause survived after the original reason had gone.
+
+| Guest time | Observation |
+| --- | --- |
+| 14:48:33 | The test confirmed the policy value was absent and fallback remained paused. |
+| 14:49:37 to 14:51:10 | The observer recorded 11 readings with nobody signed in. It found the pause marker and no activation marker. |
+| 14:50:05 | Windows events 27, 41 and 6008 identified a new full boot after an unexpected shutdown. No LSA 320 event indicated a prepared restart. |
+| 14:51:18 | Windows recorded one sign-in after manual password entry. The desktop notice asked us to check the Windows lock settings. |
+| 14:52:05 and 14:52:16 | The Run and Startup programs started in that session. Neither appeared in the log saved before manual entry. |
+| 14:53:31 to 14:53:38 | The manager showed the pause. The policy value was absent. Disable removed the saved password, and uninstall restored the settings the fixture checked. |
+
+This run tested manual recovery after the service saved a pause. It did not test a crash during the save or establish a continuous lock during automatic sign-in.
+
+## What cancels fallback before sign-in?
+
+The development version checks that its session is [attached to the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) and that [the input desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) is Winlogon. Checking just the desktop name is insufficient. A disconnected session can report the desktop it would use on reconnect.
+
+Windows can [ask for sign-in credentials during unlock](https://learn.microsoft.com/en-us/windows/win32/api/credentialprovider/ne-credentialprovider-credential_provider_usage_scenario). The provider therefore asks the service twice whether the console session is vacant. It asks once before reading the saved password and again after starting the helpers. Before each approval the service [queries Windows for the session user](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) again. Only an empty, terminated string counts as vacant. A failed query, missing data or a malformed response cannot authorise sign-in.
+
+The service also checks the [connection state](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) and [lock flag](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w) on both requests. It requires `WTSConnected` and `WTS_SESSIONSTATE_LOCK` for the same session. `WTSActive` means a user has signed in, even if the separate name query returned an empty string. The service refuses an unknown state, an incomplete reply or a different session number.
+
+The two checks now share one attempt ID. The service remembers the first approval in memory and accepts the matching second request only once, for the same session. A service restart loses the first approval. Fast Startup clears it when the service grants a new attempt. The provider and service reject replies and requests from older versions that checked each reading independently.
+
+Any session change notification the service processes during the checks invalidates the pair. Even a notification for another session can require manual sign-in. While the first approval is pending, the service also checks the session on each poll. It cancels if the console changes, someone signs in, the session disconnects or unlocks, or Windows cannot confirm the state. A later safe reading cannot restore a cancelled approval.
+
+The first approval expires after 15 seconds on the service's stopwatch. This limits how long the service keeps polling if the provider stops. The service checks the deadline again when it answers the second request. A slow sign-in can therefore require manual entry. If the second check fails, the provider signals the input helper to release input and discards the prepared credentials.
+
+**A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. A notification can arrive after the service decides to approve the second request. Neither check controls what Windows displays after submission.
+
+The [offline tests](../tests/SessionRecoveryTests.cs) simulate notifications during and between checks, a service restart, a console that moves away and back, and a repeated or mismatched second request. They also cover an unlocked or unreadable poll between safe readings and a second request just before or at the deadline. The [paired check tests](#what-happened-with-the-paired-checks) are separate from the earlier guest results.
+
+On 2027-01-01 all 181 offline console and recovery checks passed. With otherwise safe readings, the service accepted the second request at 14,999 ms and refused it at 15,000 ms. The [guest test](#one-unlocked-reading-between-approvals) confirmed that a single simulated unlock cancelled the first approval and that manual sign-in worked.
+
+The provider also requires a fresh [Windows lock request](WindowsLock.md#what-can-go-wrong) and a saved cleanup receipt. It cancels if it finds an existing value, if setup fails or if it cannot confirm the value and key timestamp before handoff. The check cannot make the write and sign-in atomic. Another process can still change the setting, and Windows can ignore it.
+
+**The development build still submits credentials when these checks pass.** It can detect some failures before sign-in, but it cannot detect in advance whether Windows will honour the request. That is why the current fallback fails the [release criteria](#release-criteria) even on a boot where every check succeeds.
+
+### What if the service exits after approving sign-in?
+
+The [Service Control Manager](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryservicestatusex) reports the last status it received. The app's readiness record can also outlive the process that wrote it. After the second reply, a replacement service could be running without knowing about the first service's approval.
+
+The development provider now opens a handle to the original service process before asking for the first approval. It checks the process ID against the service status and readiness record. It also [checks the original handle without waiting](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject). It repeats these checks when requesting and accepting each reply and on both sides of the Windows lock request.
+
+If it cannot confirm the original process, it declines sign-in. If the helpers have started, the provider signals input release. If it has written a lock request, it follows the [usual cleanup rules](WindowsLock.md#what-can-go-wrong). A process can hang while its handle still indicates that it is running. It can also exit after the final check.
+
+## What if a helper stops before sign-in?
+
+A readiness file can remain after a helper exits. The development version keeps the original process handles for both lock helpers and the input helper. It [checks those handles](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects) while waiting for readiness and immediately before and after asking Windows to lock at sign-in.
+
+If a process has exited or the check fails, the provider cancels the attempt without handing credentials to Windows. It signals the input helper to release input. If it already requested a Windows lock, it also attempts to [undo its own request](WindowsLock.md#what-can-go-wrong).
+
+**A running process does not prove that the screen is protected.** A helper can hang or stop after the last check. Windows can also ignore the lock request. The check and the sign-in are separate operations.
+
+### What if the input helper releases input but keeps running?
+
+The helper can still be writing logs or checking cleanup after it has released input. Its process and the registry key used for cleanup can both outlive the block.
+
+The development provider creates a fresh [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) in the console session. It refuses to reuse an existing event. The input helper signals readiness after Windows accepts the input block. It [clears the signal](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-resetevent) before calling Windows to release input. The helper does not wait for acknowledgement.
+
+The provider checks the signal when the helpers report ready and on both sides of the lock request. A missing signal or failed check cancels automatic sign-in. The provider also checks the original process handles in case a helper exits without clearing the signal.
+
+**The signal only tells us what the helper reported.** [Windows can restore input independently](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput), for example on Ctrl+Alt+Delete. The helper can also start releasing input after the final check. The signal has no control over what the screen displays.
+
+The [offline regression test](../tests/test_lab.py) adds a helper exit, a failed process check, an unconfirmed input signal, desktop or request, or a cancellation to an otherwise successful sign-in log. The verifier must reject each case, even when the error arrives after the lock report. This checks how we interpret logs. It does not exercise the Windows provider.
+
+## Windows 11 Home test results
+
+On 2026-12-31 we tested a diagnostic build in disposable QEMU copies of Windows 11 Home 26300.10251. We used one local account with **Enable every boot** and disabled Windows restart sign-in in the guest to exercise fallback. Test programs started from a scheduled task, the Run key and the Startup folder. The diagnostic EXE had SHA-256 `fd8e5deb076ad7d7e87e8e627ef4e7587c7e382861f652d2d0e8cdbfe37de61e`.
+
+| Test | Observation |
+| --- | --- |
+| Input helper exited after readiness | The provider detected the exit, removed its request and cancelled. Windows accepted manual sign-in and all three test programs started. |
+| One lock helper exited after readiness | The provider cancelled and removed its request. The input helper reported release. Manual sign-in worked and all three programs started. |
+| The test supplied an existing DWORD of zero | The provider left the value at zero and cancelled. Input resumed, manual sign-in worked and all three programs started. |
+| The test removed the new request before the final check | The provider detected the missing request, cancelled and left it absent. The input helper released input. |
+| Next boot after the lock helper failure, without a forced exit | Windows accepted one automatic sign-in. The observer saw an unlocked session at sign-in and a locked session 122 ms later. All three programs ran while locked. One manual unlock returned to the same session. |
+| Simulated power loss after that unlock | The app signed in once. All three programs started while locked and one manual unlock returned to the same session. The state at the start of sign-in is inconclusive. |
+
+For each forced exit the diagnostic build waited for the process to finish after the provider wrote its request and before the final check. In all four cancellation cases, no automatic session marker remained. We checked the logs before using the Windows password option. All four manual sign-ins worked, all three startup programs ran each time and we saw no unexpected lock during observation.
+
+The host monitor paused the VM during shutdown and again during the next boot. It resumed before automatic sign-in. The 122 ms separates two guest observations. It does not measure how long the desktop was visible or usable. The unlocked reading rules out a continuous lock on this run.
+
+We then stopped QEMU without shutting down Windows and booted the same disk again. This simulates an unexpected loss of power. The input helper recorded sign-in at 22:24:09.185 and a lock notification at 22:24:09.236. The observer logged its first sign-in reading as locked at 22:24:09.238. The reading could already reflect the lock. The old observer did not record when it queried a locked session. The [updated observer and replay check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now account for this uncertainty.
+
+### What did the second observer see?
+
+On the same Windows build we repeated the tests with session-specific approvals and the updated sign-in observer. We also enabled a second observer in the disposable guest. It sampled session state and the input desktop before the provider submitted credentials and throughout startup. The diagnostic EXE had SHA-256 `f59944dfeecda8a822ed66d4c5f13c6c39fc00fb99f385bdc1aaa93e8b49549a`. Adding an observer can change timing.
+
+First we substituted another session number in the second approval. The provider cancelled before submitting credentials. The input helper reported release 6 ms later. The mouse opened Windows sign-in options. One manual sign-in started all three test programs and we saw no further lock. This tested the reply check. We did not physically detach the console.
+
+We then booted a fresh copy of the same installation without changing the approval. After unlocking it, we stopped QEMU without shutting down Windows and booted that disk again. Windows recorded Kernel-Power event 41. The table shows guest times from each boot.
+
+| Boot | Second observer saw unlocked | Next locked reading | Service queried at sign-in | Service result |
+| --- | --- | --- | --- | --- |
+| Normal fallback | 22:56:05.112 | 22:56:05.213 | 22:56:05.239–05.245 | Locked |
+| After power loss | 22:59:02.053 | 22:59:02.141 | 22:59:02.157–02.179 | Locked |
+
+The two observations were **101 ms** apart on the first boot and **88 ms** apart on the second. Both service queries began after the lock. The intervals measure the separation between readings. They cannot establish how long the session was unlocked or whether the desktop was visible or usable. The host paused the first VM later, after the lock. The second log contained padding before the initial offer. The approval, submission and state records in the table were readable.
+
+On both boots the input desktop initially read Winlogon. About 20 seconds after the lock it changed to Default while Windows still reported a lock and the screen capture showed the lock screen. The desktop name alone cannot establish that input reached a user app. We did not test input delivery during the transition.
+
+Each boot recorded one automatic sign-in. The scheduled task, Run entry and Startup shortcut each launched once while locked. One password entry unlocked the same session with the same Explorer process. The strict replay rejected both captures because the second observer recorded an unlocked state.
+
+### Which desktop was active when Windows reported an unlocked session?
+
+On the same Windows 11 Home build, we selected **Test on next boot** and reset the disposable VM without shutting down Windows. Windows recorded a new Kernel-Power event 41. We used the [diagnostic image](../tests/qemu/Suite.md#check-the-first-sign-in-readings) with SHA-256 `f00fae2969d35f7a7576ad4bf930de32f79771232257f2606ea7b7a1e3027698`. The table shows guest times from the original trace.
+
+| Query interval | Input desktop before | Windows session state | Input desktop after |
+| --- | --- | --- | --- |
+| 23:15:12.237–12.246 | Winlogon | Locked, before submission | Winlogon |
+| 23:15:13.163–13.163 | Winlogon | Unlocked | Winlogon |
+| 23:15:13.215–13.229 | Winlogon | Locked | Winlogon |
+
+The provider submitted at 23:15:12.352 and recorded success at 23:15:12.666. The input helper reported release at 23:15:13.253. **The unlocked and locked results were 66 ms apart.** This measures the time between completed queries. Winlogon at both ends of a query cannot tell us what appeared between readings or where input went.
+
+The Run entry and Startup shortcut both reported a lock. One password entry unlocked the same session with the same Explorer process.
+
+**The automated check failed.** The host paused the VM several times. The service that forwards logs started about 156 seconds after submission on the guest clock. It missed the sign-in notification and skipped trace lines older than 12 seconds. We inspected the original guest trace after unlocking. That manual check cannot replace the missing live evidence. We then changed the diagnostic collector to label skipped readings separately.
+
+### Did both checks pass after an unexpected restart?
+
+**Yes, but Windows still reported an unlocked session after submission.** We repeated the one-boot trial on Windows 11 Home 26300.10251 in a disposable QEMU guest. We reset it without a shutdown. Windows recorded a new Kernel-Power event 41. The [observer image](../tests/qemu/Suite.md#check-the-first-sign-in-readings) had SHA-256 `c03ff4003abcbb76f405b3d4831d38b6fb35246b9fbb4d6e606037dca57abb84`.
+
+| Guest time | Observation |
+| --- | --- |
+| 00:15:51.392 and 00:15:51.678 | The service approved the same locked, connected, vacant console twice. |
+| 00:15:51.681 | The provider submitted credentials. |
+| 00:15:52.248 | The observer read **unlocked**. It saw Winlogon immediately before and after the query. |
+| 00:15:52.305 | The observer read **locked**. Both desktop checks still returned Winlogon. |
+| 00:15:52.335–52.502 | The service sampled the session on the sign-in notification and saw a lock. |
+| 00:16:21.235 | The observer reported the `Default` input desktop. The service still saw a lock at 00:16:22.908. We later saw the lock screen. |
+| 00:17:21.871 and 00:18:37.030 | The Run program and Startup shortcut both reported a lock. |
+| 00:19:13.756 | Windows reported an unlock after one password entry. The next poll showed the same session and Explorer process. |
+
+The **Quick recovery check passed**. During manual unlock, the service started its first unlocked poll 120 ms before it logged the unlock notification, within the [replay tolerance](../tests/qemu/Suite.md).
+
+**The stricter startup check failed.** The unlocked and locked results during startup were 57 ms apart. That interval does not tell us how long the session was unlocked. Neither the session flag nor the desktop name tells us whether anyone saw the desktop or could use it.
+
+### Can a late collector fill gaps in the live evidence?
+
+After saving the completed trial, we restarted the guest's logging service. It labelled 12 old records `Earlier`. All 12 matched the live trace. When we substituted only that history for the observer's live records in an offline check, the verifier rejected the missing pre-submission query. This tests how the collector handles old data. We did not reproduce the original boot delay.
+
+### What if the second check reports an unlocked session?
+
+We used a separate diagnostic image on the same Windows build, with SHA-256 `ecb21ee70cc96222e44bb3727cea5c7226f89f4f40843d0a3fd52d34ed558005`. We waited 40 seconds after setup confirmed the trial before requesting a reset. After the first approval, the test service substituted an unlocked flag for the second locked reading before running the normal decision code. The independent observer still saw a locked, vacant console. This tests the app's response to a simulated change.
+
+| Guest time after the reset | Observation |
+| --- | --- |
+| 00:39:56.570 | The first check passed. |
+| 00:39:56.809 | The input helper reported that it had blocked input. |
+| 00:39:56.834 | The service recorded the simulated unlocked flag. |
+| 00:39:56.860 | The second check failed. The provider cancelled and the input helper reported release. |
+| 00:40:49.409 | After we selected **Sign-in options** and entered the password, Windows reported a manual sign-in for the enrolled account. |
+
+The trace contained no automatic submission. We could use the mouse and keyboard at the Windows sign-in screen. The Run entry started at 00:41:43.706 and the Startup shortcut at 00:42:09.912. Neither started on this boot until we signed in. We saw no further lock or sign-out before the test ended.
+
+We excluded two earlier attempts. One reset about four seconds after setup left no provider trace, and the logger could not identify the manual session as the enrolled user. The cause remains unknown. In another attempt the test did not inject the fault and the app signed in. We changed the guest name comparison in the test to ignore case and required an explicit fault record. A password prompt alone cannot show why automatic sign-in stopped.
+
+### What happened with the paired checks?
+
+On 2027-01-01 we tested development commit `1377de8` on Windows 11 Home 26300.10251 in a disposable QEMU guest with two virtual cores and 1,024 MiB of RAM. The setup window still showed v0.2.1. The diagnostic image had SHA-256 `58b96a11734b5395347043d7b5afe0bdefbb6e2177ac6c9054c8f87fbc61366c`.
+
+We armed a one-boot trial and reset QEMU without shutting down Windows. Windows recorded a new Kernel-Power event 41. The two approvals covered the same session. **Two independent observers still saw an unlocked session after submission.**
+
+| Guest time | Observation |
+| --- | --- |
+| 01:25:47.339 and 01:25:48.565 | The provider accepted both service replies. |
+| 01:25:48.571 | The provider submitted credentials. |
+| 01:25:51.018 and 01:25:51.372 | The desktop observer read unlocked, then locked. Both queries started and ended on Winlogon. |
+| 01:25:51.326–51.328 | The service observer also read unlocked in a routine poll. |
+| 01:25:51.382 | The input helper reported a lock and released input. |
+| 01:27:22.227 and 01:28:04.118 | The Run program and Startup shortcut both reported a lock. |
+| 01:28:37.415 | After one password entry Windows reported an unlock. The next poll showed the original session and Explorer process. |
+
+The **354 ms** between the desktop observer's readings measures sample spacing. It does not measure access to the desktop. The host recorded 272 screen samples after reset and before manual input. None failed. The longest gap between capture calls was 2.63 seconds. We saw the Windows lock screen and sign-in progress in the reviewed frames. We did not establish the offset between the host and guest clocks or test input delivery in that interval.
+
+**The automated Quick check did not pass.** The observer recorded the lock notification 16 ms before the sign-in notification. The verifier could not associate that earlier lock with this sign-in. We saved the log separately before manual input and did not create a verified checkpoint. The first unlocked poll during manual unlock began 143 ms before the unlock notification. Without the verified checkpoint, the timing check remains inconclusive.
+
+### Can the second check stop sign-in?
+
+We excluded two attempts to simulate a session change on separate copies. Both recorded a new Kernel-Power event 41. On the first boot the provider made no offer. Neither check ran. On the second boot the provider accepted both replies and signed in. The log had no record of the simulated change. The desktop observer sampled unlocked and then locked 188 ms apart. A second observer also read unlocked. We cannot attribute the different outcomes to the delay between setup and reset.
+
+We changed the lab's computer name comparison to ignore case and added a record of the selected test. To count a refusal, we require evidence of the change or service restart between checks, a negative second reply, cancellation before submission, input release and a successful manual sign-in.
+
+On the next reset, the observer confirmed the selected test, but the provider made no offer. We restarted from the Windows sign-in screen without signing in first. The provider then offered the trial, failed its **first** check and reported that it had discarded the saved password. We signed in manually. The log still listed the earlier crash, with the same event number and timestamp. This second boot was a planned restart. Neither boot tested the second check.
+
+#### Simulated change between two safe readings
+
+We used a fresh copy and a normal restart directly after setup. The diagnostic image had SHA-256 `41b1fec4a69b44b43263a2508b2895aa8921003c6c378879526e6dbbf0afbef3`. It added a four-second delay after the first reply. The service called the same invalidation method it uses on session changes, after deciding to approve the first request and before returning that reply. We did not physically change the console or test Windows notification delivery.
+
+Both queries found the same vacant, connected and locked session. The same service process refused the second request at 02:04:31.827. The provider recorded cancellation at 02:04:31.843 without submitting credentials. The input helper reported release 4 ms later. We selected the password tile with the mouse. The host briefly paused the VM when a second guest exited, then resumed before password entry.
+
+Windows reported one manual sign-in at 02:05:19.563. The Run program and Startup shortcut each ran once in that session. We saw no further lock or sign-out before shutdown. This shows that the service discarded a stale approval on a planned restart. It leaves the interval after a successful submission unresolved.
+
+#### Service restart between checks
+
+This test predates the [service process check](#what-if-the-service-exits-after-approving-sign-in). We used the same diagnostic image on a separate copy and again requested a normal restart after setup. This time the guest stopped and started the app's service after the first reply. It did not simulate a session change.
+
+| Guest time | Observation |
+| --- | --- |
+| 02:13:18.133 | The original service (PID 2616) found a vacant, connected and locked console. The provider accepted its reply. |
+| 02:13:18.155–19.661 | The test requested and confirmed a service restart. |
+| 02:13:22.464 | The replacement service (PID 3696) saw the same session and flags. It explicitly refused the second request. |
+| 02:13:22.494 | The provider recorded cancellation and the input helper recorded release. The log showed no credential submission. |
+| 02:13:58.896 | Windows reported one manual sign-in after we selected the password tile and entered the password. |
+| 02:15:19.179 and 02:15:42.026 | The Run program and Startup shortcut each ran once in that session. We saw no further lock or sign-out before shutdown. |
+
+The Startup shortcut also ran during setup, before Windows restarted. We excluded that launch. Both refusal tests used a delay to make the change reproducible. Neither demonstrates continuous protection if Windows proceeds with automatic sign-in.
+
+#### Service restart after both approvals
+
+We then added the [service process check](#what-if-the-service-exits-after-approving-sign-in). We repeated a planned restart with a fresh one-boot trial on the same Windows 11 Home build. The diagnostic image had SHA-256 `8c5cbd923143a5181549715619d3f409fb4772dd9a08916343727e53c825df31`. Only the fault image delayed the provider for 5.5 seconds after it saved the lock request. A separate observer in the guest waited for both the second approval and the cleanup receipt before restarting the service.
+
+| Guest time | Observation |
+| --- | --- |
+| 02:31:44.797 and 02:31:45.356 | The provider accepted both replies for session 1. |
+| 02:31:45.358 | The provider recorded the Windows lock request. |
+| 02:31:45.404–47.094 | The guest requested and confirmed the restart of the service. |
+| 02:31:50.878 | The provider could no longer confirm the original service. It reported successful removal of the request and cancelled. The input helper reported release. |
+| 02:32:23.995 | After we chose the password tile with the mouse and entered the password, Windows reported one manual sign-in. |
+| 02:33:49.936 and 02:34:43.442 | The Run program and Startup shortcut each ran once in that session. |
+
+We saw no automatic submission, unexpected lock or sign-out before shutdown. The delay made the restart observable before the final check. It did not test a service exit after that check.
+
+#### Normal restart with the same service
+
+We tested the same check without the delay or service restart on a separate Windows 11 Home 26300.10251 guest. The diagnostic image had SHA-256 `2bc4e407572b755d98ed24af54b9455de80ead37a989b7348c80b6470bf9cc6c`. This was a planned restart with the app's one-boot fallback. Neither this run nor the service restart after both approvals included a controller pause.
+
+| Guest time | Observation |
+| --- | --- |
+| 02:43:18.815 and 02:43:19.295 | The service approved both checks. |
+| 02:43:19.297–19.653 | The provider requested the lock and submitted credentials. The request was absent when Windows reported success. That does not tell us what caused the lock. |
+| 02:43:20.202 | The desktop observer read an unlocked session. It identified Winlogon as the input desktop immediately before and after the query. |
+| 02:43:20.341 and 02:43:20.390 | The service read an unlocked session at sign-in and a locked session at the lock notification. |
+| 02:43:20.394–20.404 | The desktop observer read a locked session. Both surrounding desktop checks again identified Winlogon. |
+| 02:44:45.134 and 02:45:27.699 | The Run program and Startup shortcut each started once while Windows reported the session locked. |
+| 02:46:00.742 | Windows reported one unlock after manual password entry. The session, Explorer and both test programs retained their identities. |
+
+The ordinary fallback check passed. The [stricter startup check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) rejected the recording at 02:43:20.202. The 49 ms between service readings measures the time between observations. It cannot tell us how long the session was unlocked or whether the desktop was visible or accepted input.
+
+### Early input release after an unexpected reset
+
+We set up a one-boot trial in a disposable Windows 11 Home 26300.10251 guest. QEMU reset the guest 44 seconds after setup confirmed the trial. Windows logged a new Kernel-Power event 41 and event 6008. We saw no ARSO preparation event.
+
+The diagnostic image had SHA-256 `63826290a3f44f7259e1b782fd962856db7d121f6deca0ce0850f5041cab431f`. It delayed the provider for four seconds after the lock request. The input helper started its usual release sequence when it saw its own cleanup receipt. It stayed alive for another 12 seconds so the provider could still observe a running process.
+
+| Guest time | Observation |
+| --- | --- |
+| 03:06:31.450 and 03:06:32.068 | The service approved both checks. |
+| 03:06:32.070 | The provider recorded the Windows lock request. |
+| 03:06:32.100 | The helper found its receipt and reported successful input release. |
+| 03:06:36.074 | The provider recorded `input_unconfirmed=1`, successful cleanup and cancellation. |
+| 03:06:36.641 and 03:06:44.108 | The service still saw the original input helper. The same helper later wrote its final test record. |
+| 03:07:29.272 | Windows reported one manual sign-in after we selected the password option and entered the guest password. |
+| 03:08:31.021 and 03:08:52.938 | The Run program and Startup shortcut each ran once in that session. |
+
+The guest stayed at the sign-in screen until manual input. We saw no automatic submission, second lock or sign-out before the host monitor requested a graceful shutdown for memory pressure at 03:09:01. QEMU exited normally. This tests the helper withdrawing its own readiness before submission. It does not cover Windows restoring input independently or a helper releasing it after the provider's final check.
+
+### Two resets without the simulated fault
+
+We repeated the one-boot trial on two fresh copies of the same Windows 11 Home guest. Both used the observer image with SHA-256 `8ba8d346a9e88477c516d0a6ab3ec6593b2208617d7cd23d2c91e51f66e6421b`. We removed the provider delay and the simulated early release. Each reset came 44 seconds after setup confirmed the trial. Both boots recorded new events 41 and 6008, a full boot (event 27, type 0) and no observed LSA event 320.
+
+| Reset | Provider decision | Console readings before keyboard input |
+| --- | --- | --- |
+| 03:14:58 | Declined at 03:15:30.163 | All eight readings from 03:15:31.098 to 03:16:35.752 showed no user. |
+| 03:21:42 | Declined at 03:22:13.210 | All six readings from 03:22:14.089 to 03:22:59.931 showed no user. |
+
+Both times, the provider found the marker that prevents a second attempt on the same boot. It checked for a Fast Startup exception and recorded `offer=0`. That check alone does not mean Windows used Fast Startup. The logs do not establish why the marker was present. The service can set it if it cannot verify boot history.
+
+Windows showed a password prompt. We did not enter a password. Neither boot recorded an input block, automatic submission, user sign-in or launch of either startup program. **These tests did not demonstrate automatic recovery.** They stopped before the new input check.
+
+The [QEMU observer](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now distinguishes an exception reading the latest boot from one checking restart eligibility. It cannot explain the earlier recordings retroactively. We still need a one-boot trial that reproduces the refusal with this observer.
+
+### Unexpected reset with Enable every boot and ARSO on
+
+**The startup apps survived one unlock. The continuous-lock check failed.** We ran the [Crash test](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) in a disposable Windows 11 Home 26300.10251 guest. This was a recurring installation. The setup window still displayed v0.2.1. The development observer image had SHA-256 `6850834825d868f40a658c1ed9e1371f8c9a5228e4fc12d52656c63f415c4d5a`.
+
+We left Windows restart sign-in enabled and reset QEMU about 45 seconds after setup confirmed the installation. Windows recorded a new Kernel-Power event 41, event 6008 and a full boot. We saw no LSA event 320 before or after the reset. The service approved fallback for the new boot. The observer matched the service's saved event number and timestamp to the current Windows boot event. The marker had no recorded history error.
+
+| Guest time | Observation |
+| --- | --- |
+| 03:43:49.251 | The helper reported that Windows accepted its input block. |
+| 03:43:49.355–03:43:49.357 | The provider recorded the second approval, requested the Windows lock and submitted the sign-in. |
+| 03:43:50.884 | The desktop observer read **unlocked**. The input desktop was Winlogon on both sides of the query. |
+| 03:43:50.991 | The service observer also read **unlocked** for the signed-in user. |
+| 03:43:51.041–03:43:51.043 | The input helper received a lock notification and released input. |
+| 03:43:51.273 | The desktop observer next reported a locked session. |
+| 03:43:51.314 and 03:43:51.320 | The service observer recorded a lock notification and then a sign-in notification. |
+| 03:44:40.974 and 03:44:48.898 | The Run program and Startup shortcut both launched while locked. |
+| 03:45:32.067 | Windows reported one unlock after we entered the guest password. |
+
+The ordinary verifier rejected the lock notification because it preceded the sign-in notification by 6 ms. We saved the pre-input log separately and did not create a passing checkpoint. An independent comparison confirmed the same session, Explorer process and both startup programs across unlock. The separate check of early readings rejected the first unlocked sample.
+
+The host recorded 247 screen samples before manual input. None failed. The longest gap between capture calls was 2.67 seconds. QEMU did not pause during the reset or sign-in. We did not establish the clock offset or test whether a user app received input during the transition. These observations cannot tell us whether the desktop was visible or usable, or for how long.
+
+### Manual sign-in after the second check
+
+On 2027-01-01 we used a fresh copy of Windows 11 Home 26300.10251 after the host interrupted an earlier boot during setup. We enabled **Enable every boot** and left Windows restart sign-in on. The diagnostic image had SHA-256 `8335a14ec232160d7f624c1edb1791878926683956d982c559cbc53349f54502`.
+
+We reset QEMU about 44 seconds after setup. Windows recorded events 41 and 6008. We saw no LSA event 320. The service allowed fallback for the new boot.
+
+| Guest time | Observation |
+| --- | --- |
+| 04:14:09.672 | The provider accepted the first approval. |
+| 04:14:10.083 | The input helper reported that it blocked input. |
+| 04:14:10.337 | The provider did not receive a valid second approval. It cancelled and the input helper reported release. |
+| 04:15:14.486 | Windows reported one sign-in after manual password entry. |
+| 04:16:28.040 and 04:16:35.488 | The Run program and Startup shortcut started in that session. |
+
+We saved the log before entering the password. It showed no credential submission, signed-in user, Explorer or startup program after the reset. We saw no further lock before shutdown.
+
+**The reason for cancellation remains unconfirmed.** The test build could simulate an unlocked poll between approvals. The service build omitted the diagnostic messages that would show whether this happened. The [test procedure](../tests/qemu/Suite.md#check-the-first-sign-in-readings) requires a record of that poll and the next safe reading. The 665 ms between the two provider results does not explain the cancellation.
+
+### When Windows boot history was unavailable
+
+We repeated the test with extra service messages on 2027-01-01. The disposable Windows 11 Home 26300.10251 guest used **Enable every boot** with Windows restart sign-in on. The image had SHA-256 `e8d71c66cbc6167f1faa69b542231eb36dd18b852e81ebefa406affaa73a9252`.
+
+All three full boots recorded `last_boot_failed`. The service could not read the latest Kernel-Boot event 27 when it started. About 28 seconds after the observer started, it could read that event. We saw no LSA event 320. We did not sign in between boots.
+
+| Boot | Event 27 time and record number | What the app did |
+| --- | --- | --- |
+| Reset after setup | 04:39:23, record 786 | The provider did not offer automatic sign-in. |
+| Reset at the sign-in screen | 04:40:35, record 786 | The provider asked for approval. The service refused the first request. |
+| Restart from the sign-in screen | 04:41:41, record 868 | The service again refused the first request. |
+
+Both resets recorded events 41 and 6008 with different timestamps but the same record numbers. The normal restart recorded a new event 1074. Its latest events 41 and 6008 still referred to the second reset.
+
+The [updated verifier](../tests/qemu/Suite.md#how-the-verifier-identifies-a-reset) identified both resets and excluded the normal restart when we replayed these logs. It also identified the reset in the [manual recovery test](#manual-sign-in-after-the-second-check) and only the expected reset in the [saved Full run](#replay-of-the-v021-full-run). The Full recovery checks passed again. The stricter lock check still failed.
+
+The provider logged `service_timeout=1` on the last two boots. The service also recorded a refusal on each boot. The provider uses this label for a failed first check, so the label alone cannot establish a timeout.
+
+**None of the three boots reached the simulated unlock.** We saw no credential submission, input block, user sign-in or startup program. These results explain why the service refused these boots. They cannot explain the earlier one-boot trials or the [previous second check](#manual-sign-in-after-the-second-check).
+
+The image did not record why the initial query failed. The [updated observer](../tests/qemu/Suite.md#check-the-first-sign-in-readings) can distinguish an empty result from an access error or another event log error. Its [12 offline checks](../tests/BootHistoryTests.cs) passed. The next guest boot read the history successfully, so the new error categories still need a guest test. A later successful query cannot trigger another automatic attempt.
+
+### One unlocked reading between approvals
+
+**The app cancelled before submitting the password.** On 2027-01-01 we used a fresh Windows 11 Home 26300.10251 guest with **Enable every boot** and Windows restart sign-in on. We reset QEMU 45 seconds after setup. The diagnostic image had SHA-256 `a5f17db526a429bc33ac1875f7234e62ad3530d599aeca2926004dfaec9534a7`.
+
+The [reset check](../tests/qemu/Suite.md#how-the-verifier-identifies-a-reset) passed. Windows recorded a full boot at 05:10:36, event 41 at 05:10:38 and event 6008 at 05:10:43. We found no LSA event 320. The service allowed a fallback attempt for this boot.
+
+We changed one intermediate reading in the test service to report an unlock. We left both approval queries unchanged. The test did not unlock Windows.
+
+| Guest time | Observation |
+| --- | --- |
+| 05:11:04.078 | The service approved the first request for session 1. |
+| 05:11:04.695 | The test service supplied the simulated unlocked reading. |
+| 05:11:04.837 | The input helper reported that it blocked input. |
+| 05:11:05.051 | The second query found the same console connected, vacant and locked. |
+| 05:11:05.139 | The service had no pending approval. Its session change counter was still zero. Its stopwatch showed 1,062 ms since approval, well below the 15-second limit. |
+| 05:11:05.171 | The provider recorded refusal and cancellation. The input helper recorded release in the same millisecond. |
+
+We selected Windows sign-in options and opened the password prompt with the mouse. The log saved before manual password entry showed no submission, signed-in user, Explorer or startup program. Windows recorded one manual sign-in at 05:11:54.125. The Run program started at 05:12:35.890 and the Startup shortcut at 05:12:42.907 in the same session.
+
+This checks cancellation when the service observes a change. It cannot detect what happens between samples or establish protection after a successful submission. The [earlier reset with both approvals](#did-both-checks-pass-after-an-unexpected-restart) still shows why that distinction matters.
+
+### Pending QEMU checks
+
+| Test | Required evidence |
+| --- | --- |
+| Boot history unavailable at startup | Record the service's failure category and the observer's later reading on the same full boot. Confirm that a later reading cannot authorise sign-in. |
+| Reset just after setup | Check that the installation and account match survive a reset within seconds of setup. Record whether the provider ran before interpreting a manual prompt. |
+| Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
+| The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
+| Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |
+
+If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
+
+## Release criteria
+
+1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.
+2. Keep normal manual sign-in available if that protection cannot be established. In that case the app must not submit credentials, leave input blocked or start the user's apps automatically.
+3. Demonstrate automatic startup after a planned restart, cold start, Fast Startup and unexpected reset. Verify that the usual apps run behind the lock and that one authenticated unlock returns to the same session. A manual prompt on every unexpected reset would leave the recovery goal unmet.
+4. In disposable QEMU guests, check the sign-in state, display and input independently. Include service and helper failures, a stalled sign-in, rejection and manual recovery. A visible desktop or input reaching a user app before authentication rules out the claim. Missing observations leave the result open.
+
+## Replay of the v0.2.1 Full run
+
+The [saved Windows 11 Home 26300.10251 run](Full21.md) passed its original recovery checks. Replaying the same logs with [the extra startup check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) identified two unlocked readings and four inconclusive boots.
+
+| Boot | Recorded evidence |
+| --- | --- |
+| Windows-managed restart | The first poll showed a lock. The observer missed the sign-in notification, so the state at sign-in is unknown. |
+| Windows restart sign-in turned off, 95-second pause and 125-second pause | On each of these three boots, a helper had already recorded a lock notification by the time the observer logged sign-in. |
+| Unexpected reset | Windows reported an unlocked session at sign-in. |
+| Fast Startup | Windows reported an unlocked session at sign-in. |
+
+These are session readings. They do not tell us whether someone saw the desktop or could use it. The replay used existing captures and did not test a new EXE.
+
+### Did the same programs survive unlock?
+
+Yes, in all seven Full tests that included a manual unlock. These covered a Windows-managed restart, an unexpected reset, a cold boot, Fast Startup and three pauses of 95, 125 and 240 seconds. The boot that ended in a reset had no manual unlock to check. The [development control](#normal-restart-with-the-same-service) also passed this check separately.
+
+The [replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) matched Explorer and both test programs by session, process ID and start time. The Run and Startup programs each reported a locked launch and observed the transition to unlocked. The service saw the same Explorer process in a fresh poll after the unlock notification.
+
+This evidence covers the two test programs. It does not show that every startup app survived or that the desktop stayed hidden. In particular, the unexpected reset and Fast Startup passed this check but failed the earlier lock check.
+
+### Did Windows report a desktop switch before locking?
+
+**Yes, in a separate diagnostic test that deliberately delayed locking.** We rechecked the [v0.2.1 freeze after sign-in](Full21.md). That build skipped the experimental Windows lock request and delayed both backup locks. The controller paused QEMU for 125 seconds after sign-in. This was a separate investigation outside the automated Full checks.
+
+| Guest time | Evidence from the same boot |
+| --- | --- |
+| 17:55:48.122 | Windows reported an unlocked session at sign-in. |
+| 17:57:53.831 | Both lock helpers and the input helper recorded the desktop switch notification. |
+| 17:57:54.062 and 17:57:57.669 | The service sampled the session and still saw it unlocked. |
+| 17:57:57.698 | Both lock helpers identified the input desktop as `Default`. |
+| 17:57:58.414 | All three helpers recorded the lock notification. |
+| 17:57:58.416 | The input helper reported that it had released input. |
+
+The helpers recorded the two notifications **4.583 seconds apart**. The test did not measure what the display showed or whether an app received input. The interval does not measure exposure time on a normal boot.
+
+Microsoft documents [WTS_SESSION_DESKTOP_READY](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) as a notification that Windows has switched to the user's desktop. Windows ignores the receiver's return value. A helper can record the switch but cannot use the message to prevent it.
+
+The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now flags that notification before manual input. It also checks for delayed reports from the same boot. The absence of a notification cannot establish continuous protection.

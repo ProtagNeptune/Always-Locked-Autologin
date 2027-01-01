@@ -14,7 +14,7 @@ The request uses the undocumented `ForceAutoLockOnLogon` value under the 64-bit 
 
 The provider writes a DWORD of 1 only when it finds no value. In v0.2.0, if it found an existing value or could not write, the app continued with its own safeguards.
 
-The [development version](../README.md#why-might-i-need-to-sign-in-manually) cancels fallback in those cases and leaves Windows at manual sign-in. It also cancels if it cannot save the cleanup receipt or confirm its request immediately before handoff. A successful check still cannot establish that Windows will lock the session.
+The [development version](ContinuousLock.md#what-cancels-fallback-before-sign-in) cancels fallback in those cases and leaves Windows at manual sign-in. It also cancels if it cannot save the cleanup receipt or confirm its request immediately before handoff. A successful check still cannot establish that Windows will lock the session.
 
 The provider checks the key's last write time before the write and records it again afterwards. If both attempts to read the new timestamp fail, it reports the error and leaves the value alone. Another program might have written the same value.
 

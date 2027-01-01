@@ -2,6 +2,7 @@
 """Verify event order in a serial log from the isolated Windows guest."""
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -224,17 +225,32 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
 
     measures = {}
     windows_request(events, require_windows_lock, errors, measures)
+    failures = ("Trial watch_unconfirmed=", "Trial input_unconfirmed=", "Trial helper_stopped=",
+                "Trial helper_wait_error=", "Trial console_unconfirmed=",
+                "Trial request_unconfirmed=", "Trial cancelled=1 ")
+    if any(m.startswith(failures) for _, m in events):
+        errors.append("provider cancelled or failed a pre-sign-in check")
     starts = [(i, t, m) for i, (t, m) in enumerate(events)
               if m.startswith("Gauge WTS=5 ")]
     if not starts:
         errors.append("missing logon")
         return result()
     index, logon, detail = starts[0]
-    user = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user=LabSeat state=[01](?: sample={CLOCK}/{CLOCK})?", detail)
+    user = re.fullmatch(rf"Gauge WTS=5 sid=(\d+) user=LabSeat state=([01])(?: sample={CLOCK}/{CLOCK})?", detail)
     if not user:
         errors.append("unexpected first user")
         return result()
     sid = user.group(1)
+    if any(m == "Gauge observer enabled" or m.startswith("Trial watch_locked_sid=") for _, m in events):
+        # The provider records each validated service reply before watch_ok.
+        # Require both to refer to the session Windows actually signed in.
+        checks = [m for _, m in events if m.startswith(("Trial watch_locked_sid=", "Trial watch_ok=",
+                                                        "Trial vault_ready=", "Trial submitted="))]
+        submit = re.fullmatch(r"Trial submitted=1 pid=(\d+)", checks[-1]) if checks else None
+        expected = [f"watch_locked_sid={sid}", "watch_ok=1", "vault_ready=1",
+                    f"watch_locked_sid={sid}", "watch_ok=1", "submitted=1"]
+        if not submit or checks != [f"Trial {item} pid={submit[1]}" for item in expected]:
+            errors.append("missing or inconsistent locked console approvals")
     hybrid = HYBRID.fullmatch(events[0][1])
     if hybrid:
         record, previous = map(int, hybrid.groups())
@@ -293,11 +309,17 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     lock = first(rf"^Gauge WTS=7 sid={sid} user=LabSeat state=0$")
     # Concurrent callbacks can write the same millisecond in either order.
     # Keep the launch window unchanged. Never borrow an earlier lock.
-    if (not lock and index > 0 and detail == f"Gauge WTS=5 sid={sid} user=LabSeat state=0"
+    if (not lock and index > 0 and user[2] == "0"
             and events[index - 1] == (logon, f"Gauge WTS=7 sid={sid} user=LabSeat state=0")):
         lock = logon
     if not lock:
-        errors.append("missing lock notification before unlock or logoff")
+        # Report an out-of-order callback separately. It cannot establish
+        # that the sign-in was protected, even if the timestamps are close.
+        earlier = [t for t, m in events[:index] if m == f"Gauge WTS=7 sid={sid} user=LabSeat state=0"]
+        if earlier:
+            errors.append(f"lock notification at {earlier[-1]} preceded sign-in notification at {logon}")
+        else:
+            errors.append("missing lock notification before unlock or logoff")
         return result()
     manual_unlock = not reset and end < len(events) and " WTS=8 " in events[end][1]
     measures["lock_ms"] = elapsed(logon, lock)
@@ -535,17 +557,44 @@ def check_native_boot(restart, errors):
                 errors.append(f"expected exactly one locked {app} launch in the console session")
 
 
+def boot_event_time(boot, code, *, allow_absent=False):
+    """Require one complete report. A failed query is never an empty history."""
+    entries = re.findall(rf"Boot event={code}\b([^\r\n]*)", boot)
+    if len(entries) != 1:
+        return None
+    entry = entries[0]
+    if allow_absent and entry == " absent":
+        return datetime.min
+    suffix = " type=0" if code == 27 else ""
+    stamp = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    match = re.fullmatch(rf" record=[1-9]\d* when=({stamp}){suffix}", entry)
+    if not match:
+        return None
+    try:
+        return datetime.fromisoformat(match[1])
+    except ValueError:
+        return None
+
+
 def reset_history(boot):
-    """Distinguish a known empty System log from missing or failed telemetry."""
-    entries = re.findall(r"Boot event=41 (\S+)", boot)
-    if len(entries) == 1 and re.fullmatch(r"absent|record=[1-9]\d*", entries[0]):
-        return entries[0]
-    return None
+    return boot_event_time(boot, 41, allow_absent=True)
 
 
 def fresh_reset(previous, current):
-    before, after = reset_history(previous), reset_history(current)
-    return before is not None and after not in (None, "absent", before)
+    # A reset can roll the System log back and reuse every record number.
+    # A clean boot can still report both events from a previous crash.
+    before = reset_history(previous)
+    start = boot_event_time(current, 27)
+    power = boot_event_time(current, 41)
+    shutdown = boot_event_time(current, 6008)
+    if None in (before, start, power, shutdown):
+        return False
+    # Quick and Crash only record the previous power event during setup.
+    if "Boot event=27 " in previous:
+        prior_start = boot_event_time(previous, 27)
+        if prior_start is None or start <= prior_start:
+            return False
+    return before < start <= power and start <= shutdown
 
 
 def analyse_every_boot(text, *, require_windows_lock=False, password_change=False):

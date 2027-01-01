@@ -246,6 +246,8 @@ class Gauge : ServiceBase
         }
         catch (Exception) { result = "unreadable"; }
         Bench.Note("Gauge boot_marker=" + result);
+        if (File.Exists(Bench.Root + "paused"))
+            Bench.Note("Gauge paused=1 armed=" + (File.Exists(Bench.Root + "armed") ? "1" : "0"));
     }
 
     // The guest file can span boots. Keep a few skipped measurements for

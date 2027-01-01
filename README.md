@@ -155,6 +155,21 @@ In the [v0.2.0 Full test](docs/Full20.md), the helper confirmed the lock before 
 
 We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-backup-and-damaged-installation) and verified the original settings after restarting.
 
+## What is the goal for v0.3.0?
+
+**Your startup apps should run behind the Windows lock, even after a crash.** The desktop must stay hidden and ignore input until you authenticate. If Windows cannot protect it from the start, the app must leave you at manual sign-in.
+
+**We haven’t met that goal yet.** The checks in the v0.2.2 draft can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
+
+| Test | What happened |
+| --- | --- |
+| [Service restarted between checks](docs/ContinuousLock.md#service-restart-between-checks) | Automatic sign-in stopped. Manual sign-in worked. |
+| [Input helper released input early](docs/ContinuousLock.md#early-input-release-after-an-unexpected-reset) | The app cancelled even though the helper was still running. |
+| [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
+| [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
+
+The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
+
 ## Can I use it on my PC?
 
 The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.

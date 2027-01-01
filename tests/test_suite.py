@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import suite
-from test_lab import RECURRING
+from test_lab import RECURRING, RESET_EVENTS
 
 BOOT = "BdsDxe: starting Boot0001 Windows Boot Manager\n"
 SETUP = BOOT + """QA PASS wrong password left the original settings intact
@@ -20,8 +20,11 @@ FALLBACK = RECURRING.split("12:01:00.200")[0].replace("12:00:00.010", """12:00:0
 12:00:00.020""").replace("12:00:00.040", """12:00:00.039 Trial native_result_absent=1 pid=401
 12:00:00.040""") + "12:00:33.000 VAULT sid=1 read=denied write=denied sample=unknown\n"
 NOTICE = "12:01:00.200 Gauge WTS=8 sid=1 user=LabSeat state=1\n"
-POLL = "12:01:00.620 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:01:00.600/12:01:00.601\n"
-UNLOCK = NOTICE + POLL
+POLL = ("12:01:00.620 Gauge n=1 sid=1 user=LabSeat state=1 explorer=26@12:00:04.200 "
+        "sample=12:01:00.600/12:01:00.601\n")
+RUN_RETURN = "12:01:00.150 FOLLOW state=1 pid=11 app=RUN sid=1 born=1\n"
+STARTUP_RETURN = "12:01:00.320 FOLLOW state=1 pid=12 app=STARTUP sid=1 born=2\n"
+UNLOCK = RUN_RETURN + NOTICE + STARTUP_RETURN + POLL
 
 
 def captures():
@@ -35,7 +38,8 @@ def captures():
     yield "owneralways", SETUP + "QA PASS owneralways ready\n"
     yield "native", boot(1) + "Gauge ready\n" + FALLBACK[FALLBACK.index("12:00:04.220"):]
     yield "owneroff", decision(1, "owneroff") + boot(2) + "Boot event=41 absent\n" + FALLBACK
-    yield "reset", boot(3) + "Boot event=41 record=88\n" + FALLBACK
+    yield "reset", (boot(3) + "Boot event=41 record=88 when=2026-01-01T12:03:02\n"
+                    "Boot event=6008 record=71 when=2026-01-01T12:03:09\n" + FALLBACK)
     yield "ownerpower", decision(3, "ownerpower")
     yield "cold", boot(4) + FALLBACK
     yield "ownerhybrid", decision(4, "ownerhybrid")
@@ -62,6 +66,208 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_strict_replay_requires_original_apps_and_shell_at_unlock(self):
+        prefix = paused(125).replace("user=LabSeat state=1", "user=LabSeat state=0")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            for tail in (UNLOCK.replace("born=1", "born=3"), UNLOCK.replace("pid=12", "pid=13"),
+                         UNLOCK.replace("sid=1 born=2", "sid=2 born=2"), UNLOCK.replace("26@", "27@"),
+                         UNLOCK.replace("04.200", "04.201"), UNLOCK + STARTUP_RETURN,
+                         UNLOCK.replace("00.600/", "00.199/"),
+                         RUN_RETURN + NOTICE + POLL + BOOT + STARTUP_RETURN,
+                         UNLOCK.replace(RUN_RETURN, ""), UNLOCK.replace("12:01:00.150", "12:00:59.199"),
+                         NOTICE + "12:01:00.250 Gauge WTS=6 sid=1 user=empty state=1\n" + UNLOCK):
+                with self.subTest(tail=tail):
+                    path.write_text(prefix + tail)
+                    self.assertTrue(suite.check(root, "pause125", replay=True, require_locked_start=True))
+            path.write_text(prefix + UNLOCK + "12:01:01.000 Gauge WTS=6 sid=1 user=empty state=1\n")
+            self.assertEqual(suite.check(root, "pause125", replay=True, require_locked_start=True), [])
+
+    def test_program_unlock_across_midnight_and_delayed_readings(self):
+        prefix = FALLBACK.replace("12:00:", "23:59:")
+        tail = UNLOCK.replace("12:01:", "00:00:").replace("12:00:", "23:59:")
+        self.assertEqual(suite.check_startup_apps(prefix, tail), [])
+        too_early = tail.replace("00:00:00.150", "23:59:58.900")
+        self.assertIn("timing", suite.check_startup_apps(prefix, too_early)[0])
+        self.assertTrue(suite.check_startup_apps(prefix + RUN_RETURN, tail))
+        self.assertTrue(suite.check_startup_apps(prefix, tail + "00:00:09.000 Gauge WTS=5 sid=1 user=LabSeat state=1\n"))
+
+    def test_program_state_before_input_cannot_be_ignored(self):
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        prefix = logon + "12:00:32.000 Gauge n=1 sid=1 user=LabSeat state=0\n"
+        for label in ("FOLLOW", "T3-WINDOW"):
+            for state in ("1", "-1", "unknown"):
+                event = f"12:00:32.000 {label} state={state} pid=12 app=STARTUP sid=1 born=2\n"
+                with self.subTest(event=event):
+                    self.assertIn("startup program", suite.locked_start(prefix + event)[0])
+                    self.assertIn("delayed report", suite.locked_start(prefix, event)[0])
+        self.assertEqual(suite.locked_start(prefix + RUN_RETURN.replace("state=1", "state=0")), [])
+
+    def test_desktop_switch_or_unlock_invalidates_locked_polls(self):
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        for role in ("First", "Second", "Input", "Observe", "Gauge", "Watch"):
+            for code, reason in ((15, "desktop switch"), (8, "unlock notification")):
+                with self.subTest(role=role, code=code):
+                    detail = "sid=1 user=LabSeat state=0" if role in ("Gauge", "Watch") else "pid=17"
+                    notice = f"12:00:00.900 {role} WTS={code} {detail}\n"
+                    self.assertIn(reason, suite.locked_start(notice + logon)[0])
+                    self.assertEqual(suite.locked_start(logon + "Earlier " + notice), [])
+                    if "sid=1" in detail:
+                        self.assertEqual(suite.locked_start(notice.replace("sid=1", "sid=2") + logon), [])
+
+    def test_late_reports_can_disprove_but_never_fill_a_checkpoint(self):
+        logon = "23:59:59.998 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        lock = "00:00:00.010 Gauge WTS=7 sid=1 user=LabSeat state=0\n"
+        prefix = logon + lock
+        self.assertTrue(suite.locked_start(lock, logon))
+        for event in ("Input WTS=15", "Observe WTS=8", "First desk=1", "Second desk=9",
+                      "Observe state=1", "Observe state=9", "Observe query_begin=1",
+                      "Observe query_end=9", "Observe sample=10", "Observe sample=1"):
+            with self.subTest(event=event):
+                notice = f" {event} pid=17\n"
+                for early in ("23:59:59.999", "00:00:00.010"):
+                    self.assertIn("delayed", suite.locked_start(prefix, early + notice)[0])
+                self.assertEqual(suite.locked_start(prefix, "00:00:00.011" + notice), [])
+        self.assertEqual(suite.locked_start(prefix, "23:59:59.999 Observe sample=0 pid=17\n"), [])
+        self.assertIn("helper lock", suite.locked_start(prefix, "23:59:59.997 Input WTS=7 pid=17\n")[0])
+        self.assertEqual(suite.locked_start(prefix, "00:00:00.002 Input WTS=7 pid=17\n"), [])
+        poll = ("00:00:01.100 Gauge n=1 sid=1 user=LabSeat state=1 "
+                "sample=00:00:00.009/00:00:00.012\n")
+        self.assertIn("delayed", suite.locked_start(prefix, poll)[0])
+        self.assertEqual(suite.locked_start(prefix, poll.replace(".009", ".011")), [])
+
+    def test_replay_checks_delayed_switch_in_same_boot_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            prefix = paused(125).replace("user=LabSeat state=1", "user=LabSeat state=0")
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            switch = "12:00:01.550 First WTS=15 pid=404\n"
+            path.write_text(prefix + UNLOCK + switch)
+            self.assertEqual(suite.check(root, "pause125", replay=True), [])
+            errors = suite.check(root, "pause125", replay=True, require_locked_start=True)
+            self.assertIn("desktop switch", errors[0])
+            path.write_text(prefix + UNLOCK + BOOT + switch)
+            self.assertEqual(suite.check(root, "pause125", replay=True, require_locked_start=True), [])
+
+    def test_skipped_history_cannot_replace_live_observations(self):
+        flag = "23:17:47.853 Gauge observer enabled\n"
+        submit = "23:15:12.352 Trial submitted=1 pid=808\n"
+        logon = "23:15:13.230 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        query = ("23:15:12.237 Observe query_begin=0 pid=3648\n"
+                 "23:15:12.246 Observe state=0 pid=3648\n"
+                 "23:15:12.246 Observe query_end=0 pid=3648\n")
+        history = "".join("Earlier " + line for line in query.splitlines(keepends=True))
+        for sample in ("", history, query.replace(".246", ".352"), query.replace(".246", ".353")):
+            with self.subTest(sample=sample):
+                errors = suite.locked_start(flag + sample + submit + logon)
+                self.assertIn("before submission", errors[0])
+        self.assertTrue(suite.locked_start(flag + query + submit + history))
+        self.assertEqual(suite.locked_start(flag + query + submit + logon + history.replace("state=0", "state=1")), [])
+        self.assertEqual(suite.locked_start(flag + logon), [])  # Native ARSO has no provider submission.
+
+    def test_locked_start_distinguishes_late_observation_from_late_logging(self):
+        logon = "22:24:09.238 Gauge WTS=5 sid=1 user=LabSeat state=0"
+        lock = "22:24:09.236 Input WTS=7 pid=3476\n"
+        for role in ("Input", "First", "Second"):
+            notice = lock.replace("Input", role)
+            for sample in ("", " sample=22:24:09.235/22:24:09.236",
+                           " sample=22:24:09.237/22:24:09.238"):
+                with self.subTest(role=role, sample=sample):
+                    self.assertTrue(suite.locked_start(logon + sample + "\n" + notice))
+            early = logon + " sample=22:24:09.234/22:24:09.235\n"
+            self.assertEqual(suite.locked_start(notice + early), [])
+        self.assertTrue(suite.locked_start(logon + " sample=22:24:09.234/22:24:09.239\n"))
+        self.assertTrue(suite.locked_start(logon + " sample=unknown\n"))
+        midnight = logon.replace("22:24:09.238", "00:00:00.001")
+        self.assertTrue(suite.locked_start(midnight + "\n" + lock.replace("22:24:09.236", "23:59:59.999")))
+
+    def test_query_brackets_require_one_observer_and_consistent_times(self):
+        begin = "23:59:59.999 Observe query_begin=0 pid=17\n"
+        state = "00:00:00.002 Observe state=0 pid=17\n"
+        end = "00:00:00.002 Observe query_end=0 pid=17\n"
+        logon = "00:00:00.005 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        self.assertEqual(suite.locked_start(begin + logon + state + end), [])
+        for records in (begin + state, state + end, begin + end, begin + state + end + end,
+                        (begin + state + end) * 2,
+                        begin + state + end.replace("17", "18"),
+                        begin + state + end.replace(".002", ".001"),
+                        begin.replace("23:59:59.999", "00:00:00.003") + state + end,
+                        begin.replace("begin=0", "begin=9") + state + end,
+                        begin + state + end.replace("end=0", "end=1")):
+            with self.subTest(records=records):
+                self.assertTrue(suite.locked_start(records + logon))
+
+    def test_locked_session_report_does_not_override_desktop_observations(self):
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        state = "12:00:00.800 Observe state={} pid=17\n"
+        self.assertEqual(suite.locked_start(state.format(0) + logon), [])
+        self.assertEqual(suite.locked_start(logon + state.format(1) + state.format(0)),
+                         ["12:00:00.800: desktop observer sampled an unlocked session during startup"])
+        self.assertTrue(suite.locked_start(state.format(9) + logon))
+        for label in ("First desk", "Second desk", "Observe desktop"):
+            evidence = "12:00:00.800 " + label + "={} pid=17\n"
+            self.assertEqual(suite.locked_start(evidence.format(0) + logon), [])
+            for value in (1, 2, 9, "?"):
+                with self.subTest(label=label, value=value):
+                    observed = "Default" if value == 1 else "unconfirmed"
+                    self.assertEqual(suite.locked_start(logon + evidence.format(value)),
+                                     [f"12:00:00.800: {observed} input desktop during startup"])
+        self.assertTrue(suite.locked_start(logon + "12:00:00.950 Observe WTS=7 pid=17\n"))
+
+    def test_locked_start_requires_a_locked_sign_in_even_before_explorer(self):
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        lock = "12:00:01.001 Gauge WTS=7 sid=1 user=LabSeat state=0\n"
+        poll = "12:00:01.002 Gauge n=1 sid=1 user=LabSeat state=0\n"
+        empty = "12:00:00.500 Gauge n=1 sid=1 user=empty state=-1\n"
+        self.assertEqual(suite.locked_start(empty + lock + logon + poll), [])
+        for bad in (lock + poll, logon + logon, logon.replace("state=0", "state=1") + lock,
+                    logon + poll.replace("state=0", "state=-1"), logon + poll.replace("sid=1", "sid=2"),
+                    poll.replace("state=0", "state=1") + logon, logon + poll.replace("state=0", ""),
+                    logon + poll.replace("state=0", "state=0 state=1")):
+            with self.subTest(bad=bad):
+                self.assertTrue(suite.locked_start(bad))
+
+    def test_native_first_locked_poll_cannot_replace_sign_in(self):
+        parts = dict(captures())
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "main.log").write_text(parts["owneralways"] + parts["native"])
+            self.assertEqual(suite.check(root, "native", record=True), [])
+            (root / "main.log").write_text(parts["owneralways"] + parts["native"] + UNLOCK)
+            self.assertEqual(suite.check(root, "native", replay=True, require_locked_start=True),
+                             ["missing or ambiguous sign-in observation"])
+
+    def test_locked_start_uses_verified_prefix_not_manual_unlock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            prefix = paused(125).replace("user=LabSeat state=1", "user=LabSeat state=0")
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            path.write_text(prefix + UNLOCK)
+            self.assertEqual(suite.check(root, "pause125", replay=True, require_locked_start=True), [])
+            path.write_text(paused(125) + UNLOCK)
+            self.assertEqual(suite.check(root, "pause125", replay=True, require_locked_start=True),
+                             ["capture changed before checkpoint"])
+
+    def test_locked_start_checks_off_and_reset_separately(self):
+        parts = dict(captures())
+        text = "".join(parts[s] for s in ("owneralways", "native", "owneroff", "reset"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "main.log").write_text(text)
+            self.assertEqual(suite.check(root, "reset", record=True), [])
+            (root / "main.log").write_text(text + UNLOCK)
+            self.assertEqual(suite.check(root, "reset", replay=True), [])
+            errors = suite.check(root, "reset", replay=True, require_locked_start=True)
+            self.assertEqual(errors, ["off: 12:00:01.000: unlocked session during startup",
+                                      "12:00:01.000: unlocked session during startup"])
+
     def test_unlock_waits_for_observer_and_reports_short_notification_delay(self):
         early = "12:01:00.010 Gauge n=1 sid=1 user=LabSeat state=1 sample=12:01:00.000/12:01:00.001\n"
         with tempfile.TemporaryDirectory() as folder:
@@ -154,17 +360,66 @@ class SuiteTests(unittest.TestCase):
             self.assertTrue(suite.locked(log + UNLOCK, pause=seconds))
             self.assertEqual(suite.locked(log + UNLOCK, pause=seconds, unlock=True), [])
 
+    def test_recurring_crash_keeps_arso_enabled_and_requires_a_new_boot(self):
+        setup = (SETUP + "QA Recurring baseline=20 ticks=1000\nQA Boot event=41 absent\n"
+                 "QA PASS ownercrash ready\n")
+        # A reset can roll the event log back. The newer boot time matters.
+        trace = FALLBACK.replace("Gauge ready", "Gauge ready\n12:00:00.001 Gauge observer enabled")
+        trace = trace.replace("12:00:00.010", """12:00:00.008 Observe query_begin=0 pid=406
+12:00:00.009 Observe state=0 pid=406
+12:00:00.009 Observe query_end=0 pid=406
+12:00:00.010""")
+        for stamp in ("12:00:00.002", "12:00:00.015"):
+            trace = trace.replace(stamp + " Trial watch_ok", stamp + " Trial watch_locked_sid=1 pid=401\n" +
+                                  stamp + " Trial watch_ok")
+        main = setup + BOOT + trace + RESET_EVENTS + """Gauge LSA320 record=7 when=earlier
+Gauge boot_marker=unattributed
+Gauge recurring=allowed boot=18 ticks=2000
+"""
+        start, reset, unlock = suite.plan("crash")
+        self.assertEqual(suite.check_main(setup, start), [])
+        self.assertTrue(suite.check_main(setup.replace("policy=[]", "policy=[1]"), start))
+        self.assertTrue(suite.check_main(setup + "QA Recurring baseline=5 ticks=2\n", start))
+        self.assertTrue(suite.check_main(setup + "QA ARSO baseline=7 policy=[]\n", start))
+        self.assertEqual(suite.check_main(main, reset), [])
+        self.assertTrue(suite.check_main(main, unlock))
+        self.assertEqual(suite.check_main(main + UNLOCK, unlock), [])
+        self.assertTrue(suite.check_main(main, "reset-trial"))
+        for old, new in (("ownercrash", "ownerreset"), ("policy=[]", "policy=[1]"),
+                         ("account ARSO on", "account ARSO off"), ("absent", "record=88"),
+                         ("LSA320 record=7", "LSA320 record=8"), ("type=0", "type=1"),
+                         ("boot=18", "boot=20"), ("ticks=2000", "ticks=1000"),
+                         ("observer enabled", "observer missing"), ("watch_locked_sid=1", "watch_locked_sid=2"),
+                         ("allowed", "declined"), ("unattributed", "last_boot_failed"),
+                         ("unattributed", "last_boot_failed reason=no_record"),
+                         ("unattributed", "last_boot_failed reason=event_log_error"),
+                         ("unattributed", "restart_check_failed"), ("boot_marker", "missing"),
+                         ("submitted=1", "submitted=0"), ("STARTUP state=0", "STARTUP state=1")):
+            with self.subTest(old=old, new=new):
+                self.assertTrue(suite.check_main(main.replace(old, new), reset))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "main.log"
+            path.write_bytes(main.encode())
+            self.assertEqual(suite.check(root, reset, record=True), [])
+            path.write_bytes((main + UNLOCK).encode())
+            self.assertEqual(suite.check(root, reset, replay=True), [])
+            self.assertEqual(suite.check(root, unlock, replay=True), [])
+            errors = suite.check(root, reset, replay=True, require_locked_start=True)
+            self.assertIn("unlocked", errors[0])
+
     def test_quick_needs_trial_and_unlock(self):
         setup = SETUP + "QA Boot event=41 absent\nQA PASS ownerreset ready\n"
         trace = FALLBACK.replace("12:00:00.002", "12:00:00.001 Trial spent=1 pid=401\n12:00:00.002")
         trace = trace.replace("12:00:00.018", "12:00:00.017 Trial forgotten=1 pid=401\n12:00:00.018")
-        main = setup + BOOT + trace + "Boot event=41 record=88\nGauge LSA320 record=7 when=now\n"
+        main = setup + BOOT + trace + RESET_EVENTS + "Gauge LSA320 record=7 when=now\n"
         self.assertEqual(suite.check_main(main, "reset-trial"), [])
         late = main.replace("12:00:00.017 Trial forgotten=1 pid=401\n", "").replace(
             "12:00:00.039", "12:00:00.030 Trial forgotten=1 pid=401\n12:00:00.039")
         self.assertIn("missing, reordered or mismatched provider events", suite.check_main(late, "reset-trial"))
         for baseline in ("record=88", "error", ""):
             self.assertTrue(suite.check_main(main.replace("absent", baseline, 1), "reset-trial"))
-        self.assertEqual(suite.check_main(main.replace("absent", "record=64", 1), "reset-trial"), [])
+        earlier = main.replace("absent", "record=64 when=2025-12-31T23:59:59", 1)
+        self.assertEqual(suite.check_main(earlier, "reset-trial"), [])
         self.assertTrue(suite.check_main(main, "unlock-trial"))
         self.assertEqual(suite.check_main(main + UNLOCK, "unlock-trial"), [])
