@@ -130,6 +130,8 @@ def rejection(boot, recovered):
     if len(provider) != 1 or len(helper) != 1:
         return ["expected a single blocked submission"]
     pid, blocker = provider[0], helper[0]
+    events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
+    errors.extend(v.input_trace_errors(events, blocker))
     checks = re.findall(r"Trial (watch_ok|vault_ready)=(\d+) pid=(\d+)", boot)
     if checks != [(key, "1", pid) for key in ("watch_ok", "vault_ready", "watch_ok")]:
         errors.append("missing provider checks on rejected sign-in")

@@ -70,6 +70,15 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_rejection_checks_deferred_input_even_without_logon(self):
+        boot = dict(captures())["rejection"]
+        header = "12:00:00.001 Gauge input_trace=deferred\n"
+        footer = "12:00:00.046 Input flushed=1 pid=402\n"
+        self.assertTrue(suite.rejection(header + boot, False))
+        report = boot.replace("12:00:00.045 Input cancelled", footer + "12:00:00.045 Input cancelled")
+        self.assertEqual(suite.rejection(header + report, False), [])
+        self.assertTrue(suite.rejection(header + report.replace("flushed=1", "overflow=1"), False))
+
     def test_replay_checks_service_entry_without_extending_unlock_deadline(self):
         prefix = paused(125).replace(BOOT, BOOT + "11:57:54.000 Gauge observer enabled trace=deferred\n"
                                      "Callback timing=1\n")
