@@ -170,6 +170,28 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(suite.locked_start(flag + query + submit + logon + history.replace("state=0", "state=1")), [])
         self.assertEqual(suite.locked_start(flag + logon), [])  # Native ARSO has no provider submission.
 
+    def test_locked_start_requires_complete_deferred_traces_before_input(self):
+        boot = """12:00:00.001 First defer=1 pid=17
+12:00:00.002 Second defer=1 pid=18
+12:00:00.003 First ready=1 pid=17
+12:00:00.004 Second ready=1 pid=18
+12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0
+12:00:00.900 First WTS=5 pid=17
+12:00:01.010 Second WTS=7 pid=18
+12:00:01.011 First WTS=7 pid=17
+12:00:01.020 Second flushed=1 pid=18
+"""
+        end = "12:00:01.021 First flushed=2 pid=17\n"
+        self.assertEqual(suite.locked_start(boot + end), [])
+        self.assertIn("incomplete", suite.locked_start(boot)[0])
+        self.assertIn("after the pre-input capture", suite.locked_start(boot, end)[0])
+        for change in (end.replace("flushed", "overflow"), end.replace("=2 ", "=1 "),
+                       end.replace("pid=17", "pid=19"), end + end):
+            with self.subTest(change=change):
+                self.assertIn("incomplete", suite.locked_start(boot + change)[0])
+        self.assertIn("desktop switch", suite.locked_start(boot.replace("First WTS=5", "First WTS=15") + end)[0])
+        self.assertIn("helper lock", suite.locked_start(boot.replace("01.011", "00.999") + end)[0])
+
     def test_locked_start_distinguishes_late_observation_from_late_logging(self):
         logon = "22:24:09.238 Gauge WTS=5 sid=1 user=LabSeat state=0"
         lock = "22:24:09.236 Input WTS=7 pid=3476\n"

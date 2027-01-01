@@ -77,8 +77,10 @@ class BootTests(unittest.TestCase):
         lock = "12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0\n"
         missing = RECURRING.replace(lock, "").replace(logon[:-1] + "1", logon)
         early = missing.replace(logon, lock.replace("12:00:02.201", "12:00:00.994") + logon)
+        reordered = missing.replace(logon, lock.replace("12:00:02.201", "12:00:01.012") + logon)
         for log, reason in ((missing, "missing lock notification before unlock or logoff"),
-                            (early, "lock notification at 12:00:00.994 preceded sign-in notification at 12:00:01.000")):
+                            (early, "log lists lock (12:00:00.994) before sign-in (12:00:01.000)"),
+                            (reordered, "log lists lock (12:00:01.012) before sign-in (12:00:01.000)")):
             report = provider_attempt(next(sessions(log)), owner=True, recurring=True)
             self.assertFalse(report["pass"])
             self.assertIn(reason, report["errors"])
@@ -102,6 +104,7 @@ class BootTests(unittest.TestCase):
         self.assertTrue(provider_attempt(events, owner=True, recurring=True)["pass"])
         for failure in ("watch_unconfirmed=1", "input_unconfirmed=1",
                         "helper_stopped=0", "helper_stopped=2", "helper_wait_error=6",
+                        "lock_helper_unavailable=0", "lock_helper_unavailable=4294967295",
                         "console_unconfirmed=1", "request_unconfirmed=1", "cancelled=1"):
             with self.subTest(failure=failure):
                 # The provider can flush a pre-submission event after the lock report.

@@ -144,6 +144,37 @@ If a process has exited or the check fails, the provider cancels the attempt wit
 
 **A running process does not prove that the screen is protected.** A helper can hang or stop after the last check. Windows can also ignore the lock request. The check and the sign-in are separate operations.
 
+### Can writing the log delay a lock request?
+
+Both lock helpers used to write to the trace file before processing the sign-in notification and before calling `LockWorkStation`. A slow write could delay both helpers. We have no evidence that a slow write caused the unlocked readings in earlier tests.
+
+The development helpers now keep up to 64 events each in memory during the lock loop. They record the original times and write the batch after leaving the loop. The input helper and desktop observer still report live events.
+
+Before either lock helper writes its batch, it [signals](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) that it has stopped. Both helpers share one signal for the attempt. The provider refuses to reuse an existing signal. It cancels if it sees the signal or cannot check it before submission. It still checks the original process handles in case a helper exits without signalling.
+
+The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) checks the batches for missing events. A crash can lose buffered records. A helper can still hang, or stop after the final check. Neither the signal nor the event times prove that Windows kept the desktop protected.
+
+### Did the helpers run before the first unlocked reading?
+
+**Both helpers were ready, but neither had received the sign-in notification.** We tested two fresh Windows 11 Home 26300.10251 guests with the [same diagnostic image](#when-windows-boot-history-was-unavailable) on 2027-01-01. The first reset left Windows at manual sign-in after a boot history error. On the second copy we reset QEMU 45 seconds after setup. Windows recorded a new full boot, events 41 and 6008, and no LSA event 320. The app signed in automatically.
+
+| Guest time on the second copy | Observation |
+| --- | --- |
+| 15:47:21.587 and 15:47:21.605 | The two lock helpers reported ready. |
+| 15:47:21.766 | The input helper reported that it blocked input. |
+| 15:47:22.109 | The provider submitted the sign-in. |
+| 15:47:23.940 | The observer read an unlocked session. It identified Winlogon as the input desktop immediately before and after the query. |
+| 15:47:24.258 | The observer read a locked session. Both helpers recorded the sign-in notification. |
+| 15:47:24.266 and 15:47:24.270 | The helpers recorded the lock notification. Each then wrote both of its events. Neither issued a backup lock request. |
+| 15:47:24.282 | The input helper reported that it released input. |
+| 15:47:43.658 | The observer identified Default as the input desktop. The next sample still reported a locked session. The screen capture from 15:47:41 predates this change. |
+| 15:48:44.103 and 15:49:05.653 | The Run program and Startup shortcut both reported a locked session. |
+| 15:50:00.914 | Windows reported one unlock after manual password entry. Both programs and Explorer retained their original process identities. |
+
+The **318 ms** between the unlocked and locked samples does not measure desktop exposure. We did not measure input delivery during that interval. Both lock helpers stayed alive through the two samples and wrote complete batches. Deferring the log writes did not establish a continuous lock. This run also cannot tell us whether the change speeds up a backup lock request.
+
+The independent startup app check passed. **The recovery suite did not pass.** Its service log listed the lock notification before sign-in even though the lock timestamp was 12 ms later. The verifier rejected that order and did not create an unlock checkpoint. A poll also reported the manual unlock 24 ms before the notification, so its timing remains unverified under the checkpoint rules. The separate strict check rejected the unlocked reading during automatic sign-in.
+
 ### What if the input helper releases input but keeps running?
 
 The helper can still be writing logs or checking cleanup after it has released input. Its process and the registry key used for cleanup can both outlive the block.
@@ -424,7 +455,11 @@ The provider logged `service_timeout=1` on the last two boots. The service also 
 
 **None of the three boots reached the simulated unlock.** We saw no credential submission, input block, user sign-in or startup program. These results explain why the service refused these boots. They cannot explain the earlier one-boot trials or the [previous second check](#manual-sign-in-after-the-second-check).
 
-The image did not record why the initial query failed. The [updated observer](../tests/qemu/Suite.md#check-the-first-sign-in-readings) can distinguish an empty result from an access error or another event log error. Its [12 offline checks](../tests/BootHistoryTests.cs) passed. The next guest boot read the history successfully, so the new error categories still need a guest test. A later successful query cannot trigger another automatic attempt.
+The image did not record why the initial query failed. The [updated observer](../tests/qemu/Suite.md#check-the-first-sign-in-readings) can distinguish an empty result from an access error or another event log error. Its [12 offline checks](../tests/BootHistoryTests.cs) passed. A later successful query cannot trigger another automatic attempt.
+
+On 2027-01-01 we reset a fresh Windows 11 Home 26300.10251 guest after enabling automatic sign-in on every boot. This image included the [changes to lock helper logging](#can-writing-the-log-delay-a-lock-request) and had SHA-256 `d9d25eb7eb5b4030a550fb695c5f6d75d9f7853beca6df28e75325509dae8d1c`. The reset check passed. Windows recorded events 27, 41 and 6008.
+
+The service recorded `last_boot_failed reason=event_log_error`. This identifies the type of exception, but we do not know why the query failed. About 28 seconds after the observer started, it could read event 27. The provider had already declined automatic sign-in. The console stayed at manual sign-in through the final poll at 15:30:27. No lock helpers or startup apps ran. This boot tested refusal and diagnostic reporting only.
 
 ### One unlocked reading between approvals
 
@@ -451,7 +486,7 @@ This checks cancellation when the service observes a change. It cannot detect wh
 
 | Test | Required evidence |
 | --- | --- |
-| Boot history unavailable at startup | Record the service's failure category and the observer's later reading on the same full boot. Confirm that a later reading cannot authorise sign-in. |
+| A lock helper stops while writing its batch | Stop its lock loop before the final check. Keep its process alive during the write. Verify cancellation, input release and manual sign-in. |
 | Reset just after setup | Check that the installation and account match survive a reset within seconds of setup. Record whether the provider ran before interpreting a manual prompt. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |

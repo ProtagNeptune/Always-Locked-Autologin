@@ -525,6 +525,7 @@ typedef struct
     WatchInstance watch;
     HANDLE processes[ARRAYSIZE(helpers)];
     HANDLE inputReady;
+    HANDLE lockStopping;
     DWORD inputPid;
 } HelperAttempt;
 
@@ -534,6 +535,8 @@ static void closeHelperHandles(HelperAttempt *attempt)
         CloseHandle(attempt->watch.process);
     if (attempt->inputReady)
         CloseHandle(attempt->inputReady);
+    if (attempt->lockStopping)
+        CloseHandle(attempt->lockStopping);
     for (DWORD i = 0; i < ARRAYSIZE(attempt->processes); i++)
         if (attempt->processes[i])
             CloseHandle(attempt->processes[i]);
@@ -543,6 +546,14 @@ static void closeHelperHandles(HelperAttempt *attempt)
 // objects, not a PID that Windows might have reassigned. Never wait for exit.
 static BOOL helpersRunning(const HelperAttempt *attempt)
 {
+    // A lock helper can still be flushing diagnostics after its loop ends.
+    // Either helper can withdraw, and neither can restore readiness.
+    DWORD state = WaitForSingleObject(attempt->lockStopping, 0);
+    if (state != WAIT_TIMEOUT)
+    {
+        record("Trial", "lock_helper_unavailable", state);
+        return FALSE;
+    }
     DWORD result = WaitForMultipleObjects(ARRAYSIZE(attempt->processes), attempt->processes, FALSE, 0);
     if (result == WAIT_TIMEOUT)
         return TRUE;
@@ -577,6 +588,9 @@ static BOOL startHelpers(HelperAttempt *attempt)
     inputCancel = event;
     attempt->inputReady = CreateEventW(NULL, TRUE, FALSE, INPUT_READY_EVENT);
     if (!attempt->inputReady || GetLastError() == ERROR_ALREADY_EXISTS)
+        return FALSE;
+    attempt->lockStopping = CreateEventW(NULL, TRUE, FALSE, LOCK_STOPPING_EVENT);
+    if (!attempt->lockStopping || GetLastError() == ERROR_ALREADY_EXISTS)
         return FALSE;
     for (DWORD j = 0; j < ARRAYSIZE(helpers); j++)
     {

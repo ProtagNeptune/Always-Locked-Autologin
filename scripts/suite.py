@@ -319,6 +319,31 @@ def startup_warning(message, sid):
     return None
 
 
+TRACE_MARKER = re.compile(r"(First|Second) (defer|flushed|overflow)=")
+
+
+def deferred_trace_errors(events):
+    """A missing batch could hide a desktop switch. Older helpers logged live."""
+    if not any(TRACE_MARKER.match(m) for _, m in events):
+        return []
+    errors = []
+    for role in ("First", "Second"):
+        rows = [m for _, m in events if m.startswith(role + " ")]
+        ready = [match[1] for row in rows if (match := re.fullmatch(rf"{role} ready=1 pid=(\d+)", row))]
+        if len(ready) != 1:
+            errors.append(f"{role}: missing or ambiguous deferred trace owner")
+            continue
+        pid = ready[0]
+        batch = [row for row in rows if not row.startswith(role + " finalgap=")]
+        count = len(batch) - 3
+        if (not 0 <= count <= 64 or batch[:2] != [f"{role} defer=1 pid={pid}", f"{role} ready=1 pid={pid}"]
+                or batch[-1] != f"{role} flushed={count} pid={pid}"
+                or any(not re.fullmatch(rf"{role} (WTS|desk|request|standby|manual_sid)=\d+ pid={pid}", row)
+                       for row in batch[2:-1])):
+            errors.append(f"{role}: incomplete deferred lock trace")
+    return errors
+
+
 def locked_start(boot, tail=""):
     """Check observations in one pre-input capture. Never infer a continuous lock."""
     events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
@@ -341,6 +366,8 @@ def locked_start(boot, tail=""):
         if not event:
             continue
         stamp, message = event.groups()
+        if TRACE_MARKER.match(message):
+            return ["lock helper batch marker arrived after the pre-input capture"]
         if lock_notice.match(message):
             helper_locks.append(stamp)
         warning = startup_warning(message, sid)
@@ -352,7 +379,7 @@ def locked_start(boot, tail=""):
                     stamp = query[1]
         if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
             return [f"{stamp}: delayed report: {warning}"]
-    errors = observer_queries(events)
+    errors = deferred_trace_errors(events) + observer_queries(events)
     if errors:
         return errors
     if not logon:

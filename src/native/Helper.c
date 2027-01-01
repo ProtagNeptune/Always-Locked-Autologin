@@ -11,6 +11,43 @@ static const char *role;
 static DWORD sid;
 static volatile DWORD fired, locked, loggedOff;
 
+// Only the two lock helpers defer tracing. The same thread pumps WTS
+// notifications and retries the lock, so a slow file must not delay either.
+// The observer and input helper still supply live signals to the lab.
+static struct
+{
+    const char *event;
+    DWORD value;
+    SYSTEMTIME time;
+} pendingTrace[64];
+static DWORD traceCount;
+static BOOL deferTrace, traceOverflow;
+
+static void traceLock(const char *event, DWORD value)
+{
+    if (!deferTrace)
+    {
+        record(role, event, value);
+        return;
+    }
+    if (traceCount == ARRAYSIZE(pendingTrace))
+    {
+        traceOverflow = TRUE;
+        return;
+    }
+    DWORD i = traceCount++;
+    pendingTrace[i].event = event;
+    pendingTrace[i].value = value;
+    GetLocalTime(&pendingTrace[i].time);
+}
+
+static void finishTrace(void)
+{
+    for (DWORD i = 0; i < traceCount; ++i)
+        recordAt(role, pendingTrace[i].event, pendingTrace[i].value, pendingTrace[i].time);
+    record(role, traceOverflow ? "overflow" : "flushed", traceCount);
+}
+
 // One bounded recovery check after releasing input. Never race a live
 // provider or delay the lock while waiting for registry access.
 static void recoverAbandonedRequest(void)
@@ -46,7 +83,7 @@ static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
 {
     if (m == WM_WTSSESSION_CHANGE && (DWORD)b == sid)
     {
-        record(role, "WTS", (DWORD)a);
+        traceLock("WTS", (DWORD)a);
         if (a == WTS_SESSION_LOGON)
             fired = GetTickCount();
         if (a == WTS_SESSION_LOCK)
@@ -219,6 +256,15 @@ void WINAPI WinMainCRTStartup(void)
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
     }
+    HANDLE stopping = NULL;
+    if (id == 1 || id == 2)
+    {
+        stopping = OpenEventW(EVENT_MODIFY_STATE, FALSE, LOCK_STOPPING_EVENT);
+        if (!stopping)
+            ExitProcess(13);
+        record(role, "defer", 1);
+        deferTrace = TRUE;
+    }
     record(role, "ready", c);
     mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
@@ -292,7 +338,7 @@ void WINAPI WinMainCRTStartup(void)
         {
             if (!automaticSession(sid))
             {
-                record(role, "manual_sid", sid);
+                traceLock("manual_sid", sid);
                 break;
             }
             // An accepted request is not confirmation. Allow a second
@@ -303,13 +349,13 @@ void WINAPI WinMainCRTStartup(void)
                 if (id == 2 && !standby && exists(L"lock.sent"))
                 {
                     standby = TRUE;
-                    record(role, "standby", 1);
+                    traceLock("standby", 1);
                 }
                 else if (flags() == 1)
                 {
-                    record(role, "desk", inputDesk());
+                    traceLock("desk", inputDesk());
                     BOOL ok = LockWorkStation();
-                    record(role, "request", ok);
+                    traceLock("request", ok);
                     if (ok)
                         mark(L"lock.sent");
                 }
@@ -317,7 +363,12 @@ void WINAPI WinMainCRTStartup(void)
         }
         MsgWaitForMultipleObjects(fired ? 0 : 1, &cancel, FALSE, now - start < 18000 ? 5 : 28, QS_ALLINPUT);
     }
-    record(role, "finalgap", worst);
+    // Revoke readiness before any exit work that can block.
+    if (stopping && !SetEvent(stopping))
+        ExitProcess(14);
     WTSUnRegisterSessionNotification(win);
+    if (deferTrace)
+        finishTrace();
+    record(role, "finalgap", worst);
     ExitProcess(0);
 }

@@ -17,6 +17,7 @@ static LPCWSTR moduleFile(WCHAR *path, LPCWSTR leaf)
 #define FILE_AT(leaf) moduleFile((WCHAR[MAX_PATH]){0}, leaf)
 #define INPUT_CANCEL_EVENT L"Local\\HomeRecoveryLab.InputCancel"
 #define INPUT_READY_EVENT L"Local\\HomeRecoveryLab.InputReady"
+#define LOCK_STOPPING_EVENT L"Local\\HomeRecoveryLab.LockStopping"
 
 static int caseNum(void)
 {

@@ -226,7 +226,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
     measures = {}
     windows_request(events, require_windows_lock, errors, measures)
     failures = ("Trial watch_unconfirmed=", "Trial input_unconfirmed=", "Trial helper_stopped=",
-                "Trial helper_wait_error=", "Trial console_unconfirmed=",
+                "Trial helper_wait_error=", "Trial lock_helper_unavailable=", "Trial console_unconfirmed=",
                 "Trial request_unconfirmed=", "Trial cancelled=1 ")
     if any(m.startswith(failures) for _, m in events):
         errors.append("provider cancelled or failed a pre-sign-in check")
@@ -317,7 +317,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         # that the sign-in was protected, even if the timestamps are close.
         earlier = [t for t, m in events[:index] if m == f"Gauge WTS=7 sid={sid} user=LabSeat state=0"]
         if earlier:
-            errors.append(f"lock notification at {earlier[-1]} preceded sign-in notification at {logon}")
+            errors.append(f"log lists lock ({earlier[-1]}) before sign-in ({logon})")
         else:
             errors.append("missing lock notification before unlock or logoff")
         return result()
