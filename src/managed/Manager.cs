@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 internal sealed class Manager : Form
 {
-    internal const string VersionNumber = "0.2.1";
+    internal const string VersionNumber = "0.2.2";
 
     readonly Color ink = Color.FromArgb(25, 39, 61);
     readonly Color blue = Color.FromArgb(12, 87, 181);
