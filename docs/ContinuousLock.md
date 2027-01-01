@@ -118,6 +118,8 @@ Any session change notification the service processes during the checks invalida
 
 The first approval expires after 15 seconds on the service's stopwatch. This limits how long the service keeps polling if the provider stops. The service checks the deadline again when it answers the second request. A slow sign-in can therefore require manual entry. If the second check fails, the provider signals the input helper to release input and discards the prepared credentials.
 
+The provider starts a separate 1.8-second timer when it sends the second request. Waiting for the reply and preparing the sign-in share that time. In the [delayed QEMU test](Recovery22.md#when-does-the-second-approval-expire), a 2.3-second pause after the lock request caused the provider to cancel. Manual sign-in still worked. In the normal run the provider logged submission 4 ms after logging approval. That run passed recovery and failed the strict lock check. The timer cannot interrupt an operation or prevent a pause after the last check.
+
 **A locked session before submission cannot establish a lock during sign-in.** A switch can go undetected between polls. A notification can arrive after the service decides to approve the second request. Neither check controls what Windows displays after submission.
 
 The [offline tests](../tests/SessionRecoveryTests.cs) simulate notifications during and between checks, a service restart, a console that moves away and back, and a repeated or mismatched second request. They also cover an unlocked or unreadable poll between safe readings and a second request just before or at the deadline. The [paired check tests](#what-happened-with-the-paired-checks) are separate from the earlier guest results.
@@ -493,6 +495,8 @@ The service recorded `last_boot_failed reason=event_log_error`. This identifies 
 
 Even a locked reading before the service receives the lock notification can miss an earlier unlocked state. The independent observation came 70 ms before either helper recorded sign-in. Making those helpers more reliable cannot establish what protected the desktop before they received the notification. We still need evidence of protection throughout the handoff to Windows. These timestamps measure neither desktop visibility nor input delivery.
 
+After an [early reset with the usual service order](Recovery22.md#early-reset-with-the-usual-service-order), both observers saw the unlocked state. The service saw it 86 ms before the first helper recorded sign-in. By the time the service handled the sign-in notification it saw a locked session. The startup programs survived the unlock. This run leaves the cause of the earlier service startup failure open.
+
 ### One unlocked reading between approvals
 
 **The app cancelled before submitting the password.** On 2027-01-01 we used a fresh Windows 11 Home 26300.10251 guest with **Enable every boot** and Windows restart sign-in on. We reset QEMU 45 seconds after setup. The diagnostic image had SHA-256 `a5f17db526a429bc33ac1875f7234e62ad3530d599aeca2926004dfaec9534a7`.
@@ -535,7 +539,7 @@ We tested a stop before the final check. The delay made the order predictable. I
 | Test | Required evidence |
 | --- | --- |
 | A lock helper stalls during an actual write | The [withdrawal test](#did-the-provider-detect-a-helper-that-stopped-working) held the helper before its write. Repeat with a slow write and check that input returns while the write is still pending. |
-| Reset just after setup with the usual service order | The [modified guest](Recovery22.md#reset-within-seconds-of-setup) retained the installation and signed in, but both observers saw an unlocked session. Repeat without the test dependency. Record whether the provider ran before interpreting a manual prompt. |
+| Approval expires while creating the automatic sign-in marker | Confirm that the provider cancels before submission, clears the marker and the temporary lock request, and releases input. Verify that a subsequent manual sign-in stays unlocked. |
 | Other pre-existing values or a changed timestamp | Confirm cancellation without overwriting another program's setting. Check the next manual sign-in separately. |
 | The local console changes | Confirm cancellation on an actual detach or if the sign-in desktop cannot be confirmed. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
 | Display and input through sign-in | Correlate screen captures and input delivery to a test window with both observers. Check the interval before the lock separately from interaction with the lock screen. |

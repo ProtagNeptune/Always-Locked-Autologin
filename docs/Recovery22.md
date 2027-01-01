@@ -92,7 +92,36 @@ The app recognised the configured account and approved sign-in for the new full 
 
 The host monitor paused the guest for about 38 seconds after the lock notification and before the programs started. The Run and Startup programs both reported a locked launch. The first attempt to unlock produced no unlock notification. Windows still reported a locked session and showed the password prompt again. We do not know why. The second attempt unlocked the same session. The recovery replay matched Explorer and both programs across that single recorded unlock. Do not use this run to compare startup speeds.
 
-Two successful recoveries in modified guests cannot establish that the dependency prevented error 1722. Before considering an installer change, repeat the comparison with the usual service order and check upgrades, removal and manual sign-in when the service cannot start.
+Two successful recoveries in modified guests cannot establish that the dependency prevented error 1722. Before considering an installer change, check upgrades, removal and manual sign-in when the service cannot start.
+
+### Early reset with the usual service order
+
+We repeated the early reset on a fresh copy using the same image without the optional switch. Setup reported ready at 19:01:13 and QEMU reset at 19:01:15. Windows recorded a new full boot, events 41 and 6008 and no LSA event 320. The provider submitted the automatic sign-in. Both programs started while locked and survived one password unlock in the same session as Explorer. This control shows that an early reset can also recover without changing the service order.
+
+The strict check failed. The observer read an unlocked session at 19:01:53.500. It identified Winlogon as the input desktop immediately before and after the query. The service identified the configured account in an active, unlocked session at 19:01:53.836. The first helper recorded sign-in 86 ms later. By the time the service handled the sign-in notification it read a locked session. We did not measure display or input delivery between those observations.
+
+### When does the second approval expire?
+
+The [provider](../src/native/LabView.c) used to limit how long it polled for the service’s reply. It could still use the reply after a long delay. The [deadline](../src/native/Approval.h) now runs from the start of the second request. Waiting for the service and preparing to hand control to Windows share the same 1,800 ms.
+
+The provider checks the time again before asking Windows to lock, before marking the session for automatic sign-in and immediately after creating the marker. If the last check expires it tries to remove that marker. Cancellation discards the prepared sign-in and signals the input helper to stop. A slow operation can still delay cancellation. The timer cannot interrupt a blocked call.
+
+The clock uses [GetTickCount64](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64), which normally advances in steps of 10 to 16 ms. A pause after the last check can still delay submission. The deadline cannot control Windows after submission or establish continuous locking.
+
+The [offline tests](../tests/ApprovalTests.c) cover a missing start time, a clock moving backwards, long uptime and both time limits. They accept 1,799 ms and refuse 1,800 ms for the second check. The first request still has 3,500 ms to get a reply. This is separate from the service's 15-second limit between approvals.
+
+We tested two diagnostic images on fresh Windows 11 Home 26300.10251 guests with the usual service order. In each case we selected **Enable every boot** and reset QEMU about two seconds after setup. Both boots recorded events 41 and 6008 and no LSA event 320.
+
+| Test | Result |
+| --- | --- |
+| Normal sign-in | The provider recorded submission 4 ms after recording the second approval. Both startup programs ran while locked and survived one password unlock in the original session. |
+| Delay after the Windows lock request | We added a 2,300 ms wait to a separate guest build. The provider reported successful removal of the temporary request and cancelled before submission. The helper released input. All eight console readings before manual input showed no user. |
+
+The normal run **failed the strict lock check**. The observer saw an unlocked session at 19:14:26.639, 70 ms before both helpers recorded sign-in. The 4 ms covers only the interval between two provider records. The second check started earlier.
+
+On the delayed run, Windows accepted one manual password sign-in and started Explorer. The service recorded no lock during the next 44 seconds. The helper reported blocking input for 2,625 ms. The deadline prevented a late submission but did not cut the wait short. The host monitor briefly paused the guest after cancellation. A separate attempt ended during setup when the host reached its temperature limit. We excluded it from the comparison.
+
+We tested expiry before the session marker. We did not reproduce a stall inside the marker write, a failure to remove it or a pause after the final time check.
 
 ### Earlier captures checked again
 
