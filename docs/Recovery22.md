@@ -185,10 +185,10 @@ At 21:21:02.803 on the second boot, the app cancelled before requesting a lock. 
 | --- | --- |
 | 21:34:49.849 | The provider recorded submission after both service approvals. |
 | 21:34:51.486 | The desktop observer sampled an unlocked session with Winlogon on both sides of the query. A separate service poll also reported unlocked. |
-| 21:34:51.715 | The observer sampled a lock. The service saw a locked session when the sign-in notification arrived at 21:34:51.723. |
+| 21:34:51.715 | The observer sampled a lock. The service recorded a locked session in its sign-in report at 21:34:51.723. |
 | 21:36:28.161 and 21:37:30.307 | The Run and Startup programs started while locked. |
 | 21:38:18.101 and 21:38:18.121 | After password entry, the same Startup and Run processes reported an unlocked session. The desktop observer received its unlock notification at 21:38:18.119. |
-| 21:38:18.162 to 21:38:19.960 | The service began an unlocked poll, then received its unlock notification 1,798 ms later. |
+| 21:38:18.162 to 21:38:19.960 | The service began a poll that returned unlocked. It logged its unlock report 1,798 ms later. This build did not record when the callback began. |
 
 The replay allows at most 1,000 ms between an early poll and the service notification. Both the service poll and the Startup report fell outside this limit, so unlock timing remains inconclusive. A separate comparison matched the original process IDs and start times for both programs and Explorer. The strict check also failed on the earlier unlocked reading during automatic sign-in. The 229 ms between the desktop observer's readings cannot tell us whether the desktop appeared or received input.
 
@@ -221,6 +221,31 @@ The two observer readings were 354 ms apart. They do not measure how long the de
 **Manual lock comparison.** We saved the completed crash test before pressing Windows + L. In the same session, Winlogon recorded a lock start (6113) at 20:48:55.131. The service received the lock notification at 20:48:55.900. The sixth and final read at 20:49:50.816 still showed no lock stop (6114 or 6115).
 
 None of the six reads showed a separate lock start or stop for automatic recovery. The manual comparison shows the trace could report a lock start on this guest. It does not explain the missing events. Neither the end of sign-in nor the presence or absence of a lock event establishes what Windows displayed or whether it accepted input. The app makes no sign-in decision from these records.
+
+## When did the service start checking the session?
+
+The service can start handling a lock while it is still processing sign-in. A locked reading in its sign-in report can therefore miss an earlier unlocked session. We added [callback timestamps](../tests/qemu/Suite.md) to the QEMU observer to distinguish callback entry from the state query and the final report. This changes the test image only.
+
+On Windows 11 Home 26300.10251, the first reset timed out waiting for the service. On the second reset, the first check passed but the second did not. The app left both boots at manual sign-in without submitting the password. On the second boot the input helper also reported releasing input. Windows accepted manual sign-in and Explorer started. We reset that guest again. These retries rule out a first-try crash recovery pass.
+
+On the third reset, both checks passed and Windows signed in. The observer image had SHA-256 `64c60df8bff93524740ae839975c860b229be750fc9abe40288bdf5b7067461c`.
+
+| Guest time | Observation |
+| --- | --- |
+| 21:58:49.671 | The desktop observer read an unlocked session. It identified Winlogon before and after the query. |
+| 21:58:49.765 | The service entered the sign-in callback. |
+| 21:58:49.775 | The service entered the lock callback. |
+| 21:58:49.777 | The desktop observer read a locked session. |
+| 21:58:50.008 to 21:58:50.014 | The sign-in callback queried the session and reported a lock. |
+| 21:58:50.043 to 21:58:50.045 | The lock callback queried the session and also reported a lock. |
+
+The sign-in query began 233 ms after the lock callback started. Strict replay flags both the unlocked observation and the overlapping callbacks. The 106 ms between desktop observer readings does not measure exposure to the screen or input.
+
+**Manual unlock.** The Run and Startup programs both launched while locked. The host monitor paused the guest under memory pressure between the launches, so we did not compare startup speeds. We saved the log before entering the password. Both programs and Explorer retained their process IDs and start times across one unlock.
+
+The desktop observer recorded unlock at 22:03:32.060. The service entered its unlock callback 345 ms later at 22:03:32.405 and logged the result at 22:03:32.419. Only 14 ms elapsed inside this callback before the report. That cannot explain how much of the earlier 1,798 ms gap came from the queries in that other run.
+
+We checked the third boot separately against the saved pre-input log. The recovery and unlock checks passed for that boot. The initial lock checks failed. We kept both earlier attempts in the capture and did not count the sequence as a passing crash profile.
 
 ## What these tests cannot show
 

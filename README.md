@@ -19,7 +19,7 @@ If the monitoring service stops after sign-in, the backup script can let startup
 
 In [diagnostic tests for v0.2.2](docs/Recovery22.md), the scheduled app saw a locked session on both comparison boots. Delaying the sign-in script held back the Run and Startup programs, but the scheduled app still ran during the wait.
 
-In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. Seeing the lock screen afterwards cannot tell us whether the desktop stayed protected the whole time.
+In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. A [follow-up test](docs/Recovery22.md#when-did-the-service-start-checking-the-session) showed why the service can miss that gap. By the time it checked the session during sign-in, Windows had already sent it a lock notification.
 
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 

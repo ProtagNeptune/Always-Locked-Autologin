@@ -361,6 +361,64 @@ def deferred_trace_errors(events):
     return errors
 
 
+CALLBACK_CLOCK = r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}"
+CALLBACK = re.compile(rf"Callback reason=(\d+) sid=(\d+) entered=({CALLBACK_CLOCK}) "
+                      rf"sample=({CALLBACK_CLOCK})/({CALLBACK_CLOCK})")
+
+
+def check_callbacks(boot, tail, *, strict):
+    """Keep the original report deadlines and reject late evidence of an earlier callback."""
+    before, after = boot.splitlines(), tail.splitlines()
+    if not any(line.startswith("Callback") for line in before + after):
+        return []  # Older observer builds did not report callback entry.
+    events = [m.groups() for line in before if (m := v.EVENT.match(line))]
+    logons = [m[1] for _, message in events
+              if (m := re.match(r"Gauge WTS=5 sid=(\d+) user=LabSeat ", message))]
+    if before.count("Callback timing=1") != 1 or len(logons) != 1:
+        return ["missing or ambiguous callback timing header or session"]
+    lock_entries = []
+    sign_in_end = None
+    for lines, late in ((before, False), (after, True)):
+        records = iter(lines)
+        for line in records:
+            event = v.EVENT.match(line)
+            if line.startswith("Callback"):
+                return ["unexpected callback timing record"]
+            if not event:
+                continue
+            reported, message = event.groups()
+            if message != v.DEFERRED_OBSERVER and not message.startswith("Gauge WTS="):
+                continue
+            detail = next(records, "")
+            if message == v.DEFERRED_OBSERVER:
+                if late or detail != "Callback timing=1":
+                    return ["invalid callback timing header"]
+                continue
+            match = CALLBACK.fullmatch(detail)
+            if not match or not message.startswith(f"Gauge WTS={match[1]} sid={match[2]} "):
+                return ["missing or mismatched callback timing"]
+            reason, sid, entered, start, end = match.groups()
+            query_begin = v.elapsed(entered, start)
+            query_end = v.elapsed(entered, end)
+            if (not re.fullmatch(CALLBACK_CLOCK, reported) or
+                    not query_begin <= query_end <= v.elapsed(entered, reported) < 3_600_000 or
+                    (reason == "5" and not message.endswith(f" sample={start}/{end}"))):
+                return ["inconsistent callback timing"]
+            if sid != logons[0]:
+                continue
+            if reason == "5" and not late:
+                sign_in_end = end
+            if reason == "7":
+                lock_entries.append(entered)
+            if late and (reason == "8" or (strict and reason == "15")):
+                if any(not 0 < v.elapsed(t, entered) < 43_200_000 for t, _ in events):
+                    return [f"{entered}: WTS={reason} callback may predate manual input"]
+    # Concurrent callbacks can finish in a different order than they began.
+    if strict and sign_in_end and any(not 0 < v.elapsed(sign_in_end, t) < 43_200_000 for t in lock_entries):
+        return ["sign-in sample may already reflect a service lock notification"]
+    return []
+
+
 def locked_start(boot, tail=""):
     """Check observations in one pre-input capture. Never infer a continuous lock."""
     events = [m.groups() for line in boot.splitlines() if (m := v.EVENT.match(line))]
@@ -548,15 +606,18 @@ def check(folder, step, *, record=False, replay=False, leads=None, require_locke
                         label=stem, review_lead=review_lead)
     else:
         errors = check_main(text, step, review_lead)
-    if require_locked_start and replay and step in CHECKPOINTS and step != "rejection" and not errors:
+    if replay and step in CHECKPOINTS and step != "rejection" and not errors:
         # Inspect the exact saved prefix, before manual input was requested.
         # The ARSO-off boot ends in a reset without an unlock or its own checkpoint.
         boots = FIRMWARE.split(text)[1:]
-        if step == "reset":
-            errors.extend("off: " + error for error in locked_start(boots[-2]))
         tail = FIRMWARE.split(capture[len(data):].decode("utf-8", errors="replace"), maxsplit=1)[0]
-        errors.extend(locked_start(boots[-1], tail))
-        errors.extend(check_startup_apps(boots[-1], tail))
+        errors.extend(check_callbacks(boots[-1], tail, strict=require_locked_start))
+        if require_locked_start:
+            if step == "reset":
+                errors.extend("off: " + error for error in locked_start(boots[-2]))
+                errors.extend("off: " + error for error in check_callbacks(boots[-2], "", strict=True))
+            errors.extend(locked_start(boots[-1], tail))
+            errors.extend(check_startup_apps(boots[-1], tail))
     if record and step in CHECKPOINTS and not errors:
         try:
             with checkpoint.open("xb") as out:

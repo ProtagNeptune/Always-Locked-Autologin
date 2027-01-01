@@ -70,6 +70,63 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_replay_checks_service_entry_without_extending_unlock_deadline(self):
+        prefix = paused(125).replace(BOOT, BOOT + "11:57:54.000 Gauge observer enabled trace=deferred\n"
+                                     "Callback timing=1\n")
+        for stamp in ("11:57:55.002", "11:57:55.015"):
+            prefix = prefix.replace(stamp, f"{stamp} Trial watch_locked_sid=1 pid=401\n{stamp}")
+        for reason, stamp, state in (("5", "12:00:01.000", "1"), ("7", "12:00:02.201", "0")):
+            row = f"{stamp} Gauge WTS={reason} sid=1 user=LabSeat state={state}"
+            sample = f" sample={stamp}/{stamp}"
+            prefix = prefix.replace(row, row + (sample if reason == "5" else "") +
+                                    f"\nCallback reason={reason} sid=1 entered={stamp}{sample}")
+        callback = "Callback reason=8 sid=1 entered=12:01:00.100 sample=12:01:00.120/12:01:00.130\n"
+        tail = UNLOCK.replace(NOTICE, NOTICE + callback)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "pause125.log"
+            path.write_text(prefix)
+            self.assertEqual(suite.check(root, "pause125", record=True), [])
+            path.write_text(prefix + tail)
+            self.assertEqual(suite.check(root, "pause125", replay=True), [])
+            path.write_text(prefix + tail.replace("12:01:00.100", "12:00:33.000"))
+            self.assertIn("predate", suite.check(root, "pause125", replay=True)[0])
+            path.write_text(prefix + tail.replace(NOTICE, POLL + NOTICE.replace("00.200", "01.601")) +
+                            POLL.replace("12:01:00.", "12:01:02."))
+            self.assertEqual(suite.check(root, "pause125", replay=True), [])
+            self.assertTrue(any("unlock timing" in e for e in suite.check(root, "unlock125", replay=True)))
+
+    def test_callback_clock_and_checkpoint(self):
+        prefix = ("23:59:58.000 Gauge observer enabled trace=deferred\nCallback timing=1\n"
+                  "23:59:59.100 Gauge WTS=5 sid=1 user=LabSeat state=0 sample=23:59:59.020/23:59:59.090\n"
+                  "Callback reason=5 sid=1 entered=23:59:59.010 sample=23:59:59.020/23:59:59.090\n")
+        tail = ("00:00:00.010 Gauge WTS=8 sid=1 user=LabSeat state=1\n"
+                "Callback reason=8 sid=1 entered=23:59:59.101 sample=23:59:59.999/00:00:00.010\n")
+        self.assertEqual(suite.check_callbacks(prefix, tail, strict=True), [])
+        tied = tail.replace("59.101", "59.100")
+        for bad in (tied, tail.replace("59.101", "59.099"), tail.split("Callback")[0],
+                    tail.replace("reason=8", "reason=7"), tail.replace("sid=1", "sid=2", 1),
+                    tail.replace("23:59:59.999", "24:00:00.000"), tail.replace("59.999", "59.098"),
+                    tail.replace("/00:00:00.010", "/00:00:00.011"), tail + tail.split("\n")[1]):
+            with self.subTest(bad=bad):
+                self.assertTrue(suite.check_callbacks(prefix, bad, strict=False))
+        self.assertEqual(suite.check_callbacks(prefix, tied.replace("sid=1", "sid=2"), strict=True), [])
+        switch = tied.replace("=8 ", "=15 ")
+        self.assertTrue(suite.check_callbacks(prefix, switch, strict=True))
+        self.assertEqual(suite.check_callbacks(prefix, switch, strict=False), [])
+        for bad in (prefix.replace("Callback timing=1\n", ""), prefix + "Callback timing=1\n",
+                    prefix.replace("59.020", "59.019", 1), prefix.replace("trace=deferred", "")):
+            self.assertTrue(suite.check_callbacks(bad, tail, strict=True))
+        report, detail = tail.split("Callback")
+        self.assertTrue(suite.check_callbacks(prefix + report, "Callback" + detail, strict=True))
+        lock = tail.replace("=8 ", "=7 ").replace("state=1", "state=0")
+        for entered in ("59.010", "59.090"):
+            overlap = lock.replace("59.101", entered)
+            self.assertTrue(suite.check_callbacks(prefix + overlap, "", strict=True))
+            self.assertTrue(suite.check_callbacks(prefix, overlap, strict=True))
+            self.assertEqual(suite.check_callbacks(prefix + overlap, "", strict=False), [])
+        self.assertEqual(suite.check_callbacks(prefix + lock, "", strict=True), [])
+
     def test_strict_replay_requires_original_apps_and_shell_at_unlock(self):
         prefix = paused(125).replace("user=LabSeat state=1", "user=LabSeat state=0")
         with tempfile.TemporaryDirectory() as folder:
