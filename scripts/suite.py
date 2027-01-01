@@ -267,6 +267,50 @@ def checkpoint_prefix(path, data):
     return prefix
 
 
+def observer_lifetime(events):
+    """A complete initial query alone says nothing about the handoff."""
+    submitted = [t for t, m in events if m.startswith("Trial submitted=1 ")]
+    if not submitted:
+        return []  # Windows-managed sign-in does not start our observer.
+    released = [t for t, m in events if m.startswith("Input released=1 ")]
+    if (len(submitted) != 1 or len(released) != 1
+            or not all(re.fullmatch(CALLBACK_CLOCK, t) for t in (submitted[0], released[0]))
+            or v.elapsed(submitted[0], released[0]) >= 3_600_000):
+        return ["missing or inconsistent desktop observer timing boundaries"]
+    submit = submitted[0]
+    trace = []
+    pid = None
+    for stamp, message in events:
+        if not message.startswith("Observe "):
+            continue
+        row = re.fullmatch(r"Observe (\w+=\d+) pid=([1-9]\d*)", message)
+        if not row or (pid and pid != row[2]) or not re.fullmatch(CALLBACK_CLOCK, stamp):
+            return ["inconsistent desktop observer process or timestamp"]
+        pid = row[2]
+        trace.append((stamp, row[1]))
+    ready = [t for t, m in trace if m == "ready=1"]
+    if len(ready) != 1 or trace[0][1] != "ready=1" or not 0 < v.elapsed(ready[0], submit) < 3_600_000:
+        return ["missing desktop observer readiness before submission"]
+    boundaries = released.copy()
+    last_notice = 0
+    for reason in ("5", "7"):
+        notices = [(i, t) for i, (t, m) in enumerate(trace) if m == "WTS=" + reason]
+        if len(notices) != 1 or v.elapsed(submit, notices[0][1]) >= 3_600_000:
+            return ["missing or inconsistent desktop observer sign-in or lock notification"]
+        index, stamp = notices[0]
+        last_notice = max(last_notice, index)
+        boundaries.append(stamp)
+    # The observer writes a sample and its running maximum loop gap together.
+    # Neither a delayed write nor a post-unlock report can fill a missing pair.
+    later = trace[last_notice + 1:]
+    for (sample, label), (stamp, gap) in zip(later, later[1:]):
+        if (label.startswith("sample=") and gap.startswith("gap=")
+                and v.elapsed(sample, stamp) < 3_600_000
+                and all(0 < v.elapsed(t, sample) < 3_600_000 for t in boundaries)):
+            return []
+    return ["no complete desktop observer report after lock and input release"]
+
+
 def observer_queries(events, sid=None, *, paired=False):
     """Validate diagnostic query boundaries in observer write order."""
     records = [(stamp, message) for stamp, message in events
@@ -576,6 +620,9 @@ def locked_start(boot, tail="", *, require_window=False):
     for error in window_findings(events, after, sid, required=require_window):
         report(error)
     paired = "Callback timing=2" in boot.splitlines()
+    if paired:
+        for error in observer_lifetime(events):
+            report(error)
     for error in deferred_trace_errors(events) + observer_queries(events, sid, paired=paired):
         report(error)
     if not logon:
