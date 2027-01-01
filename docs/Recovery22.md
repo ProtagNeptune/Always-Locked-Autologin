@@ -69,7 +69,22 @@ We repeated the reset with a [diagnostic build](../tests/qemu/Suite.md#check-the
 
 The observer later read the new boot and unexpected shutdown records. All five console readings before manual input showed no user. Windows asked for a password. Neither lock helper started. This run did not test desktop protection after sign-in.
 
-The timing suggests a startup order problem. The service state came from a separate query after refusal. It cannot prove the cause of error 1722 or explain the earlier runs that did not record an error code. The next comparison should start the app service after Windows Event Log and keep the same checks. A later successful query must never reverse an earlier refusal on that boot.
+The timing suggests a startup order problem. The service state came from a separate query after refusal. It cannot prove the cause of error 1722 or explain the earlier runs that did not record an error code. A later successful query must never reverse an earlier refusal on that boot.
+
+### Starting Windows Event Log first
+
+We repeated the reset on a fresh copy of Windows 11 Home 26300.10251. Both images contained identical executables. In the second guest only, the test script made the app service depend on Windows Event Log and verified the saved setting before the reset. We left automatic restart sign-in enabled and kept the same boot checks. The installer does not add this dependency.
+
+| Guest configuration | Result after the reset |
+| --- | --- |
+| Usual service order | The first query failed with error 1722. Windows waited for manual sign-in. |
+| Event Log required first | Windows recorded a new full boot and events 41 and 6008. There was no LSA event 320. The app approved fallback sign-in for that boot. |
+
+**Recovery passed.** The Run and Startup programs started while locked. One password unlock returned to the same session, Explorer process and two programs. The replay matched their process IDs and start times.
+
+**The strict lock check failed.** The desktop observer sampled an unlocked session at 18:29:18.462, 70 ms before the first lock helper recorded sign-in. Its next sample reported a locked session at 18:29:18.699. The service’s first sign-in reading also reported a lock. The 237 ms between observer readings is a sampling interval. We did not measure how long the session was unlocked, whether the desktop appeared or whether an app received input.
+
+One run per configuration cannot establish that the dependency prevented the error. The [comparison procedure](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) now exposes the guest change through an optional switch. We tested the change directly in the guest script before adding the switch. Repeat both cases before considering an installer change. Check upgrades, removal and manual sign-in when the service cannot start.
 
 ### Earlier captures checked again
 

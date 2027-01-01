@@ -9,7 +9,8 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend','ownerchange','ownerrecover',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
-      [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial)
+      [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial, [switch]$EventLogDependency)
+if ($EventLogDependency -and $Case -ne 'ownercrash') { throw 'Use ownercrash for the Event Log comparison' }
 if ($UpgradeNotice -and $Case -ne 'ownerarsopause') { throw 'Use ownerarsopause for the notice upgrade' }
 if ($PauseTrial -and $Case -notin 'ownerplan','ownerremove') { throw 'Use ownerplan or ownerremove for a paused trial' }
 $ErrorActionPreference='Stop'
@@ -655,6 +656,23 @@ try {
                     finally { $previous.Dispose() }
                 }
             } finally { $reader.Dispose() }
+            # Compare service order on a fresh disposable copy without changing the installer.
+            if ($EventLogDependency) {
+                $watch = Get-Service -Name BenchWatch -ErrorAction Stop
+                Require (@($watch.ServicesDependedOn).Count -eq 0) 'Unexpected dependency on fresh installation'
+                $svc = Get-CimInstance Win32_Service -Filter "Name='BenchWatch'" -ErrorAction Stop
+                Require ($svc.StartMode -eq 'Auto' -and $svc.State -eq 'Running') 'Expected running automatic service'
+                $result = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ ServiceDependencies = [string[]]@('EventLog') } -ErrorAction Stop
+                Require ($result.ReturnValue -eq 0) 'Could not set EventLog dependency'
+                $deps = @((Get-Service -Name BenchWatch -ErrorAction Stop).ServicesDependedOn)
+                Require ($deps.Count -eq 1 -and $deps[0].Name -eq 'EventLog') 'Could not confirm EventLog dependency'
+                $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\BenchWatch')
+                try {
+                    Require ((@($k.GetValue('DependOnService')) -join ',') -eq 'EventLog') 'Unexpected saved dependency'
+                    $k.Flush()
+                } finally { $k.Dispose() }
+                Report 'PASS guest EventLog dependency confirmed'
+            }
             Report "PASS $Case ready"
             Pump 120000
             throw 'Reset did not occur'
