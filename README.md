@@ -170,7 +170,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
 
-The [development lock helpers](docs/ContinuousLock.md#can-writing-the-log-delay-a-lock-request) now wait until they finish trying to lock Windows before writing their event logs. In a [QEMU crash recovery test](docs/ContinuousLock.md#did-the-helpers-run-before-the-first-unlocked-reading), Windows reported an unlocked session before either helper received the sign-in notification. Both startup programs later ran behind the lock. We could not tell whether the desktop appeared or accepted input during sign-in.
+In [four QEMU crash recovery tests](docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), Windows reported an unlocked session before either lock helper recorded sign-in. This also happened after we [moved logging out of the lock loop](docs/ContinuousLock.md#can-writing-the-log-delay-a-lock-request). Both startup programs later ran behind the lock in that test. We could not tell whether the desktop appeared or accepted input during sign-in.
 
 The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
 

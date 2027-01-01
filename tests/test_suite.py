@@ -254,6 +254,30 @@ class SuiteTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertTrue(suite.locked_start(bad))
 
+    def test_console_poll_during_account_change_cannot_hide_active_or_unlocked_state(self):
+        logon = "12:00:02.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        poll = ("12:00:02.100 Gauge n=1 sid=1 user=empty state=1 connection=0 "
+                "sample=12:00:01.980/12:00:01.984\n")
+        # The account lookup, state query and write are three separate operations.
+        for line in (poll, poll.replace("empty", "unknown"), poll.replace("state=1", "state=0"),
+                     poll.replace(" connection=0", ""), poll.replace("empty", "other")):
+            with self.subTest(line=line):
+                self.assertIn("ambiguous", suite.locked_start(line + logon)[0])
+                self.assertIn("delayed", suite.locked_start(logon, line)[0])
+        vacant = poll.replace("state=1 connection=0", "state=0 connection=1")
+        self.assertEqual(suite.locked_start(vacant + logon), [])
+        self.assertEqual(suite.locked_start(poll.replace("sid=1", "sid=2") + logon), [])
+        self.assertEqual(suite.locked_start(logon, poll.replace("01.98", "02.08")), [])
+
+    def test_locked_poll_from_disconnected_session_is_inconclusive(self):
+        logon = "12:00:02.000 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+        poll = "12:00:01.900 Gauge n=1 sid=1 user=LabSeat state=0 connection=0\n"
+        self.assertEqual(suite.locked_start(poll + logon), [])
+        for state in ("1", "4", "-1", "0 connection=4"):
+            line = poll.replace("connection=0", "connection=" + state)
+            self.assertTrue(suite.locked_start(line + logon))
+            self.assertTrue(suite.locked_start(logon, line))
+
     def test_native_first_locked_poll_cannot_replace_sign_in(self):
         parts = dict(captures())
         with tempfile.TemporaryDirectory() as folder:

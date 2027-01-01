@@ -91,6 +91,10 @@ The probes can see the transition before the service receives the unlock notific
 
 For each expected automatic sign-in, the observer must record one sign-in notification for the test account. The check rejects an unlocked or unknown state in the account's sign-in notification, lock notifications or console polls. It also checks account readings before the sign-in notification, since the notifications can arrive out of order. An ambiguous session or missing sign-in notification means there is insufficient evidence.
 
+The service reads the account name before querying the session state. If the eventual sign-in session already appears active or unlocked but the name lookup did not identify the test account, strict replay flags the ambiguity. A locked poll for the test account must also report an active connection when the capture includes that field. Older logs can lack the connection field. A late poll can contradict the saved capture if its query began before the cutoff.
+
+To [compare a poll with the helpers](../../docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), use the end of the poll's `sample` interval. Match both helper process IDs to their `ready` and `WTS=5` records. Compare guest times because the service lists processes before writing the poll and the helpers can defer their logs.
+
 The observer records when its sign-in query starts and ends, including for a locked result. If a helper recorded a lock notification by the end of the query, the reading may already reflect that lock. The replay flags the timing as inconclusive. For older captures without a query interval it uses the report time. A late report alone cannot establish what Windows showed at sign-in.
 
 The replay checks session state changes from the optional desktop observer in diagnostic builds. An unlocked or unknown state fails the check even if the service later reports a locked session. In [two QEMU boots](../../docs/ContinuousLock.md#what-did-the-second-observer-see) the service missed an earlier unlocked reading.

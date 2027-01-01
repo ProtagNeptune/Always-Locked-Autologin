@@ -291,6 +291,15 @@ def observer_queries(events):
 
 def startup_warning(message, sid):
     """Return contrary evidence only. A silent helper cannot confirm protection."""
+    if sid and re.match(rf"Gauge n=\d+ sid={sid} ", message):
+        # Gauge reads the user first. Windows can attach the account before
+        # the state query, even if the earlier name lookup found no user.
+        connections = re.findall(r" connection=(\S+)", message)
+        if " user=LabSeat " in message:
+            if connections and connections != ["0"]:
+                return "service could not confirm an active console session"
+        elif "0" in connections or "1" in re.findall(r" state=(\S+)", message):
+            return "ambiguous account on an active or unlocked console"
     if message.startswith(("FOLLOW ", "T3-WINDOW ")) and not re.match(r"\S+ state=0 ", message):
         return "startup program could not confirm a locked session"
     notice = re.match(r"(First|Second|Input|Observe|Gauge|Watch) WTS=(15|8)\b", message)
@@ -371,12 +380,13 @@ def locked_start(boot, tail=""):
         if lock_notice.match(message):
             helper_locks.append(stamp)
         warning = startup_warning(message, sid)
-        if sid and re.match(rf"Gauge (?:n=1|WTS=[57]) sid={sid} user=LabSeat ", message):
-            if re.findall(r" state=(\S+)", message) != ["0"]:
-                warning = "service could not confirm a locked session"
-                query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
-                if query:
-                    stamp = query[1]
+        if (sid and re.match(rf"Gauge (?:n=1|WTS=[57]) sid={sid} user=LabSeat ", message)
+                and re.findall(r" state=(\S+)", message) != ["0"]):
+            warning = "service could not confirm a locked session"
+        if warning and message.startswith(("Gauge n=", "Gauge WTS=5 ", "Gauge WTS=7 ")):
+            query = re.search(rf" sample=({v.CLOCK})/({v.CLOCK})$", message)
+            if query:
+                stamp = query[1]
         if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
             return [f"{stamp}: delayed report: {warning}"]
     errors = deferred_trace_errors(events) + observer_queries(events)

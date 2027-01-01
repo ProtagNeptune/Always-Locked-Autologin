@@ -175,6 +175,23 @@ The **318 ms** between the unlocked and locked samples does not measure desktop 
 
 The independent startup app check passed. **The recovery suite did not pass.** Its service log listed the lock notification before sign-in even though the lock timestamp was 12 ms later. The verifier rejected that order and did not create an unlock checkpoint. A poll also reported the manual unlock 24 ms before the notification, so its timing remains unverified under the checkpoint rules. The separate strict check rejected the unlocked reading during automatic sign-in.
 
+### How early did Windows identify the signed-in user?
+
+**On four unexpected restarts, the test service saw the signed-in account in an active, unlocked session before either lock helper recorded sign-in.** When the service handled the sign-in notification, it read the session as locked on all four boots. Checking only that notification would miss the earlier readings.
+
+We replayed four saved Windows 11 Home 26300.10251 QEMU captures from 2027-01-01. Each passed the [reset history check](../tests/qemu/Suite.md#how-the-verifier-identifies-a-reset) and recorded one automatic submission. We matched the poll to the session that signed in and to both helper process IDs from before submission. The last column measures from the end of the state query to the earlier of the two helpers' sign-in timestamps.
+
+| Setup | Service query completed | First helper recorded sign-in | Difference |
+| --- | --- | --- | --- |
+| [One-boot trial](#what-happened-with-the-paired-checks) | 01:25:51.328 | 01:25:51.374 | 46 ms |
+| Second one-boot trial | 01:40:23.073 | 01:40:23.099 | 26 ms |
+| [Every boot](#unexpected-reset-with-enable-every-boot-and-arso-on) | 03:43:50.991 | 03:43:51.037 | 46 ms |
+| [Every boot with deferred logging](#did-the-helpers-run-before-the-first-unlocked-reading) | 15:47:24.220 | 15:47:24.258 | 38 ms |
+
+The [test service](../tests/qemu/Gauge.cs) looks up the console session and account before querying Windows. It reads the [connection state](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) and [lock flag](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w) together. The account lookup and the query are separate, so the [strict check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) treats inconsistent readings as inconclusive.
+
+These are differences between recorded events on four boots. They do not measure exposure or establish how fast Windows delivers notifications. Even a helper that responds immediately to an unlocked poll would be reacting to a state Windows had already reported. A guarantee requires Windows to keep the console protected through the transition.
+
 ### What if the input helper releases input but keeps running?
 
 The helper can still be writing logs or checking cleanup after it has released input. Its process and the registry key used for cleanup can both outlive the block.
