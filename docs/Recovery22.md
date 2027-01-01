@@ -63,6 +63,14 @@ The app cancelled before submitting the password. The input helper reported rele
 
 This error comes from the first [boot history query](../src/managed/Compatibility.cs). We do not know why the query threw an exception. Reading the records later cannot establish what was available when the service started. The verifier rejected both runs as automatic recovery tests.
 
+### Why did Windows ask for a password?
+
+We repeated the reset with a [diagnostic build](../tests/qemu/Suite.md#check-the-first-sign-in-readings) that records the Windows error code. This time the first boot query failed with [error 1722](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1700-3999-). The remote procedure call (RPC) server was unavailable. The app refused automatic sign-in. Immediately afterwards, it found the Windows Event Log service still starting.
+
+The observer later read the new boot and unexpected shutdown records. All five console readings before manual input showed no user. Windows asked for a password. Neither lock helper started. This run did not test desktop protection after sign-in.
+
+The timing suggests a startup order problem. The service state came from a separate query after refusal. It cannot prove the cause of error 1722 or explain the earlier runs that did not record an error code. The next comparison should start the app service after Windows Event Log and keep the same checks. A later successful query must never reverse an earlier refusal on that boot.
+
 ### Earlier captures checked again
 
 - **Policy pause.** In an earlier [policy test](../tests/qemu/README.md#account-lock-policy), the service paused fallback and the test removed the policy before a reset. The replay confirmed a new crash, a paused installation and an empty console until manual sign-in. Both programs started afterwards. Removal restored the original settings.

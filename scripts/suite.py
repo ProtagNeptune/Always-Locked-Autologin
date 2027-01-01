@@ -167,8 +167,9 @@ def recurring_reset(setup, boot=None):
         return errors
 
     events = [m[2] for line in boot.splitlines() if (m := v.EVENT.match(line))]
-    if events.count("Gauge observer enabled") != 1:
-        errors.append("missing or repeated sign-in observer")
+    headers = [m for m in events if m.startswith(v.OBSERVER)]
+    if headers not in ([v.OBSERVER], [v.DEFERRED_OBSERVER]):
+        errors.append("missing, repeated or unknown sign-in observer")
     if not v.fresh_reset(setup, boot):
         errors.append("missing fresh unexpected shutdown record")
     after = re.findall(r"Gauge LSA320 (?:record=([1-9]\d*) |absent\b)", boot)
@@ -268,7 +269,7 @@ def observer_queries(events):
     """Validate diagnostic query boundaries in observer write order."""
     records = [(stamp, message) for stamp, message in events
                if message.startswith(("Observe query_", "Observe state="))]
-    if any(message == "Gauge observer enabled" for _, message in events):
+    if any(message.startswith(v.OBSERVER) for _, message in events):
         submit = next((stamp for stamp, message in events if message.startswith("Trial submitted=1 ")), None)
         if submit and (len(records) < 3 or not records[2][1].startswith("Observe query_end=")
                        or not 0 < v.elapsed(records[2][0], submit) < 3_600_000):
@@ -333,7 +334,14 @@ TRACE_MARKER = re.compile(r"(First|Second) (defer|flushed|overflow)=")
 
 def deferred_trace_errors(events):
     """A missing batch could hide a desktop switch. Older helpers logged live."""
-    if not any(TRACE_MARKER.match(m) for _, m in events):
+    headers = [m for _, m in events if m.startswith(v.OBSERVER)]
+    if headers and headers not in ([v.OBSERVER], [v.DEFERRED_OBSERVER]):
+        return ["repeated or unknown sign-in observer"]
+    # The observer knows the format independently of the helper logs. A
+    # Windows-managed sign-in does not submit through our provider.
+    expected = v.DEFERRED_OBSERVER in headers and any(
+        m.startswith(("Trial submitted=1 ", "First ready=", "Second ready=")) for _, m in events)
+    if not expected and not any(TRACE_MARKER.match(m) for _, m in events):
         return []
     errors = []
     for role in ("First", "Second"):
@@ -375,6 +383,8 @@ def locked_start(boot, tail=""):
         if not event:
             continue
         stamp, message = event.groups()
+        if message.startswith(v.OBSERVER):
+            return ["sign-in observer header arrived after the pre-input capture"]
         if TRACE_MARKER.match(message):
             return ["lock helper batch marker arrived after the pre-input capture"]
         if lock_notice.match(message):

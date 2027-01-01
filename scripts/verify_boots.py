@@ -11,6 +11,8 @@ import sys
 CLOCK = r"\d{2}:\d{2}:\d{2}\.\d{3}"
 EVENT = re.compile(rf"^(?:\d{{4}}-\d\d-\d\dT)?({CLOCK}) (.+)$")
 HYBRID = re.compile(r"Watch boot record=(\d+) type=1 previous=(\d+)")
+OBSERVER = "Gauge observer enabled"
+DEFERRED_OBSERVER = OBSERVER + " trace=deferred"
 
 
 def millis(stamp):
@@ -241,7 +243,7 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         errors.append("unexpected first user")
         return result()
     sid = user.group(1)
-    if any(m == "Gauge observer enabled" or m.startswith("Trial watch_locked_sid=") for _, m in events):
+    if any(m.startswith((OBSERVER, "Trial watch_locked_sid=")) for _, m in events):
         # The provider records each validated service reply before watch_ok.
         # Require both to refer to the session Windows actually signed in.
         checks = [m for _, m in events if m.startswith(("Trial watch_locked_sid=", "Trial watch_ok=",

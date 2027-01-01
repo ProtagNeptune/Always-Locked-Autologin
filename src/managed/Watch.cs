@@ -113,7 +113,15 @@ class Watch : ServiceBase
                 {
 #if LAB_OBSERVE_SIGN_IN
                     // Best effort, only after refusal. Never log exception messages or account data.
-                    try { marker.SetValue("ObserverHistoryFailure", BootHistory.Failure(readBoot, e), RegistryValueKind.DWord); }
+                    try
+                    {
+                        int reason = BootHistory.Failure(readBoot, e, () =>
+                        {
+                            using (var log = new ServiceController("EventLog"))
+                                return (int)log.Status;
+                        });
+                        marker.SetValue("ObserverHistoryFailure", reason, RegistryValueKind.DWord);
+                    }
                     catch (Exception) { }
 #endif
                 }

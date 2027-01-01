@@ -35,7 +35,7 @@ In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the servi
 
 The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
 
-**After a crash, Windows may still ask for your password.** In [two v0.2.2 tests](docs/Recovery22.md#windows-11-home-reset-tests-on-2027-01-01), the app could not read the Windows boot history. It skipped automatic sign-in, so startup apps had to wait for manual sign-in.
+**After a crash, Windows may still ask for your password.** In [two v0.2.2 tests](docs/Recovery22.md#windows-11-home-reset-tests-on-2027-01-01), the app could not read the Windows boot history. It skipped automatic sign-in, so startup apps had to wait for manual sign-in. In a [follow-up test](docs/Recovery22.md#why-did-windows-ask-for-a-password), Windows Event Log was still starting when we checked.
 
 ## How do I update the app?
 
