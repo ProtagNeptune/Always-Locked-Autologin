@@ -478,6 +478,21 @@ On 2027-01-01 we reset a fresh Windows 11 Home 26300.10251 guest after enabling 
 
 The service recorded `last_boot_failed reason=event_log_error`. This identifies the type of exception, but we do not know why the query failed. About 28 seconds after the observer started, it could read event 27. The provider had already declined automatic sign-in. The console stayed at manual sign-in through the final poll at 15:30:27. No lock helpers or startup apps ran. This boot tested refusal and diagnostic reporting only.
 
+### Can the first sign-in reading miss an unlocked session?
+
+**Yes.** In the [Event Log comparison](Recovery22.md#starting-windows-event-log-first), the service reported a locked session when it received the sign-in notification. The independent observer had already seen Windows report an unlocked session. Both helpers sent complete logs.
+
+| Guest time | Observation |
+| --- | --- |
+| 18:29:17.190 | The provider submitted the automatic sign-in. |
+| 18:29:18.462 | The observer read an unlocked session. |
+| 18:29:18.532 and 18:29:18.536 | The lock helpers recorded sign-in. |
+| 18:29:18.697 to 18:29:18.709 | The service queried the session at sign-in and recorded a locked state. |
+| 18:29:18.699 | The observer finished its next query and recorded a locked state. |
+| 18:29:18.715 | The service recorded the lock notification. |
+
+Even a locked reading before the service receives the lock notification can miss an earlier unlocked state. The independent observation came 70 ms before either helper recorded sign-in. Making those helpers more reliable cannot establish what protected the desktop before they received the notification. We still need evidence of protection throughout the handoff to Windows. These timestamps measure neither desktop visibility nor input delivery.
+
 ### One unlocked reading between approvals
 
 **The app cancelled before submitting the password.** On 2027-01-01 we used a fresh Windows 11 Home 26300.10251 guest with **Enable every boot** and Windows restart sign-in on. We reset QEMU 45 seconds after setup. The diagnostic image had SHA-256 `a5f17db526a429bc33ac1875f7234e62ad3530d599aeca2926004dfaec9534a7`.

@@ -177,6 +177,8 @@ We also considered [starting the session away from the physical console](docs/Co
 
 In [four QEMU crash recovery tests](docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), Windows reported an unlocked session before either lock helper recorded sign-in. This also happened after we [moved logging out of the lock loop](docs/ContinuousLock.md#can-writing-the-log-delay-a-lock-request). Both startup programs later ran behind the lock in that test. We could not tell whether the desktop appeared or accepted input during sign-in.
 
+In a [later recovery test](docs/ContinuousLock.md#can-the-first-sign-in-reading-miss-an-unlocked-session), the service saw a locked session at sign-in. A separate observer had already recorded an unlocked session.
+
 The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
 
 ## Can I use it on my PC?
