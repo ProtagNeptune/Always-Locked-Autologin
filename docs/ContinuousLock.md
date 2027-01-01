@@ -556,6 +556,14 @@ In the withdrawal test the provider cancelled 220 ms after logging the second ap
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
 
+### Could Winlogon events confirm protection before sign-in?
+
+**No.** In the [crash test with Winlogon diagnostics](Recovery22.md#what-did-winlogon-record), the first Winlogon sign-in event came 312 ms after the provider's submission timestamp. The desktop observer and the service both sampled an unlocked session before the service received its sign-in notification. The lock notification arrived more than 28 seconds before Winlogon recorded the end of sign-in.
+
+The same trace showed a lock start for Windows + L but no separate lock start during automatic recovery. Waiting for that event could miss a real lock. Waiting for sign-in to finish would also leave the earlier interval unchecked. Neither event can prevent Windows from showing the desktop if the helpers exit.
+
+For the next design, first identify the Windows operation that would keep the console protected **before** the app submits a password. Specify what Windows does if every app process exits immediately afterwards. Only then can a fault test check that behaviour against the design. Keep the trace in the disposable guest for comparison.
+
 ## Release criteria
 
 1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.

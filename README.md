@@ -19,6 +19,8 @@ If the monitoring service stops after sign-in, the backup script can let startup
 
 In [diagnostic tests for v0.2.2](docs/Recovery22.md), the scheduled app saw a locked session on both comparison boots. Delaying the sign-in script held back the Run and Startup programs, but the scheduled app still ran during the wait.
 
+In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. Seeing the lock screen afterwards cannot tell us whether the desktop stayed protected the whole time.
+
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 
 If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
@@ -178,6 +180,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Lock helper stopped but stayed alive](docs/ContinuousLock.md#did-the-provider-detect-a-helper-that-stopped-working) | The app cancelled before submitting the password. One manual sign-in started both programs. |
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
+| [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
 

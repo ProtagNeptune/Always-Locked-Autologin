@@ -491,12 +491,16 @@ Gauge recurring=allowed boot=18 ticks=2000
 
     def test_crash_replay_labels_modified_guest_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:
-            for modified in (False, True):
+            for modified, trace in ((False, False), (True, False), (False, True), (True, True)):
                 setup = SETUP + ("QA PASS guest EventLog dependency confirmed\n" if modified else "")
+                if trace:
+                    setup += "QA PASS guest Winlogon diagnostics enabled\n"
                 (Path(folder) / "main.log").write_bytes(setup.encode())
                 with patch.object(sys, "argv", ["suite", "crash", folder]), redirect_stdout(StringIO()) as out:
                     self.assertEqual(suite.main(), 1)
-                self.assertEqual("guest_change" in json.loads(out.getvalue()), modified)
+                report = json.loads(out.getvalue())
+                self.assertEqual("guest_change" in report, modified)
+                self.assertEqual("winlogon_trace" in report, trace)
 
     def test_quick_needs_trial_and_unlock(self):
         setup = SETUP + "QA Boot event=41 absent\nQA PASS ownerreset ready\n"

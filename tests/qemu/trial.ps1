@@ -9,7 +9,9 @@ param([ValidateSet('full','stale','watch','remove','recover','safe','verify','up
                     'owneralways','owneroff','ownerpower','ownerhybrid','ownerend','ownerchange','ownerrecover',
                     'ownerlogoff','ownerlogon','ownerlogcold','ownerlogend',
                     'ownerupgrade','ownerrevision','ownermajor','ownerarsopause')][string]$Case='full',
-      [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial, [switch]$EventLogDependency)
+      [switch]$Restart, [switch]$UpgradeNotice, [switch]$PauseTrial, [switch]$EventLogDependency,
+      [switch]$TraceWinlogon)
+if ($TraceWinlogon -and $Case -ne 'ownercrash') { throw 'Use ownercrash for the Winlogon diagnostic' }
 if ($EventLogDependency -and $Case -ne 'ownercrash') { throw 'Use ownercrash for the Event Log comparison' }
 if ($UpgradeNotice -and $Case -ne 'ownerarsopause') { throw 'Use ownerarsopause for the notice upgrade' }
 if ($PauseTrial -and $Case -notin 'ownerplan','ownerremove') { throw 'Use ownerplan or ownerremove for a paused trial' }
@@ -192,6 +194,31 @@ function Install-Probes {
     $link=(New-Object -ComObject WScript.Shell).CreateShortcut("$startup\HomeLabTest.lnk")
     $link.TargetPath="$probe\Check.exe";$link.Arguments='startup';$link.Save()
     New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'HomeLabProbe' -PropertyType String -Value ('"'+$probe+'\Check.exe" run') | Out-Null
+}
+function Enable-WinlogonTrace {
+    # This direct channel is confined to the disposable test disk. Verify the
+    # guest manifest before assigning meanings to build-specific event IDs.
+    $name='Microsoft-Windows-Winlogon/Diagnostic'
+    $events=(Get-WinEvent -ListProvider Microsoft-Windows-Winlogon).Events
+    foreach ($event in $events) {
+        if ($event.Id -notin (6105..6115)) { continue }
+        $task=if ($event.Id -le 6107) { 'Unlock' } elseif ($event.Id -le 6112) { 'Logon' } else { 'Lock' }
+        $opcode=if ($event.Id -in 6105,6108,6113) { 'win:Start' } else { 'win:Stop' }
+        Require ($event.LogLink.LogName -eq $name -and $event.Task.Name -eq $task -and
+                 $event.Opcode.Name -eq $opcode) 'Unexpected Winlogon event definition'
+    }
+    Require (@($events | Where-Object { $_.Id -in (6105..6115) } |
+               Select-Object -ExpandProperty Id -Unique).Count -eq 11) 'Incomplete Winlogon manifest'
+    $log=Get-WinEvent -ListLog $name -Force
+    Require (!$log.IsEnabled -and $log.LogMode -eq 'Retain') 'Expected a fresh guest with diagnostics off and retention on'
+    $enable=Start-Process -FilePath "$env:SystemRoot\System32\wevtutil.exe" -WindowStyle Hidden -Wait -PassThru `
+        -ArgumentList 'sl',$name,'/e:true','/q:true'
+    if ($enable.ExitCode) { Report "Winlogon channel enable error=$($enable.ExitCode)" }
+    Require ($enable.ExitCode -eq 0) 'Could not enable Winlogon diagnostics'
+    $log=Get-WinEvent -ListLog $name -Force
+    Require ($log.IsEnabled -and $log.LogMode -eq 'Retain') 'Winlogon diagnostics unavailable'
+    New-Item -ItemType File -Path "$probe\trace-winlogon" | Out-Null
+    Report 'PASS guest Winlogon diagnostics enabled'
 }
 function Install-PersonalShortcut {
     # Create new shell links inside the guest. The app ID comes from the
@@ -566,6 +593,7 @@ try {
                  (Snapshot) -eq [IO.File]::ReadAllText("$probe\baseline.json")) 'Wrong password changed settings'
         Report 'PASS wrong password left the original settings intact'
         if ($Case -eq 'ownerarsopause' -or $PauseTrial) { $ui['updates'].SelectedIndex=1 }
+        if ($TraceWinlogon) { Enable-WinlogonTrace }
         Report 'PASS owner controls. Enter the disposable guest password in the manager.'
         $wait=[Diagnostics.Stopwatch]::StartNew()
         while ($form.Visible -and !(Test-Path "$dir\armed") -and $wait.Elapsed.TotalMinutes -lt 5) { Pump 500 }
