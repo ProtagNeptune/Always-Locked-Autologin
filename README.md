@@ -21,7 +21,7 @@ In [diagnostic tests for v0.2.2](docs/Recovery22.md), the scheduled app saw a lo
 
 In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. A [follow-up test](docs/Recovery22.md#when-did-the-service-start-checking-the-session) showed why the service can miss that gap. By the time it checked the session during sign-in, Windows had already sent it a lock notification.
 
-A lock reading alone cannot tell you what was visible or which app received input. We [reviewed screen captures and checked the test window’s input records](docs/Recovery22.md#what-did-the-screen-show) separately.
+In a [QEMU crash test](docs/Recovery22.md#did-the-window-see-the-first-unlocked-reading), a test window received a click and F6 only after manual unlock. It opened too late to tell us whether input worked during sign-in.
 
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 
