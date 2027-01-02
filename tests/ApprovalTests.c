@@ -73,10 +73,12 @@ int main(void)
     observeSession(&normal, WTS_SESSION_LOCK, 4);
     if (!normal.returned || canConfirmLock(&normal))
         return 14;
-    // Missing key, missing path, access denied and unexpected lookup error.
+    // Missing key, missing path, access denied, deleted key, cancelled marker and unexpected lookup error.
     if (handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 2) ||
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 3) ||
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 5) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 1018) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 1223) ||
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0xffffffffu))
         return 15;
     return 0;

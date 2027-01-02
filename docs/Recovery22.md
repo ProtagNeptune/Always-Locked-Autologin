@@ -431,9 +431,17 @@ On `retry116.img`, the [crash recovery replay](../tests/qemu/Suite.md#crash-with
 
 ### Pre-existing Windows lock setting
 
-On 2027-01-02 we tested `retry116.img` on fresh Windows 11 Home 26300.10251 guests where `ForceAutoLockOnLogon` already existed as DWORD `0` before `ownercrash` setup. After an unexpected reset, both service approvals passed, the provider detected the existing value (`Trial native_skip=0`) and cancelled without creating a session marker or submitting credentials (`Trial cancelled=1`). The input helper released input promptly (`Input released=1`).
+On 2027-01-02 we tested `retry116.img` and `scope121.img` (SHA-256 `ce34275f8ae097ab3e09515e6d391d4913c3115d4378da0b08380afd13ae7f38`) on fresh Windows 11 Home 26300.10251 guests where `ForceAutoLockOnLogon` already existed as DWORD `0` before setup. After an unexpected reset, both service approvals passed, the provider detected the existing value (`Trial native_skip=0`) and cancelled without creating a session marker or submitting credentials (`Trial cancelled=1`). The input helper released input promptly (`Input released=1`).
 
-In the follow-up run, all pre-input console polls showed no signed-in user. Windows accepted one manual password sign-in at 06:46:48.142, both the Run program (06:47:18.680) and Startup program (06:47:25.710) launched unlocked, and all 177 signed-in polls reported an unlocked session with zero lock notifications. The ad-hoc post-login serial readback did not reach the log, so this run verifies cancellation, input release and unlocked manual recovery rather than the registry value after unlock.
+In the `ownerreset` run on `scope121.img`, manual password sign-in succeeded at 10:01:49.229, both the Run program (10:02:22.039) and Startup program (10:02:29.984) launched unlocked, and `trial.ps1 ownerremove` passed (`QA PASS ownerremove`) with its `Snapshot` comparison matching `baseline.json`. That confirmed `ForceAutoLockOnLogon` remained DWORD `0` after cancellation, manual sign-in and uninstall.
+
+### Changed Winlogon key timestamp before handoff
+
+On 2027-01-02 we tested a disposable fault build (`stamp121.img`, SHA-256 `71f99c09531ef1670142b944695998e2f7869fffb0f961aaafeb12b33c1638fc`) on Windows 11 Home 26300.10251. After the provider wrote `ForceAutoLockOnLogon = 1` and created the session marker, the guest-only fault briefly wrote and removed a separate value under `Winlogon` (`Trial fault_stamp_touch=0`), advancing the key timestamp while leaving `ForceAutoLockOnLogon = 1` in place.
+
+At 10:09:06.179 the provider detected the changed timestamp (`Trial handoff_unconfirmed=1`), deleted the session marker (`Trial cancel_error=0`), left `ForceAutoLockOnLogon` untouched rather than deleting an unowned write (`Trial native_changed=0`) and cancelled (`Trial cancelled=1`). The input helper released input and both lock helpers exited in the same millisecond (10:09:06.179).
+
+On the subsequent manual sign-in at 10:09:53.437, with all three helpers stopped and the session marker absent, Windows itself consumed the preserved `ForceAutoLockOnLogon = 1` value: the service reported `Gauge WTS=5 state=1` at 10:09:53.437 followed 30 ms later by `Gauge WTS=7 state=0` at 10:09:53.467. One password unlock at 10:10:31.524 restored the desktop and both startup programs ran cleanly. This confirms that Windows' own `ForceAutoLockOnLogon` transition reports an unlocked `WTS=5` state even on a manual sign-in with no app helpers running.
 
 ## Standard suite on the v0.2.2 build
 
@@ -459,6 +467,19 @@ On 2027-01-02 we tested this change on Windows 11 Home 26300.10251 using observe
 | Abandoned sign-in after a 125-second freeze | At 09:13:24.907, `SetUsageScenario` logged `Trial cancel_error=0`, `Trial native_cleanup=0` and `Trial abandoned=1` (09:13:24.909). The input helper released input in the same millisecond (`09:13:24.907`, `Input cancelled=1`, `Input released=1`). Both lock helpers exited within 83 ms (09:13:24.937 and 09:13:24.990). One manual password sign-in succeeded at 09:13:49.032, both Run and Startup launched unlocked, and all 179 signed-in polls reported an unlocked session with zero lock notifications. |
 
 This fix recovers manual access promptly if Windows abandons a submitted sign-in. It does not establish continuous locking on boots where Windows proceeds with automatic sign-in.
+
+## What if the provider cannot delete the session marker after cancellation?
+
+When another process holds an open handle to `Auto<session>` during deletion, Windows can return `ERROR_KEY_DELETED` (1018) on later opens. [Scope.h](../src/native/Scope.h), [Scope.cs](../src/managed/Scope.cs) and [LabView.c](../src/native/LabView.c) now treat error 1018 as an absent marker rather than an active automatic session.
+
+If `RegDeleteKeyExW` fails to delete `Auto<session>` on cancellation, `cancelAttempt()` in [Scope.h](../src/native/Scope.h) now writes a `Cancelled = 1` DWORD inside the key (`Trial cancel_fallback=<rc>`). Both [Scope.h](../src/native/Scope.h) and [Scope.cs](../src/managed/Scope.cs) treat `Cancelled = 1` as non-automatic so the helpers, logon script and service leave a subsequent manual sign-in unlocked. [ApprovalTests.c](../tests/ApprovalTests.c) also rejects error codes 1018 and 1223 (`ERROR_CANCELLED`) at handoff.
+
+On 2027-01-02 we tested this on Windows 11 Home 26300.10251 across two disposable observer builds:
+
+| Test | Guest observation |
+| --- | --- |
+| Failed marker deletion (`markerfail121.img`, SHA-256 `96f205036a86c0af8965795a5611cd6966cb73ce7a2e2423993aaa4247f4c199`) | A guest-only fault created volatile subkey `Auto1\Hold` (`Trial fault_hold_subkey=0`) before cancellation. `RegDeleteKeyExW` failed with `ERROR_ACCESS_DENIED` (`Trial cancel_error=5`). The fallback wrote `Cancelled = 1` (`Trial cancel_fallback=0`), removed `ForceAutoLockOnLogon` (`Trial native_cleanup=0`) and cancelled (`Trial cancelled=1`). Input returned (`Input cancelled=1`, `Input released=1`). Manual sign-in succeeded at 09:29:10.531, both Run and Startup launched unlocked, and all 184 subsequent polls stayed unlocked with zero lock notifications. |
+| Clean crash control (`scope121.img`, SHA-256 `ce34275f8ae097ab3e09515e6d391d4913c3115d4378da0b08380afd13ae7f38`) | Passed `suite crash` on the first unexpected reset with zero errors and zero unlock lead. Strict replay still failed on early unlocked readings from the observer (09:36:51.626) and service (09:36:51.853) plus a later switch to `Default` while locked (09:37:21.962). |
 
 ## What if the session changes after the second approval?
 

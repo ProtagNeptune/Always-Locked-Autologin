@@ -879,7 +879,7 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
     if (marked)
     {
         // If our marker vanished, do not delete a newer key at the same path.
-        if (attempt->markerError == ERROR_FILE_NOT_FOUND || attempt->markerError == ERROR_PATH_NOT_FOUND)
+        if (markerAbsentError(attempt->markerError))
             pendingSession = 0;
         else
             cancelAttempt();
