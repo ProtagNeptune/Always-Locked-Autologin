@@ -244,7 +244,7 @@ static BOOL sameWatch(const WatchInstance *watch)
 }
 
 static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR phase, DWORD timeout,
-                       ULONGLONG *approvedStart)
+                       ULONGLONG *approvedStart, WCHAR *approvedReply)
 {
     WCHAR request[40], expected[56], reply[56];
     request[0] = phase;
@@ -291,6 +291,8 @@ static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR ph
     ok = ok && withinCheckWindow(start, GetTickCount64(), timeout);
     if (ok && approvedStart)
         *approvedStart = start;
+    if (ok && approvedReply)
+        lstrcpyW(approvedReply, expected);
 #ifdef LAB_OBSERVE_SIGN_IN
     if (ok)
         record("Trial", "watch_locked_sid", session);
@@ -530,6 +532,7 @@ typedef struct
 {
     WatchInstance watch;
     ULONGLONG finalCheckStart;
+    WCHAR finalReply[56];
     HANDLE processes[ARRAYSIZE(helpers)];
     HANDLE inputReady;
     HANDLE lockStopping;
@@ -672,19 +675,22 @@ static void finishWindowsLock(BOOL passwordResult)
     ReleaseSRWLockExclusive(&requestGuard);
 }
 
-// If Logon UI resets the usage scenario without calling ReportResult, release
-// input immediately and remove the automatic session marker and lock hint.
-static void abandonPendingSignIn(void)
+// If Logon UI resets CPUS_LOGON without calling ReportResult, release input
+// immediately, remove any unchanged lock hint and cancel the automatic session
+// marker. Other usage scenarios only clean up an unchanged lock hint.
+static void abandonPendingSignIn(BOOL resetLogon)
 {
     BOOL abandoned = FALSE;
     AcquireSRWLockExclusive(&requestGuard);
-    abandoned = InterlockedExchange(&submissionPending, 0) != 0;
-    if (abandoned)
+    if (resetLogon)
     {
-        finishInputAttempt(TRUE);
-        cancelAttempt();
+        abandoned = InterlockedExchange(&submissionPending, 0) != 0;
+        if (abandoned)
+            finishInputAttempt(TRUE);
     }
     clearRequest(FALSE);
+    if (abandoned)
+        cancelAttempt();
     ReleaseSRWLockExclusive(&requestGuard);
     if (abandoned)
         record("Trial", "abandoned", 1);
@@ -773,17 +779,21 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
                              HelperAttempt *attempt)
 {
     WatchInstance *watch = &attempt->watch;
-    for (int j = 0; j < 320; j++)
+    ULONGLONG waitStart = GetTickCount64();
+    for (;;)
     {
         watch->pid = readyWatchPid();
-        if (watch->pid)
+        if (watch->pid || !allowed(expected))
+            break;
+        ULONGLONG elapsed = GetTickCount64() - waitStart;
+        if (elapsed >= 17000)
             break;
         Sleep(25);
     }
     if (watch->pid)
         watch->process = OpenProcess(SYNCHRONIZE, FALSE, watch->pid);
     GUID pair;
-    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) || !checkWatch(watch, &pair, L'A', 3500, NULL))
+    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) || !checkWatch(watch, &pair, L'A', 3500, NULL, NULL))
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -814,7 +824,8 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     if (!ready || !sameWatch(watch) || !allowed(expected) || !startHelpers(attempt) ||
-        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart) || !allowed(expected))
+        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart, attempt->finalReply) ||
+        !allowed(expected))
     {
         finishInputAttempt(TRUE);
         SecureZeroMemory(buf, at);
@@ -829,6 +840,18 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     return S_OK;
 }
 
+static BOOL watchApprovalMatches(const HelperAttempt *attempt)
+{
+    WCHAR reply[56];
+    DWORD size = sizeof(reply);
+    int chars = lstrlenW(attempt->finalReply);
+    if (!chars || RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Reply",
+                               RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, reply, &size))
+        return FALSE;
+    return size == (DWORD)(chars + 1) * sizeof(WCHAR) &&
+           CompareStringOrdinal(attempt->finalReply, chars + 1, reply, chars + 1, FALSE) == CSTR_EQUAL;
+}
+
 // The marker write can stall. Recheck the request and input desktop before
 // the final handle checks. Keep logging out of the interval before cleanup.
 static BOOL stillReady(HelperAttempt *attempt, DWORD session)
@@ -836,7 +859,8 @@ static BOOL stillReady(HelperAttempt *attempt, DWORD session)
     // The helpers err on the side of requesting a lock on lookup errors.
     // Authorising sign-in instead requires a successful lookup.
     attempt->markerError = sessionMarkerStatus(session);
-    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event;
+    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event &&
+                   watchApprovalMatches(attempt);
     DWORD desktop = matches ? inputDesk() : 9;
     HANDLE stop[2 + ARRAYSIZE(attempt->processes)];
     stop[0] = attempt->lockStopping;
@@ -878,9 +902,10 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
                 return TRUE;
         }
     }
-    // Nothing will be submitted. Signal first, even if removing our
-    // session marker or the Windows request takes a long time.
+    // Nothing will be submitted. Signal first, then clear our Windows lock
+    // request before removing the session marker or writing trace records.
     finishInputAttempt(TRUE);
+    clearRequest(FALSE);
     if (marked)
     {
         // If our marker vanished, do not delete a newer key at the same path.
@@ -889,7 +914,6 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         else
             cancelAttempt();
     }
-    clearRequest(FALSE);
     return FALSE;
 }
 
@@ -1059,7 +1083,7 @@ static Users users = {&uv};
 
 static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
 {
-    abandonPendingSignIn();
+    abandonPendingSignIn(s == CPUS_LOGON);
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
     note("SetUsageScenario", s);

@@ -79,18 +79,20 @@ static void finishTrace(void)
 
 // One bounded recovery check after releasing input. Never race a live
 // provider or delay the lock while waiting for registry access.
-static void recoverAbandonedRequest(HANDLE provider, DWORD providerPid)
+// Keep trace file I/O out of this helper so registry cleanup precedes flushing.
+static LockCheck recoverAbandonedRequest(HANDLE provider, DWORD providerPid, LONG *openError)
 {
+    LockCheck none = {0};
     LockReceipt receipt;
     DWORD size = sizeof(receipt);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, LOCK_RECEIPT, RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
                      NULL, &receipt, &size) || size != sizeof(receipt) ||
         receipt.helper != GetCurrentProcessId() || !receipt.provider)
-        return;
+        return none;
     if (provider && receipt.provider == providerPid)
     {
         if (WaitForSingleObject(provider, 0) != WAIT_OBJECT_0)
-            return;
+            return none;
     }
     else
     {
@@ -100,20 +102,21 @@ static void recoverAbandonedRequest(HANDLE provider, DWORD providerPid)
             DWORD status = WaitForSingleObject(process, 0);
             CloseHandle(process);
             if (status != WAIT_OBJECT_0)
-                return;
+                return none;
         }
         else if (GetLastError() != ERROR_INVALID_PARAMETER)
-            return;
+            return none;
     }
     HKEY key;
     LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
     if (rc)
-        record(role, "native_open_error", rc);
-    else
     {
-        recordLockCheck(role, removeWindowsLock(key, &receipt.stamp, FALSE));
-        RegCloseKey(key);
+        *openError = rc;
+        return none;
     }
+    LockCheck check = removeWindowsLock(key, &receipt.stamp, FALSE);
+    RegCloseKey(key);
+    return check;
 }
 
 static BOOL parseU32(const WCHAR **cursor, DWORD *out)
@@ -164,7 +167,8 @@ static DWORD flags(BOOL requireActive)
         const WTSINFOEXW *info = (const WTSINFOEXW *)p;
         if (n >= FIELD_OFFSET(WTSINFOEXW, Data.WTSInfoExLevel1.SessionFlags) + sizeof(LONG) &&
             info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == sid &&
-            (!requireActive || info->Data.WTSInfoExLevel1.SessionState == WTSActive))
+            (!requireActive || info->Data.WTSInfoExLevel1.SessionState == WTSActive ||
+             info->Data.WTSInfoExLevel1.SessionState == WTSDisconnected))
             v = info->Data.WTSInfoExLevel1.SessionFlags;
         WTSFreeMemory(p);
     }
@@ -378,6 +382,10 @@ void WINAPI WinMainCRTStartup(void)
         DWORD elapsed = GetTickCount() - began;
         CloseHandle(ready);
         CloseHandle(cancel);
+        LONG openError = 0;
+        LockCheck abandoned = recoverAbandonedRequest(provider, providerPid, &openError);
+        if (provider)
+            CloseHandle(provider);
         finishTrace();
         if (providerExited)
             record(role, "provider_exited", 1);
@@ -393,9 +401,10 @@ void WINAPI WinMainCRTStartup(void)
         recordAt(role, "release_begin", 1, before);
         recordAt(role, "released", released, after);
         record(role, "elapsed", elapsed);
-        recoverAbandonedRequest(provider, providerPid);
-        if (provider)
-            CloseHandle(provider);
+        if (openError)
+            record(role, "native_open_error", openError);
+        else if (abandoned.event)
+            recordLockCheck(role, abandoned);
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
     }

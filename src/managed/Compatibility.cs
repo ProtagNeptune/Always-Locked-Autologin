@@ -64,6 +64,8 @@ internal static class Compatibility
                 if (delay <= 0) throw;
                 sleep(delay);
                 if (occupied != null && occupied()) throw;
+                elapsed = nowMs() - start;
+                if (elapsed < 0 || elapsed > timeoutMs) throw;
             }
         }
     }

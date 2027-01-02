@@ -69,7 +69,11 @@ class BootTests(unittest.TestCase):
                         trace.replace(header, header * 2), trace.replace("deferred", "unknown"),
                         trace.replace("03.510 Input flushed", "02.198 Input flushed"),
                         trace.replace("flushed=4 pid=402", "flushed=4 pid=999"),
-                        trace.replace("12:00:02.190 Input WTS=7 pid=402\n", "")):
+                        trace.replace("12:00:02.190 Input WTS=7 pid=402\n", ""),
+                        trace.replace(header, "12:00:00.001 Gauge observer enabled trace=deferred\n")
+                        .replace("12:00:01.000 Input WTS=5 pid=402\n", "")
+                        .replace("12:00:02.190 Input WTS=7 pid=402\n", "")
+                        .replace(footer, "")):
             with self.subTest(damaged=damaged):
                 self.assertIn("input trace", " ".join(verify(damaged)["errors"]))
 
