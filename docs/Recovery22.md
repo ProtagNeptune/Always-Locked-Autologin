@@ -478,7 +478,7 @@ This fix recovers manual access promptly if Windows abandons a submitted sign-in
 
 When another process holds an open handle to `Auto<session>` during deletion, Windows can return `ERROR_KEY_DELETED` (1018) on later opens. [Scope.h](../src/native/Scope.h), [Scope.cs](../src/managed/Scope.cs) and [LabView.c](../src/native/LabView.c) now treat error 1018 as an absent marker rather than an active automatic session.
 
-If `RegDeleteKeyExW` fails to delete `Auto<session>` on cancellation, `cancelAttempt()` in [Scope.h](../src/native/Scope.h) now writes a `Cancelled = 1` DWORD inside the key (`Trial cancel_fallback=<rc>`). Both [Scope.h](../src/native/Scope.h) and [Scope.cs](../src/managed/Scope.cs) treat `Cancelled = 1` as non-automatic so the helpers, logon script and service leave a subsequent manual sign-in unlocked. [ApprovalTests.c](../tests/ApprovalTests.c) also rejects error codes 1018 and 1223 (`ERROR_CANCELLED`) at handoff.
+If `RegDeleteKeyExW` fails to delete `Auto<session>` on cancellation, `cancelAttemptQuiet()` in [Scope.h](../src/native/Scope.h) now writes a `Cancelled = 1` DWORD inside the key (logged after registry cleanup via `recordMarkerCancel()` as `Trial cancel_fallback=<rc>`). Both [Scope.h](../src/native/Scope.h) and [Scope.cs](../src/managed/Scope.cs) treat `Cancelled = 1` as non-automatic so the helpers, logon script and service leave a subsequent manual sign-in unlocked. [ApprovalTests.c](../tests/ApprovalTests.c) also rejects error codes 1018 and 1223 (`ERROR_CANCELLED`) at handoff.
 
 On 2027-01-02 we tested this on Windows 11 Home 26300.10251 across two disposable observer builds:
 
@@ -521,7 +521,7 @@ Even with `BlockInput` cancelled and `Win + R` and `Ctrl + Shift + Esc` delivere
 
 ## What if the session changes after the second approval?
 
-Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.
+Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. The monitoring service also binds an attempt-specific `WatchRevoke` manual-reset event on the second approval and signals it immediately on any session change, account lock-policy conflict or loop error (`Trial watch_revoked=1`). If the provider sees either signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.
 
 We tested a [simulated console connection](../tests/qemu/Suite.md) on Windows 11 Home 26300.10251. In this disposable image only, the first helper called its own notification handler after seeing the session marker. The provider waited up to 700 ms for the signal before its final check. We did not switch physical consoles. The image had SHA-256 `752d91a859e30eb74d2d941cbc50159fd0809411d40579d2d2d776f4c7f4c5a7`.
 

@@ -47,7 +47,7 @@ After a [simulated crash](docs/Recovery22.md#was-the-unlocked-session-attached-t
 
 The [QEMU checks](tests/qemu/Suite.md#check-the-first-sign-in-readings) flag a recording that loses the early observer between automatic sign-in and input release. When the lock report arrives before the sign-in report, the checks can also show [which Windows notification the service began handling first](docs/Recovery22.md#repeat-on-a-fresh-copy-of-the-same-image). The run still fails.
 
-If either lock helper reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, the app leaves sign-in to you. A notification can still arrive too late to cancel.
+If either lock helper or the monitoring service reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, or the service revokes approval after a lock-policy conflict or error, the app leaves sign-in to you. A notification can still arrive too late to cancel.
 
 In [nine resets with the updated helpers](docs/Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight stopped at earlier checks. On the one automatic sign-in, both programs started behind the lock. Two observers saw an unlocked session earlier. The [test report](tests/qemu/Suite.md#check-the-first-sign-in-readings) now shows later warnings too, including a change of input desktop while Windows reported a lock.
 

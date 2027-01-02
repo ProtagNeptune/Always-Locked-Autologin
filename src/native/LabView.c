@@ -536,6 +536,7 @@ typedef struct
     HANDLE lockStopping;
     DWORD inputPid;
     BOOL handoffFailed;
+    BOOL watchRevokedFlag;
     LONG markerError;
 } HelperAttempt;
 
@@ -867,11 +868,11 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     return S_OK;
 }
 
-static BOOL watchNotRevoked(const HelperAttempt *attempt)
+static BOOL watchNotRevoked(HelperAttempt *attempt)
 {
     if (attempt->watchRevoked && WaitForSingleObject(attempt->watchRevoked, 0) == WAIT_TIMEOUT)
         return TRUE;
-    record("Trial", "watch_revoked", 1);
+    attempt->watchRevokedFlag = TRUE;
     return FALSE;
 }
 
@@ -1026,6 +1027,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     CoTaskMemFree(prepared.rgbSerialization);
     if (attempt.markerError)
         record("Trial", "marker_error", attempt.markerError);
+    if (attempt.watchRevokedFlag)
+        record("Trial", "watch_revoked", 1);
     if (attempt.handoffFailed)
         record("Trial", "handoff_unconfirmed", 1);
     if (expired)
