@@ -165,6 +165,28 @@ class Gauge : ServiceBase
         Bench.Note(message);
     }
 
+#if LAB_OBSERVE_SIGN_IN
+    // Keep only the named stop code. Neither a reset nor a zero field
+    // establishes that Windows recorded a Stop error.
+    static string StopCode(EventRecord power)
+    {
+        try
+        {
+            var xml = new System.Xml.XmlDocument { XmlResolver = null };
+            xml.LoadXml(power.ToXml());
+            var ns = new System.Xml.XmlNamespaceManager(xml.NameTable);
+            ns.AddNamespace("e", "http://schemas.microsoft.com/win/2004/08/events/event");
+            var fields = xml.SelectNodes("/e:Event/e:EventData/e:Data[@Name='BugcheckCode']", ns);
+            uint value;
+            if (fields.Count == 1 && UInt32.TryParse(fields[0].InnerText,
+                    System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out value))
+                return value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception) { }
+        return "unknown";
+    }
+#endif
+
     static void Arso()
     {
         Thread.Sleep(28000);
@@ -188,9 +210,12 @@ class Gauge : ServiceBase
                 {
                     if (last != null)
                     {
+                        string extra = code == 27 ? " type=" + last.Properties[0].Value : "";
+#if LAB_OBSERVE_SIGN_IN
+                        if (code == 41) extra = " stopcode=" + StopCode(last);
+#endif
                         Bench.Note("Boot event=" + code + " record=" + last.RecordId +
-                                   " when=" + last.TimeCreated.Value.ToString("s") +
-                                   (code == 27 ? " type=" + last.Properties[0].Value : ""));
+                                   " when=" + last.TimeCreated.Value.ToString("s") + extra);
 #if LAB_OBSERVE_SIGN_IN
                         if (code == 27)
                             ObserveRecurringBoot(last);

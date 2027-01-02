@@ -796,6 +796,17 @@ def check(folder, step, *, record=False, replay=False, leads=None, require_locke
     return errors
 
 
+def crash_stop_code(folder):
+    """Keep the Windows stop code tied to the saved pre-input boot."""
+    data = (folder / "main.log").read_bytes()
+    try:
+        prefix = checkpoint_prefix(folder / "reset-recurring.checkpoint", data)
+    except ValueError:
+        return None
+    boots = FIRMWARE.split(prefix.decode("utf-8", errors="replace"))[1:]
+    return v.recorded_stop_code(*boots) if len(boots) == 2 else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
@@ -806,7 +817,13 @@ def main():
                         help="Replay only. Check early lock readings and startup program identity at unlock")
     parser.add_argument("--require-window", action="store_true",
                         help="Crash replay only. Require strict startup checks and input window controls")
+    parser.add_argument("--require-stop-code", type=lambda s: int(s, 0), metavar="CODE",
+                        help="Crash replay only. Require a matching nonzero Windows stop code, e.g. 0x80")
     args = parser.parse_args()
+    if args.require_stop_code is not None:
+        if (args.profile != "crash" or not args.folder or args.step or args.record
+                or not 1 <= args.require_stop_code <= 0xffffffff):
+            parser.error("--require-stop-code needs a nonzero 32-bit code and a completed crash capture")
     if args.require_window:
         if args.profile != "crash" or not args.folder or args.step or args.record:
             parser.error("--require-window needs a completed crash capture and no live options")
@@ -831,8 +848,15 @@ def main():
     errors = [f"{s}: {error}" for s in final for error in check(
         args.folder, s, replay=True, leads=leads, require_locked_start=args.require_locked_start,
         require_window=args.require_window)]
+    stop_code = None
+    if args.profile == "crash" and (args.folder / "main.log").is_file():
+        stop_code = crash_stop_code(args.folder)
+    if args.require_stop_code is not None and stop_code != args.require_stop_code:
+        errors.append(f"missing or mismatched Windows stop code (expected 0x{args.require_stop_code:08X})")
     report = dict(automated_checks="failed" if errors else "passed",
                   errors=errors, unlock_lead_ms=leads, separate_reviews=reviews)
+    if args.profile == "crash":
+        report["windows_stop_code"] = f"0x{stop_code:08X}" if stop_code else None
     if args.profile == "crash" and (args.folder / "main.log").is_file():
         with (args.folder / "main.log").open("rb") as capture:
             for line in capture:

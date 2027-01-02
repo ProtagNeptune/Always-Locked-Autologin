@@ -601,9 +601,13 @@ def boot_event_time(boot, code, *, allow_absent=False):
     if allow_absent and entry == " absent":
         return datetime.min
     suffix = " type=0" if code == 27 else ""
+    if code == 41:
+        suffix = r"(?: stopcode=(unknown|0|[1-9][0-9]{0,9}))?"
     stamp = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
     match = re.fullmatch(rf" record=[1-9]\d* when=({stamp}){suffix}", entry)
     if not match:
+        return None
+    if code == 41 and match[2] not in (None, "unknown") and int(match[2]) > 0xffffffff:
         return None
     try:
         return datetime.fromisoformat(match[1])
@@ -613,6 +617,14 @@ def boot_event_time(boot, code, *, allow_absent=False):
 
 def reset_history(boot):
     return boot_event_time(boot, 41, allow_absent=True)
+
+
+def recorded_stop_code(previous, current):
+    """Return only a nonzero Windows stop code from this unexpected restart."""
+    if not fresh_reset(previous, current):
+        return None
+    match = re.search(r"Boot event=41 record=\d+ when=\S+ stopcode=([1-9][0-9]*)", current)
+    return int(match[1]) if match else None
 
 
 def fresh_reset(previous, current):

@@ -15,6 +15,17 @@ Event 320 can refer to an earlier boot. The first sample on the planned restart 
 
 Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) and [how to request it during shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). We found no documented way to request the same locked sign-in after an unprepared reset. A hard reset simulates an unexpected restart. A Windows stop error could behave differently.
 
+## Did Windows record a stop error?
+
+**We have confirmed a hard reset. Recovery after a Windows stop error remains unverified.** Microsoft explains that [Kernel-Power event 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) can contain a decimal stop code. A zero value leaves the cause open. Events 41 and 6008 alone only establish an unexpected shutdown.
+
+In a separate v0.2.2 observer guest with the app installed, QEMU accepted one diagnostic interrupt request (`inject-nmi`). The guest clock advanced and Windows remained on the desktop. There was no restart in the next 82 seconds. We then deliberately reset QEMU. Only the reset produced a second boot.
+
+* The observer found a new full boot, events 41 and 6008 and no LSA event 320. Event 41 reported `BugcheckCode` zero. The [replay check](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) found no confirmed Windows stop code.
+* The service reported error 1722 while Windows Event Log was starting. The app declined automatic sign-in. Windows waited for a password and Explorer started after one manual sign-in.
+
+This was a refusal and manual recovery. It did not test a lock during automatic sign-in. The diagnostic image had SHA-256 `f67ed368ea90f90ed897e656ddcce08ae77251c5d012a4a94255fbd7cae99af8`.
+
 ## Can a restart countdown prepare ARSO for a crash?
 
 **Windows waited for a password after both resets.** On 2026-12-31 we ran the three v0.2.2 tests in the order shown, using one disposable guest disk throughout. We used the Windows setup described above. We signed in manually before each request and ran the [shutdown command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) inside the guest. Timed restarts can close apps and discard unsaved work.
