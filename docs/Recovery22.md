@@ -451,6 +451,8 @@ All 13 automated checks passed with zero errors (`owneralways`, `native`, `owner
 
 **Strict replay still failed on all six automatic sign-in boots.** Even without the extra sign-in observer, the service recorded an unlocked session (`Gauge WTS=5 state=1`) on all four fallback boots (`off`, `reset`, `cold` and `hybrid`). On `native`, Windows signed in before the service started. On `pause125`, the input helper recorded a lock notification before the service sampled sign-in.
 
+After adding the abandoned sign-in cleanup and session-marker deletion fallback below, we also ran the [Quick suite](../tests/qemu/Suite.md#quick) on a clean non-observer v0.2.2 image (`v022final.img`, SHA-256 `1602430524e9981332c4a58e5db3cb23f0650229636840d65ce8f832586bdc6a`, manager EXE SHA-256 `ab7be53042ee1b83084bff3530f9f1c16dd798fd5438e59b85df18bfb1bb567d`). All three automated checks passed on the first reset with zero errors and zero recorded unlock lead (`unlock_lead_ms: {}`). Strict replay failed because a helper lock notification preceded the service's sign-in reading.
+
 ## What if Windows resets sign-in without reporting a result?
 
 During two `pause125` attempts on the Standard image above, QEMU froze the guest 2 ms after the provider wrote its Windows lock request. After QEMU resumed 125.151 seconds later, Windows Logon UI reset the sign-in screen and called `SetUsageScenario` without calling `ReportResult`.
