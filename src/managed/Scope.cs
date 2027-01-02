@@ -12,6 +12,9 @@ static class Scope
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     static extern int RegOpenKeyEx(IntPtr root, string name, int options, int access,
                                    out SafeRegistryHandle result);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    static extern int RegQueryValueEx(SafeRegistryHandle key, string name, IntPtr reserved,
+                                      out int type, out int value, ref int size);
 
     public static bool Automatic(int sid)
     {
@@ -25,8 +28,14 @@ static class Scope
         using (key)
         {
             if (rc == 0)
+            {
+                int type, value, size = 4;
+                int cr = RegQueryValueEx(key, "Cancelled", IntPtr.Zero, out type, out value, ref size);
+                if (cr == 0 && type == 4 && size == 4 && value == 1)
+                    return false;
                 return true;
-            if (rc == 2 || rc == 3)
+            }
+            if (rc == 2 || rc == 3 || rc == 1018)
                 return false;
             throw new IOException("Session lookup failed " + rc);
         }
