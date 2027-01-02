@@ -6,10 +6,12 @@
 #include "shared.h"
 #include "Scope.h"
 #include "WindowsLock.h"
+#include "LockProgress.h"
 DWORD _tls_index;
 static const char *role;
 static DWORD sid;
-static volatile DWORD fired, locked, loggedOff;
+static LockProgress progress;
+static BOOL loggedOff;
 static HANDLE stopping;
 
 // The lock and input helpers pump WTS messages on the same thread that
@@ -90,17 +92,14 @@ static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
         if (stopping && !SetEvent(stopping))
             ExitProcess(14);
         traceLock("WTS", (DWORD)a);
-        if (a == WTS_SESSION_LOGON)
-            fired = GetTickCount();
-        if (a == WTS_SESSION_LOCK)
-            locked = 1;
+        observeSession(&progress, (DWORD)a, GetTickCount());
         if (a == WTS_SESSION_LOGOFF)
             loggedOff = 1;
     }
     return DefWindowProcW(w, m, a, b);
 }
 
-static DWORD flags(void)
+static DWORD flags(BOOL requireActive)
 {
     LPWSTR p = 0;
     DWORD n = 0, v = 9;
@@ -108,7 +107,8 @@ static DWORD flags(void)
     {
         const WTSINFOEXW *info = (const WTSINFOEXW *)p;
         if (n >= FIELD_OFFSET(WTSINFOEXW, Data.WTSInfoExLevel1.SessionFlags) + sizeof(LONG) &&
-            info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == sid)
+            info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == sid &&
+            (!requireActive || info->Data.WTSInfoExLevel1.SessionState == WTSActive))
             v = info->Data.WTSInfoExLevel1.SessionFlags;
         WTSFreeMemory(p);
     }
@@ -205,26 +205,26 @@ void WINAPI WinMainCRTStartup(void)
                 if (postLogon)
                     postStall += gap - 1000;
             }
-            if (loggedOff)
+            if (loggedOff || progress.returned)
                 break;
-            if (locked && flags() == 0)
+            if (canConfirmLock(&progress) && flags(TRUE) == 0)
             {
                 traceLock("locked", 1);
                 break;
             }
-            if (!fired && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0)
+            if (!progress.signedIn && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0)
             {
                 cancelled = TRUE;
                 break;
             }
-            if (!fired && automaticSession(sid))
+            if (!progress.signedIn && automaticSession(sid))
                 armed = TRUE;
-            else if (!fired && armed)
+            else if (!progress.signedIn && armed)
             {
                 cancelled = TRUE;
                 break;
             }
-            if (fired && !postLogon)
+            if (progress.signedIn && !postLogon)
             {
                 postLogon = TRUE;
                 charged = 0;
@@ -236,7 +236,7 @@ void WINAPI WinMainCRTStartup(void)
                 timedOut = TRUE;
                 break;
             }
-            DWORD count = fired ? 0 : 1;
+            DWORD count = progress.signedIn ? 0 : 1;
             DWORD wait = MsgWaitForMultipleObjects(count, &cancel, FALSE, 40, QS_ALLINPUT);
             if (count && wait == WAIT_OBJECT_0)
             {
@@ -297,14 +297,14 @@ void WINAPI WinMainCRTStartup(void)
         DWORD now = GetTickCount();
         DWORD step = now - prev;
         charged += step > 1000 ? 1000 : step;
-        if (loggedOff || (!fired && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0))
+        if (loggedOff || (!progress.signedIn && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0))
             break;
-        if (fired && !postLogon)
+        if (progress.signedIn && !postLogon)
         {
             postLogon = TRUE;
             charged = 0;
         }
-        if (id != 3 && (locked || charged >= (postLogon ? 15000u : 92000u)))
+        if (id != 3 && (progress.returned || charged >= (postLogon ? 15000u : 92000u)))
             break;
         if (now - prev > worst)
             worst = now - prev;
@@ -328,7 +328,7 @@ void WINAPI WinMainCRTStartup(void)
                 GetLocalTime(&startQuery);
                 DWORD consoleBefore = WTSGetActiveConsoleSessionId();
                 DWORD before = inputDesk();
-                DWORD f = flags();
+                DWORD f = flags(FALSE);
                 DWORD after = inputDesk();
                 DWORD consoleAfter = WTSGetActiveConsoleSessionId();
                 GetLocalTime(&endQuery);
@@ -346,7 +346,7 @@ void WINAPI WinMainCRTStartup(void)
                     lastF = f;
                 }
 #else
-                DWORD f = flags();
+                DWORD f = flags(FALSE);
                 if (f != lastF)
                 {
                     lastF = f;
@@ -361,8 +361,10 @@ void WINAPI WinMainCRTStartup(void)
                 record(role, "gap", worst);
             }
         }
-        else if (fired)
+        else if (progress.signedIn)
         {
+            if (canConfirmLock(&progress) && flags(TRUE) == 0)
+                break;
             if (!automaticSession(sid))
             {
                 traceLock("manual_sid", sid);
@@ -370,7 +372,7 @@ void WINAPI WinMainCRTStartup(void)
             }
             // An accepted request is not confirmation. Allow a second
             // request if the same automatic session still needs a lock.
-            if ((id == 1 || now - fired > 240) && (!lastTry || now - lastTry >= 1000))
+            if ((id == 1 || now - progress.logonTick > 240) && (!lastTry || now - lastTry >= 1000))
             {
                 lastTry = now;
                 if (id == 2 && !standby && exists(L"lock.sent"))
@@ -378,7 +380,7 @@ void WINAPI WinMainCRTStartup(void)
                     standby = TRUE;
                     traceLock("standby", 1);
                 }
-                else if (flags() == 1)
+                else if (flags(FALSE) == 1)
                 {
                     traceLock("desk", inputDesk());
                     BOOL ok = LockWorkStation();
@@ -388,7 +390,8 @@ void WINAPI WinMainCRTStartup(void)
                 }
             }
         }
-        MsgWaitForMultipleObjects(fired ? 0 : 1, &cancel, FALSE, now - start < 18000 ? 5 : 28, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(progress.signedIn ? 0 : 1, &cancel, FALSE,
+                                  now - start < 18000 ? 5 : 28, QS_ALLINPUT);
     }
     // Revoke readiness before any exit work that can block.
     if (stopping && !SetEvent(stopping))

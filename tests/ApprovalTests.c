@@ -7,6 +7,12 @@ typedef int BOOL;
 #define WAIT_TIMEOUT 258u
 #define WAIT_FAILED 0xffffffffu
 #include "../src/native/Approval.h"
+#define TRUE 1
+#define FALSE 0
+#define WTS_SESSION_LOGON 5u
+#define WTS_SESSION_LOCK 7u
+#define WTS_SESSION_UNLOCK 8u
+#include "../src/native/LockProgress.h"
 
 int main(void)
 {
@@ -40,5 +46,32 @@ int main(void)
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 2) ||
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 9))
         return 8;
+    LockProgress early = {0}, normal = {0};
+    observeSession(&early, WTS_SESSION_LOCK, 1);
+    observeSession(&early, WTS_SESSION_LOCK, 2);
+    if (canConfirmLock(&early) || early.signedIn || early.returned)
+        return 9;
+    // An intervening unlock invalidates a lock from the vacant console.
+    LockProgress stale = early;
+    observeSession(&stale, WTS_SESSION_UNLOCK, 3);
+    observeSession(&stale, WTS_SESSION_LOGON, 4);
+    if (canConfirmLock(&stale) || stale.returned)
+        return 10;
+    // A real logon at tick zero still starts the post-logon phase.
+    observeSession(&early, WTS_SESSION_LOGON, 0);
+    observeSession(&early, WTS_SESSION_LOGON, 12);
+    if (!canConfirmLock(&early) || early.logonTick != 0)
+        return 11;
+    observeSession(&normal, WTS_SESSION_LOGON, 1);
+    if (canConfirmLock(&normal))
+        return 12;
+    observeSession(&normal, WTS_SESSION_LOCK, 2);
+    if (!canConfirmLock(&normal))
+        return 13;
+    // A rapid unlock can arrive in the same message batch as the lock.
+    observeSession(&normal, WTS_SESSION_UNLOCK, 3);
+    observeSession(&normal, WTS_SESSION_LOCK, 4);
+    if (!normal.returned || canConfirmLock(&normal))
+        return 14;
     return 0;
 }
