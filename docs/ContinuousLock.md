@@ -112,6 +112,8 @@ This run tested manual recovery after the service saved a pause. It did not test
 
 No. In a [Windows 11 Home reset test](Recovery22.md#when-did-the-service-start-checking-the-session), the service began handling sign-in first. It started handling a lock 10 ms later. The sign-in callback only began its state query 233 ms after the lock callback started. Both reported a locked session. An independent observer had already read an unlocked session.
 
+In the [solo reset comparison](Recovery22.md#did-the-unlocked-reading-recur-with-only-one-vm-running), the service itself caught the unlocked state. The independent observer recorded it 86 ms before the service began handling sign-in. Both startup programs survived the authenticated unlock. Making a helper faster once Windows calls it cannot protect the time before the call.
+
 The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now flags that overlap even if the lock report arrives later. Moving the state query earlier could improve the measurement. It would still leave Windows free to change the session after the query. A guarantee requires Windows to keep the console protected across that transition, including when the service stops.
 
 ## What cancels fallback before sign-in?
