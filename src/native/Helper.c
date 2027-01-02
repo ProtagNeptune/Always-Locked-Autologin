@@ -14,21 +14,31 @@ static LockProgress progress;
 static BOOL loggedOff;
 static HANDLE stopping;
 
-#ifdef LAB_OBSERVE_SIGN_IN
-// QEMU only. A queued desktop switch can arrive between two matching
-// polls. The current desktop at delivery need not be the destination.
+static void traceLock(const char *event, DWORD value);
+
+// A switch can occur between matching polls. Withdraw approval on delivery,
+// even if Winlogon is already back. Never wait for the provider to respond.
 static void CALLBACK observeSwitch(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object,
                                    LONG child, DWORD thread, DWORD time)
 {
     if (event != EVENT_SYSTEM_DESKTOPSWITCH)
         return;
+    if (stopping)
+    {
+        if (!SetEvent(stopping))
+            ExitProcess(14);
+        traceLock("switch", 1);
+        return;
+    }
+#ifdef LAB_OBSERVE_SIGN_IN
+    // QEMU observer only. The desktop at delivery need not be the destination.
     SYSTEMTIME arrival;
     GetLocalTime(&arrival);
     DWORD desktop = inputDesk();
     recordAt(role, "switch_tick", time, arrival);
     recordAt(role, "switch_desk", desktop, arrival);
-}
 #endif
+}
 
 // The lock and input helpers pump WTS messages on the same thread that
 // requests a lock or releases input. Keep trace file I/O off that path.
@@ -297,12 +307,16 @@ void WINAPI WinMainCRTStartup(void)
         record(role, "defer", 1);
         deferTrace = TRUE;
     }
-#ifdef LAB_OBSERVE_SIGN_IN
     HWINEVENTHOOK switches = NULL;
-    if (id == 3)
+    if (stopping || id == 3)
         switches = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH,
                                    NULL, observeSwitch, 0, 0, WINEVENT_OUTOFCONTEXT);
-#endif
+    if (stopping && !switches)
+    {
+        SetEvent(stopping);
+        record(role, "switch_unavailable", 1);
+        ExitProcess(15);
+    }
     record(role, "ready", c);
 #ifdef LAB_OBSERVE_SIGN_IN
     if (id == 3)
@@ -422,10 +436,8 @@ void WINAPI WinMainCRTStartup(void)
     // Revoke readiness before any exit work that can block.
     if (stopping && !SetEvent(stopping))
         ExitProcess(14);
-#ifdef LAB_OBSERVE_SIGN_IN
     if (switches)
         UnhookWinEvent(switches);
-#endif
     WTSUnRegisterSessionNotification(win);
     if (deferTrace)
         finishTrace();

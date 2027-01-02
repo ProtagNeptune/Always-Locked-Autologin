@@ -393,8 +393,8 @@ def observer_queries(events, sid=None, *, paired=False):
 
 def startup_warning(message, sid):
     """Return contrary evidence only. A silent helper cannot confirm protection."""
-    if message.startswith("Observe switch_tick="):
-        return "desktop observer received a desktop switch notification during startup"
+    if message.startswith(("Observe switch_tick=", "First switch=", "Second switch=")):
+        return f"{message.split()[0]} received a desktop switch notification during startup"
     if sid and message.startswith("Observe console_"):
         if not re.fullmatch(rf"Observe console_(begin|end)={sid} pid=\d+", message):
             return "desktop observer could not confirm the physical console"
@@ -461,7 +461,7 @@ def deferred_trace_errors(events):
         count = len(batch) - 3
         if (not 0 <= count <= 64 or batch[:2] != [f"{role} defer=1 pid={pid}", f"{role} ready=1 pid={pid}"]
                 or batch[-1] != f"{role} flushed={count} pid={pid}"
-                or any(not re.fullmatch(rf"{role} (WTS|desk|request|standby|manual_sid)=\d+ pid={pid}", row)
+                or any(not re.fullmatch(rf"{role} (WTS|desk|request|standby|manual_sid|switch)=\d+ pid={pid}", row)
                        for row in batch[2:-1])):
             errors.append(f"{role}: incomplete deferred lock trace")
     return errors

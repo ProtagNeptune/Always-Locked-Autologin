@@ -394,6 +394,7 @@ Callback timing=2
         prefix = logon + lock
         self.assertTrue(suite.locked_start(lock, logon))
         for event in ("Input WTS=15", "Observe WTS=8", "First desk=1", "Second desk=9",
+                      "First switch=1", "Second switch=1",
                       "Observe state=1", "Observe state=9", "Observe query_begin=1",
                       "Observe query_end=9", "Observe sample=10", "Observe sample=1"):
             with self.subTest(event=event):
@@ -460,6 +461,10 @@ Callback timing=2
             with self.subTest(change=change):
                 self.assertIn("incomplete", suite.locked_start(boot + change)[0])
         self.assertIn("desktop switch", suite.locked_start(boot.replace("First WTS=5", "First WTS=15") + end)[0])
+        for old, new in (("First WTS=5", "First switch=1"), ("Second WTS=7", "Second switch=1")):
+            switched = suite.locked_start(boot.replace(old, new) + end)
+            self.assertEqual(len(switched), 1)
+            self.assertIn("desktop switch notification", switched[0])
         self.assertIn("helper lock", suite.locked_start(boot.replace("01.011", "00.999") + end)[0])
 
     def test_observer_identifies_deferred_format_even_if_all_batch_markers_are_lost(self):

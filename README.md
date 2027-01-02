@@ -33,6 +33,8 @@ In the **v0.2.2 draft**, the app checks twice that the same console is connected
 
 The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
 
+Both lock helpers must be able to [listen for desktop switches](docs/Recovery22.md#what-if-the-desktop-switches-between-checks). If either reports a switch before the final check, the app leaves you at manual sign-in even if the sign-in screen is back. Windows can deliver that notification too late to cancel.
+
 Before it signs you in, the app checks that it can still read the [marker that tells the helpers to lock your session](docs/Recovery22.md#what-if-the-session-marker-disappears). If that check fails, Windows waits for you to sign in.
 
 The helpers now [wait for sign-in before accepting a lock](docs/Recovery22.md#what-if-windows-reports-a-lock-before-sign-in). Windows can report the empty sign-in screen as locked. That reading alone cannot tell us whether your session will stay locked.
