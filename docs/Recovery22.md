@@ -26,6 +26,27 @@ The same observer recorded readiness before submission, both session notificatio
 
 The Run and Startup programs both reported a lock in session 1. The pre-input recovery check passed. The stricter check flagged the unlocked reading, overlapping notifications and the later desktop change. We saved the pre-input evidence before the host monitor requested shutdown because a host reading was stale. Two further copies shut down under memory pressure before setup. These runs did not test whether the same programs survived unlock.
 
+### Did the unlocked reading recur with only one VM running?
+
+**Yes.** We repeated the reset on two fresh copies using the same diagnostic image and the usual service order. On the first solo boot, the app reported error 1722 while Windows Event Log was starting. It left Windows at manual sign-in. There was no automatic sign-in to time.
+
+On the second solo boot, Windows recorded events 41 and 6008 and no LSA event 320. The app submitted the sign-in. Both observers saw the attached session unlocked. The console ID stayed at 1 across each query.
+
+| Guest time | Second solo boot |
+| --- | --- |
+| 01:37:38.096 | The desktop observer reported an unlocked session. |
+| 01:37:38.215 | The service also reported it unlocked. |
+| 01:37:38.237 | The desktop observer reported a lock. |
+| 01:37:38.261 | The service reported a lock. |
+| 01:37:38.302 | The input helper reported releasing input. |
+| 01:38:00.320 | The observer reported the Default input desktop. Service polls before and after this reading reported a lock. |
+| 01:39:01.476 and 01:40:02.063 | The Run and Startup programs each reported a locked launch. |
+| 01:40:59.780 | Windows notified the service of an unlock after one password entry. Both programs reported the transition and the next service poll saw the same Explorer process. |
+
+The observer readings were **141 ms apart** when running alone and **199 ms apart** with a second VM. A second guest was unnecessary to reproduce the unlocked reading. These samples cannot tell us whether the second guest affected timing, how long the session was unlocked or whether the desktop was visible or usable.
+
+The recovery replay passed. It matched both programs and Explorer by session, process ID and start time through unlock. The strict replay failed on the unlocked readings and the later input desktop observations. These were hard resets. Neither solo test established recovery from a [Windows stop error](RestartStudy.md#did-windows-record-a-stop-error).
+
 ### Did the service detect a real console change?
 
 Yes, during shutdown. The service received a [console disconnect notification](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for session 1 at 00:39:39.735. At callback entry and on both sides of the query, Windows returned no attached console. At 00:39:39.945 the service received a connection notification for session 2. All three readings gave 2. This verifies the service measurement during shutdown. We did not change consoles during sign-in.
