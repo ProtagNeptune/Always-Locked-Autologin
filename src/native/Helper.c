@@ -158,7 +158,7 @@ static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
     return DefWindowProcW(w, m, a, b);
 }
 
-static DWORD flags(BOOL requireActive)
+static DWORD flags(BOOL requireSignedInState)
 {
     LPWSTR p = 0;
     DWORD n = 0, v = 9;
@@ -167,7 +167,7 @@ static DWORD flags(BOOL requireActive)
         const WTSINFOEXW *info = (const WTSINFOEXW *)p;
         if (n >= FIELD_OFFSET(WTSINFOEXW, Data.WTSInfoExLevel1.SessionFlags) + sizeof(LONG) &&
             info->Level == 1 && info->Data.WTSInfoExLevel1.SessionId == sid &&
-            (!requireActive || info->Data.WTSInfoExLevel1.SessionState == WTSActive ||
+            (!requireSignedInState || info->Data.WTSInfoExLevel1.SessionState == WTSActive ||
              info->Data.WTSInfoExLevel1.SessionState == WTSDisconnected))
             v = info->Data.WTSInfoExLevel1.SessionFlags;
         WTSFreeMemory(p);

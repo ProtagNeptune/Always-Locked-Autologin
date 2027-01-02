@@ -55,30 +55,49 @@ static BOOL beginAttempt(DWORD session)
     return TRUE;
 }
 
-static void cancelAttempt(void)
+typedef struct
 {
+    BOOL attempted;
+    LONG deleteError;
+    BOOL usedFallback;
+    LONG fallbackError;
+} MarkerCancel;
+
+static MarkerCancel cancelAttemptQuiet(void)
+{
+    MarkerCancel res = {0};
     if (!pendingSession)
-        return;
+        return res;
+    res.attempted = TRUE;
     WCHAR path[100];
     wsprintfW(path, SESSION_FMT, pendingSession);
-    LONG r = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, path, KEY_WOW64_64KEY, 0);
-    record("Trial", "cancel_error", r);
-    if (!r || markerAbsentError(r))
+    res.deleteError = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, path, KEY_WOW64_64KEY, 0);
+    if (!res.deleteError || markerAbsentError(res.deleteError))
     {
         pendingSession = 0;
-        return;
+        return res;
     }
     // If the volatile key cannot be deleted, mark it cancelled so the helpers,
     // logon script and service leave a subsequent manual sign-in unlocked.
+    res.usedFallback = TRUE;
     HKEY key;
-    LONG fr = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
-    if (!fr)
+    res.fallbackError = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+    if (!res.fallbackError)
     {
         DWORD one = 1;
-        fr = RegSetValueExW(key, L"Cancelled", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        res.fallbackError = RegSetValueExW(key, L"Cancelled", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
         RegCloseKey(key);
     }
-    record("Trial", "cancel_fallback", fr);
-    if (!fr || markerAbsentError(fr))
+    if (!res.fallbackError || markerAbsentError(res.fallbackError))
         pendingSession = 0;
+    return res;
+}
+
+static void recordMarkerCancel(MarkerCancel res)
+{
+    if (!res.attempted)
+        return;
+    record("Trial", "cancel_error", res.deleteError);
+    if (res.usedFallback)
+        record("Trial", "cancel_fallback", res.fallbackError);
 }

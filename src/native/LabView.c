@@ -244,7 +244,7 @@ static BOOL sameWatch(const WatchInstance *watch)
 }
 
 static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR phase, DWORD timeout,
-                       ULONGLONG *approvedStart, WCHAR *approvedReply)
+                       ULONGLONG *approvedStart)
 {
     WCHAR request[40], expected[56], reply[56];
     request[0] = phase;
@@ -291,8 +291,6 @@ static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR ph
     ok = ok && withinCheckWindow(start, GetTickCount64(), timeout);
     if (ok && approvedStart)
         *approvedStart = start;
-    if (ok && approvedReply)
-        lstrcpyW(approvedReply, expected);
 #ifdef LAB_OBSERVE_SIGN_IN
     if (ok)
         record("Trial", "watch_locked_sid", session);
@@ -532,7 +530,7 @@ typedef struct
 {
     WatchInstance watch;
     ULONGLONG finalCheckStart;
-    WCHAR finalReply[56];
+    HANDLE watchRevoked;
     HANDLE processes[ARRAYSIZE(helpers)];
     HANDLE inputReady;
     HANDLE lockStopping;
@@ -545,6 +543,8 @@ static void closeHelperHandles(HelperAttempt *attempt)
 {
     if (attempt->watch.process)
         CloseHandle(attempt->watch.process);
+    if (attempt->watchRevoked)
+        CloseHandle(attempt->watchRevoked);
     if (attempt->inputReady)
         CloseHandle(attempt->inputReady);
     if (attempt->lockStopping)
@@ -650,37 +650,52 @@ static FILETIME lockStamp;
 static SYSTEMTIME submittedAt;
 static LONG submissionPending;
 
-static void clearRequest(BOOL passwordResult)
+typedef struct
 {
-    LockCheck check = {0};
+    LockCheck check;
+    BOOL hadSubmitted;
+    SYSTEMTIME submittedTime;
+} RequestCleanup;
+
+// Pure registry cleanup with no trace I/O so callers can finish all lock-hint
+// and session-marker registry operations before writing logs.
+static RequestCleanup clearRequestQuiet(BOOL passwordResult)
+{
+    RequestCleanup res = {0};
     if (lockKey)
     {
-        check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
+        res.check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
         RegDeleteValueW(receiptKey, LOCK_RECEIPT);
         RegCloseKey(receiptKey);
         RegCloseKey(lockKey);
         lockKey = receiptKey = NULL;
     }
-    // Preserve trace order without putting a file write before registry cleanup.
     if (passwordResult && InterlockedExchange(&submissionPending, 0))
-        recordAt("Trial", "submitted", 1, submittedAt);
-    if (check.event)
-        recordLockCheck("Trial", check);
+    {
+        res.hadSubmitted = TRUE;
+        res.submittedTime = submittedAt;
+    }
+    return res;
 }
 
-static void finishWindowsLock(BOOL passwordResult)
+static void recordRequestCleanup(RequestCleanup res)
 {
-    AcquireSRWLockExclusive(&requestGuard);
-    clearRequest(passwordResult);
-    ReleaseSRWLockExclusive(&requestGuard);
+    // Preserve trace order without putting a file write before registry cleanup.
+    if (res.hadSubmitted)
+        recordAt("Trial", "submitted", 1, res.submittedTime);
+    if (res.check.event)
+        recordLockCheck("Trial", res.check);
 }
 
 // If Logon UI resets CPUS_LOGON without calling ReportResult, release input
 // immediately, remove any unchanged lock hint and cancel the automatic session
-// marker. Other usage scenarios only clean up an unchanged lock hint.
+// marker before writing trace records. Other usage scenarios only clean up an
+// unchanged lock hint.
 static void abandonPendingSignIn(BOOL resetLogon)
 {
     BOOL abandoned = FALSE;
+    RequestCleanup req = {0};
+    MarkerCancel mc = {0};
     AcquireSRWLockExclusive(&requestGuard);
     if (resetLogon)
     {
@@ -688,10 +703,12 @@ static void abandonPendingSignIn(BOOL resetLogon)
         if (abandoned)
             finishInputAttempt(TRUE);
     }
-    clearRequest(FALSE);
+    req = clearRequestQuiet(FALSE);
     if (abandoned)
-        cancelAttempt();
+        mc = cancelAttemptQuiet();
     ReleaseSRWLockExclusive(&requestGuard);
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
     if (abandoned)
         record("Trial", "abandoned", 1);
 }
@@ -700,7 +717,7 @@ static void abandonPendingSignIn(BOOL resetLogon)
 // Only a new request with a saved recovery receipt sets lockKey.
 static void requestWindowsLock(DWORD inputHelper)
 {
-    clearRequest(FALSE);
+    recordRequestCleanup(clearRequestQuiet(FALSE));
     HKEY key = NULL, readiness = NULL;
     LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, 0, LOCK_ACCESS, &readiness);
     if (!rc)
@@ -793,7 +810,17 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     if (watch->pid)
         watch->process = OpenProcess(SYNCHRONIZE, FALSE, watch->pid);
     GUID pair;
-    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) || !checkWatch(watch, &pair, L'A', 3500, NULL, NULL))
+    WCHAR guidText[40], revokeName[80];
+    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) ||
+        !StringFromGUID2(&pair, guidText, ARRAYSIZE(guidText)))
+    {
+        record("Trial", "service_timeout", 1);
+        return S_OK;
+    }
+    wsprintfW(revokeName, L"Global\\HomeRecoveryLab.WatchRevoke.%s", guidText);
+    attempt->watchRevoked = CreateEventW(NULL, TRUE, FALSE, revokeName);
+    if (!attempt->watchRevoked || GetLastError() == ERROR_ALREADY_EXISTS ||
+        !checkWatch(watch, &pair, L'A', 3500, NULL))
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -824,7 +851,7 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
     if (!ready || !sameWatch(watch) || !allowed(expected) || !startHelpers(attempt) ||
-        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart, attempt->finalReply) ||
+        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart) ||
         !allowed(expected))
     {
         finishInputAttempt(TRUE);
@@ -840,33 +867,30 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     return S_OK;
 }
 
-static BOOL watchApprovalMatches(const HelperAttempt *attempt)
+static BOOL watchNotRevoked(const HelperAttempt *attempt)
 {
-    WCHAR reply[56];
-    DWORD size = sizeof(reply);
-    int chars = lstrlenW(attempt->finalReply);
-    if (!chars || RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Reply",
-                               RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, reply, &size))
-        return FALSE;
-    return size == (DWORD)(chars + 1) * sizeof(WCHAR) &&
-           CompareStringOrdinal(attempt->finalReply, chars + 1, reply, chars + 1, FALSE) == CSTR_EQUAL;
+    if (attempt->watchRevoked && WaitForSingleObject(attempt->watchRevoked, 0) == WAIT_TIMEOUT)
+        return TRUE;
+    record("Trial", "watch_revoked", 1);
+    return FALSE;
 }
 
-// The marker write can stall. Recheck the request and input desktop before
-// the final handle checks. Keep logging out of the interval before cleanup.
+// The marker write can stall. Recheck the request, input desktop and watchdog
+// revocation signal before the final handle checks. Keep logging out of the
+// interval before cleanup.
 static BOOL stillReady(HelperAttempt *attempt, DWORD session)
 {
     // The helpers err on the side of requesting a lock on lookup errors.
     // Authorising sign-in instead requires a successful lookup.
     attempt->markerError = sessionMarkerStatus(session);
-    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event &&
-                   watchApprovalMatches(attempt);
+    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event;
     DWORD desktop = matches ? inputDesk() : 9;
-    HANDLE stop[2 + ARRAYSIZE(attempt->processes)];
+    HANDLE stop[3 + ARRAYSIZE(attempt->processes)];
     stop[0] = attempt->lockStopping;
     stop[1] = attempt->watch.process;
+    stop[2] = attempt->watchRevoked;
     for (DWORD i = 0; i < ARRAYSIZE(attempt->processes); i++)
-        stop[2 + i] = attempt->processes[i];
+        stop[3 + i] = attempt->processes[i];
     DWORD console = WTSGetActiveConsoleSessionId();
     DWORD stopped = WaitForMultipleObjects(ARRAYSIZE(stop), stop, FALSE, 0);
     DWORD ready = WaitForSingleObject(attempt->inputReady, 0);
@@ -883,10 +907,12 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
         *expired = TRUE;
         return FALSE;
     }
+    if (!watchNotRevoked(attempt))
+        return FALSE;
     BOOL marked = FALSE;
     requestWindowsLock(attempt->inputPid);
-    if (sameWatch(&attempt->watch) && requestStillPresent() && onSignInDesktop(session) &&
-        helpersRunning(attempt) && inputReady(attempt))
+    if (sameWatch(&attempt->watch) && watchNotRevoked(attempt) && requestStillPresent() &&
+        onSignInDesktop(session) && helpersRunning(attempt) && inputReady(attempt))
     {
         *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
         if (!*expired && beginAttempt(session))
@@ -902,18 +928,21 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
                 return TRUE;
         }
     }
-    // Nothing will be submitted. Signal first, then clear our Windows lock
-    // request before removing the session marker or writing trace records.
+    // Nothing will be submitted. Signal first, then finish both the Windows
+    // lock request and session marker cleanup before writing any trace records.
     finishInputAttempt(TRUE);
-    clearRequest(FALSE);
+    RequestCleanup req = clearRequestQuiet(FALSE);
+    MarkerCancel mc = {0};
     if (marked)
     {
         // If our marker vanished, do not delete a newer key at the same path.
         if (markerAbsentError(attempt->markerError))
             pendingSession = 0;
         else
-            cancelAttempt();
+            mc = cancelAttemptQuiet();
     }
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
     return FALSE;
 }
 
@@ -1009,14 +1038,20 @@ static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENT
 {
     if (a < 0)
         finishInputAttempt(TRUE);
-    finishWindowsLock(TRUE);
+    AcquireSRWLockExclusive(&requestGuard);
+    RequestCleanup req = clearRequestQuiet(TRUE);
+    MarkerCancel mc = {0};
+    if (a < 0)
+        mc = cancelAttemptQuiet();
+    ReleaseSRWLockExclusive(&requestGuard);
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
     if (s)
         *s = NULL;
     if (i)
         *i = CPSI_NONE;
     if (a < 0)
     {
-        cancelAttempt();
         if (!trialAttempt &&
             !MoveFileExW(FILE_AT(L"armed"), FILE_AT(L"rejected"), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
             && !DeleteFileW(FILE_AT(L"armed")))
