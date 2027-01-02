@@ -383,6 +383,52 @@ Windows accepted one manual sign-in at 02:13:02.422. Explorer and both test prog
 
 The simulation tested early lock followed by cancellation. We have only tested early lock followed by successful sign-in in the offline decision tests. The modified guest image had SHA-256 `3d34c5cbe238c6a1f62494efd74b8e13fa8c32a96f9e44c1afa12dfe9a0d8e10`. Neither simulation is in the app.
 
+## What if the desktop switches between checks?
+
+The provider checks which desktop has input before and after creating its session marker. Both checks can see Winlogon even if another desktop briefly took control. The two lock helpers now [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook) to [desktop switches](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants) before reporting readiness. If either subscription fails, the provider cannot proceed.
+
+On delivery, the helper withdraws approval before recording the event. The provider checks the same signal it uses for session changes. A return to Winlogon cannot restore approval. The helpers continue trying to lock if Windows already received the sign-in. They do not monitor keystrokes or mouse movements.
+
+Windows queues these notifications. A helper can miss the final check even if Windows switched desktops earlier. This only gives the provider another reason to cancel while it still controls sign-in. It cannot ensure that Windows will keep the screen locked.
+
+### Simulated switch before submission
+
+We tested on Windows 11 Home 26300.10251. In this [disposable build](../tests/qemu/Suite.md#desktop-switch-notifications), the first helper called its own callback once after seeing the session marker. The provider waited up to 800 ms for the withdrawal signal. This tests the decision after delivery. We did not make Windows switch desktops. The image had SHA-256 `c46efa506b4b4ac9c8c96946e42b4c4857ad9935b532e11c43a1e3ec82a451de`.
+
+The first reset stopped at [boot history error 1722](#why-did-windows-ask-for-a-password). It never reached the switch test. On a fresh copy we required Windows Event Log to start before the app service, in the guest only. Both resets recorded events 41 and 6008, a zero stop code and no LSA event 320.
+
+Both service checks passed. The provider saw the withdrawal signal and cancelled 15 ms after recording the second approval. The deadline had not expired. At 04:24:15.956 it reported successful removal of the marker and the lock request. The input helper reported release at 04:24:16.120. The switch trace followed the signal because the helper signalled before recording it. All six console polls in the pre-input capture showed no user. We saw no submission.
+
+Windows accepted one manual sign-in at 04:25:21.605. The Run program started at 04:27:05.838 and the Startup program at 04:27:25.029. All 143 signed-in polls through 04:27:39.521 reported an unlocked session. We saw no lock or second sign-in.
+
+### Control resets without the simulated switch
+
+We tested the unmodified observer build (`switch109.img`, SHA-256 `673b1c7ba2c8e01e593619ddeffc977e60cb3dd4eba904923f55eebb0504e651`) on fresh copies of Windows 11 Home 26300.10251 with the usual service order.
+
+- On the first reset, both service checks passed and fallback signed in automatically. Neither lock helper withdrew approval. The observer sampled an unlocked session at 05:06:38.188 and a locked session at 05:06:38.478 (290 ms apart), with Winlogon on both sides of each query. Both Run and Startup programs launched while locked. The verifier declined to record a checkpoint because the serial log printed the lock callback (`05:06:38.494`) before the sign-in callback (`05:06:38.480`).
+- On the second reset, the boot history query returned [error 1722](#why-did-windows-ask-for-a-password) while Windows Event Log was starting. The app refused fallback and left Windows at manual sign-in.
+
+The follow-up control with the [bounded Event Log retry](#what-if-windows-event-log-is-still-starting) passed the full crash recovery replay through manual unlock on the first try.
+
+## What if Windows Event Log is still starting?
+
+On an unexpected restart, `BenchWatch` can start before Windows Event Log finishes binding its remote procedure call (RPC) endpoint. Previously, the service queried the boot history once and refused the entire boot on the first [error 1722](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1700-3999-).
+
+The service now retries boot history checks in [Compatibility.cs](../src/managed/Compatibility.cs) for up to 15 seconds, polling every 250 ms. It retries only when an `EventLogException` reports Win32 error 1722 (RPC server unavailable) or 1753 (endpoint not registered). Any other error, a backwards clock or a signed-in user on the console stops retries immediately. If the retry window expires, the service sets an in-memory refusal flag in [Watch.cs](../src/managed/Watch.cs) and writes `used.once`. That refusal cannot be reversed later on the same boot, even if Windows Event Log starts shortly afterwards. A verified Fast Startup boot clears the flag for that new boot.
+
+All [24 offline retry tests](../tests/BootRetryTests.cs) passed. They cover error classification, transient recovery, non-transient errors, occupied consoles before and after sleeping, timeout capping and backwards clocks.
+
+We tested two disposable observer builds on fresh Windows 11 Home 26300.10251 guests with the usual service startup order and no guest service dependencies.
+
+| Build | Retry window | Result after unexpected reset |
+| --- | --- | --- |
+| `retry115.img` (`d7391b5943bdada7cfc0a26b864d418fa6dd0efe75a03654f8c2bf4a640c2817`) | 5 s | The retry budget expired with error 1722 as Event Log transitioned to `running`. The service refused fallback (`Trial offer=0`) and left Windows at manual sign-in with no input block. |
+| `retry116.img` (`a9c5edbba7726dcb16f25c627a642937814ecf74f44056b29116187767210a17`) | 15 s | Both service approvals passed on the first reset. Fallback signed in automatically, both startup programs launched behind the lock and one manual password unlock returned to the same Explorer and startup processes. |
+
+On `retry116.img`, the [crash recovery replay](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) passed with zero errors and zero recorded unlock lead (`unlock_lead_ms: {}`). Windows recorded a new full boot, events 41 and 6008, a zero stop code and no LSA event 320. Neither lock helper withdrew approval or needed a backup lock request.
+
+**The strict lock check still failed.** The desktop observer sampled an unlocked session at 05:29:36.320 and a locked session at 05:29:36.618 (298 ms apart), with Winlogon on both sides of each query. The service sampled an unlocked session at 05:29:36.576 and a locked session at 05:29:36.610 (34 ms apart). At 05:30:04.314 the observer received a desktop switch notification and identified Default while Windows still reported a locked session. Retrying Event Log startup improves recovery reliability after a crash, but it cannot establish continuous locking after credential submission.
+
 ## What if the session changes after the second approval?
 
 Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.

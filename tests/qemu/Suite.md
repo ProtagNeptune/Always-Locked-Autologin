@@ -136,6 +136,10 @@ The flag is for offline replay. It does not change the live test sequence or its
 
 ### Desktop switch notifications
 
+The two lock helpers must register before reporting readiness. A registration failure logs `switch_unavailable=1`. When either receives a switch, it signals withdrawal first and adds `switch=1` to its deferred trace. The timestamp can follow cancellation. Strict replay flags a switch in either helper even if the diagnostic observer missed it.
+
+To reproduce the [cancellation check](../../docs/Recovery22.md#what-if-the-desktop-switches-between-checks), use a separate disposable build. Have one helper call its switch callback once when it first sees the session marker before sign-in. In this build only, let the provider wait up to 800 ms for the withdrawal signal after the marker write. Require two approvals, a signalled wait, a switch record, cancellation before expiry, successful marker and request removal, and input release. Check for an empty console and no submission before manual input. Verify one manual sign-in with both programs running and no second lock. Use an unmodified observer build for the recovery control.
+
 With `--observe-sign-in`, newer diagnostic builds write `Gauge desktop_events=1`. On fallback, strict replay requires the observer to report `switch_monitor=1` before submission. A Windows-managed sign-in does not start this observer. Older logs without the header and switch records still use the polling checks.
 
 Each [desktop switch](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants) produces two records from one process with the same delivery timestamp. The [event tick](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-wineventproc) in `switch_tick` uses the system tick clock. Do not subtract it from a time of day. The observer reads `switch_desk` at delivery. It can already differ from the desktop that triggered the event.

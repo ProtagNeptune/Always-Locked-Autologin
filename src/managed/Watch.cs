@@ -97,15 +97,31 @@ class Watch : ServiceBase
 #endif
             try
             {
-                long boot = Compatibility.LastBoot();
+                var bootWait = Stopwatch.StartNew();
+                Compatibility.RetryBootHistory(
+                    () =>
+                    {
 #if LAB_OBSERVE_SIGN_IN
-                readBoot = true;
+                        readBoot = false;
 #endif
-                GuestSetup.CheckRestart(boot, false);
+                        long boot = Compatibility.LastBoot();
+#if LAB_OBSERVE_SIGN_IN
+                        readBoot = true;
+#endif
+                        GuestSetup.CheckRestart(boot, false);
+                    },
+                    () =>
+                    {
+                        int console = LabSession.ConsoleId();
+                        return console > 0 && LabSession.ConsoleUser(console) != "empty";
+                    },
+                    () => bootWait.ElapsedMilliseconds,
+                    Thread.Sleep);
             }
             catch (Exception e)
             {
                 // Refuse this boot, but keep watching for a later Fast Startup.
+                bootRefused = true;
                 Bench.Note("Watch boot history unavailable " + e.GetType().Name);
                 using (var lab = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab", true))
                 using (var marker = lab.CreateSubKey("used.once", RegistryKeyPermissionCheck.ReadWriteSubTree,
@@ -141,6 +157,7 @@ class Watch : ServiceBase
 
     static volatile int locked = -1, logon = -1;
     static volatile int approved = -1, returned = -1;
+    static volatile bool bootRefused;
     static SessionRecovery pending;
     static Stopwatch timer = Stopwatch.StartNew();
     static long fastUntil = 49000;
@@ -209,6 +226,7 @@ class Watch : ServiceBase
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
             checks.Reset();
+            bootRefused = false;
             approved = returned = locked = logon = -1;
             pending = null;
             Interlocked.Exchange(ref start, -1);
@@ -333,7 +351,7 @@ class Watch : ServiceBase
             string answer = "!" + check;
             try
             {
-                if (Compatibility.ValidAttempt() && GuestSetup.BackupReady() && !Scope.Automatic(console)
+                if (!bootRefused && Compatibility.ValidAttempt() && GuestSetup.BackupReady() && !Scope.Automatic(console)
 #if OWNER_TRIAL
                     && !PolicyConflict()
 #endif
