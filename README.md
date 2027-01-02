@@ -15,9 +15,57 @@ In the [v0.2.1 release tests](docs/Full21.md), the startup programs ran behind t
 
 If the monitoring service stops after sign-in, the backup script can let startup continue after one second of locked readings from Windows. It also checks for a quick manual unlock. If it misses the transition, you may need to unlock twice.
 
-In [five QEMU recovery tests](docs/Disconnect21.md#five-recovery-tests-on-windows-11-home), the scheduled task, Run entry and Startup shortcut all launched behind the lock in two cases. In two others, the scheduled test app started while the session was still unlocked. **Recovery can take time, and the screen may be accessible during that time.**
+**The screen may be accessible while the app tries to recover.** A scheduled task’s timer does not check whether Windows has locked the session. A scheduled app started while Windows reported an unlocked session in [two of five earlier recovery tests](docs/Disconnect21.md#five-recovery-tests-on-windows-11-home).
 
-If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
+In [diagnostic tests for v0.2.2](docs/Recovery22.md), the scheduled app saw a locked session on both comparison boots. Delaying the sign-in script held back the Run and Startup programs, but the scheduled app still ran during the wait.
+
+In a [crash recovery test](docs/Recovery22.md#what-did-winlogon-record), both startup programs ran behind the lock and survived unlock. Windows had reported an unlocked session earlier during sign-in. A [follow-up test](docs/Recovery22.md#when-did-the-service-start-checking-the-session) showed why the service can miss that gap. By the time it checked the session during sign-in, Windows had already sent it a lock notification.
+
+In a [QEMU crash test](docs/Recovery22.md#did-the-window-see-the-first-unlocked-reading), a test window received a click and F6 only after manual unlock. It opened too late to tell us whether input worked during sign-in.
+
+The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
+
+If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two v0.2.0 QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. In **v0.2.2**, the helpers monitor the provider process. If it exits before marking the session, they [release input, exit and remove an orphaned lock request](docs/Recovery22.md#what-if-the-credential-provider-exits-before-marking-the-session) (462 ms in one disposable QEMU test, though timing is not guaranteed). A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
+
+## Why might I need to sign in manually?
+
+In **v0.2.2**, the app checks twice that the same console is connected and locked with nobody signed in. If [Windows gives conflicting answers about who is signed in](docs/Recovery22.md#what-if-windows-reports-a-user-in-the-lock-record) or [a check expires](docs/Recovery22.md#when-does-the-second-approval-expire), the app leaves you at manual sign-in.
+
+The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input, an existing `ForceAutoLockOnLogon` value or another problem with its [Windows lock request](docs/WindowsLock.md).
+
+Both lock helpers must be able to [listen for desktop switches](docs/Recovery22.md#what-if-the-desktop-switches-between-checks). If either reports a switch before the final check, the app leaves you at manual sign-in even if the sign-in screen is back. Windows can deliver that notification too late to cancel.
+
+Before it signs you in, the app checks that it can still read the [marker that tells the helpers to lock your session](docs/Recovery22.md#what-if-the-session-marker-disappears). If that check fails, Windows waits for you to sign in.
+
+The helpers now [wait for sign-in before accepting a lock](docs/Recovery22.md#what-if-windows-reports-a-lock-before-sign-in). Windows can report the empty sign-in screen as locked. That reading alone cannot tell us whether your session will stay locked.
+
+If the app cancels at the final check, Windows rejects the password or [Windows resets the sign-in screen without reporting a result](docs/Recovery22.md#what-if-windows-resets-sign-in-without-reporting-a-result), the app asks the helper to [restore keyboard and mouse input before cleanup](docs/Recovery22.md#when-does-input-return-after-cancellation) and clears its automatic session marker (or marks it cancelled if [deletion fails](docs/Recovery22.md#what-if-the-provider-cannot-delete-the-session-marker-after-cancellation)) so manual sign-in stays unlocked, unless another program changed the Winlogon key (in which case Windows may still lock once more). Clearing the marker on a sign-in screen reset assumes Windows stopped authenticating. If authentication finished in the background anyway, backup locking would no longer run. You may still need to wait for Windows to show the sign-in prompt.
+
+In the [v0.2.2 Standard QEMU suite](docs/Recovery22.md#standard-suite-on-the-v022-build) (on an earlier v0.2.2 build), all 13 recovery checks passed across prepared restart, crash reset, cold boot, Fast Startup, password change, removal and a 125-second freeze, while Windows still reported an unlocked session during startup on all four fallback boots. Quick and focused crash, cancellation, upgrade, Safe Mode and provider-exit tests cover the later v0.2.2 changes.
+
+After a [simulated crash](docs/Recovery22.md#was-the-unlocked-session-attached-to-the-console), Windows briefly reported the session attached to the console as unlocked. [Running the VM alone](docs/Recovery22.md#did-the-unlocked-reading-recur-with-only-one-vm-running) reproduced that reading. Both startup programs ran behind the lock and survived unlock. We could not tell whether the desktop was visible or usable during sign-in.
+
+The [QEMU checks](tests/qemu/Suite.md#check-the-first-sign-in-readings) flag a recording that loses the early observer between automatic sign-in and input release. When the lock report arrives before the sign-in report, the checks can also show [which Windows notification the service began handling first](docs/Recovery22.md#repeat-on-a-fresh-copy-of-the-same-image). The run still fails.
+
+If either lock helper or the monitoring service reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, or the service revokes approval after a lock-policy conflict or error, the app leaves sign-in to you. A notification can still arrive too late to cancel.
+
+In [nine resets with the updated helpers](docs/Recovery22.md#did-the-updated-helpers-still-allow-automatic-sign-in), eight stopped at earlier checks. On the one automatic sign-in, both programs started behind the lock. Two observers saw an unlocked session earlier. The [test report](tests/qemu/Suite.md#check-the-first-sign-in-readings) now shows later warnings too, including a change of input desktop while Windows reported a lock.
+
+It [checks again just before handing sign-in to Windows](docs/Recovery22.md#what-if-a-helper-withdraws-while-the-provider-marks-the-session). In a QEMU test a helper stopped during that last step. The app returned control to the user and manual sign-in worked.
+
+The final check also [confirms the lock request and the Windows sign-in screen](docs/Recovery22.md#what-if-the-lock-request-or-desktop-changes). If either check fails, the app leaves sign-in to you. Manual sign-in worked in both tests. In a separate crash test, both apps survived unlock, but Windows reported an unlocked session during startup and the unlock timing check failed.
+
+In [two delay tests](docs/Recovery22.md#when-does-the-second-approval-expire), the app cancelled automatic sign-in and returned control to the keyboard and mouse. We could sign in manually both times. On a normal boot, Windows still reported an unlocked session during automatic sign-in.
+
+If you see **Check Windows lock settings**, the app cannot confirm that your account allows locking. Setup and changes stop. If the service detects a policy conflict after setup, it pauses the app’s automatic sign-in. After correcting the policy, open the app and enter your password to enable it again.
+
+**Windows can still sign you in after a prepared restart.** Choose **Disable** to turn off both methods and remove the saved password. The service can miss a policy change when your profile is unloaded. Even when all checks pass, Windows can unlock the session during sign-in.
+
+In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the service paused automatic sign-in when a policy value had the wrong type. The pause survived removal of the value and an unexpected restart. **Disable** and **Uninstall** both worked.
+
+The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
+
+**After a crash, Windows may still ask for your password.** If Windows Event Log is still starting after a reset, the service now retries transient RPC startup errors (`1722` and `1753`) for up to 15 seconds while the console stays vacant. The provider waits up to 17 seconds for the service to publish readiness before leaving sign-in to you. If the app still cannot verify the [Windows boot history](docs/Recovery22.md#what-if-windows-event-log-is-still-starting), it refuses fallback for that boot and leaves sign-in to you. In a [default-order crash test with the 15-second retry](docs/Recovery22.md#what-if-windows-event-log-is-still-starting), recovery passed on the first reset and both startup programs survived one unlock, though Windows still reported an unlocked session during sign-in. The installer does not change the service order.
 
 ## How do I update the app?
 
@@ -69,7 +117,7 @@ The app compares the number before the dot. For example, it keeps working from `
 
 **What if the update uses ARSO?** Windows can still sign you in and lock the session. Your startup apps can run while the screen is locked. The [pause warning](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused) appears on the desktop after you unlock or sign in manually.
 
-**What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
+**What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session will not bring it back.
 
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 
@@ -118,6 +166,12 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 **We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
+In [two QEMU tests](docs/Recovery22.md#how-long-was-the-desktop-usable), Windows reported the session unlocked while the sign-in screen still had control of input at the surrounding checks. The readings were 287 ms apart in one test and 426 ms apart in the other. Neither interval tells us how long anyone could see or use the desktop.
+
+We [tested Windows alone in QEMU for v0.2.2](docs/RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash). After a completed restart, Windows signed in automatically and the first observation showed a locked session. When we reset the VM during a restart countdown or after cancelling it, Windows waited for a password. Neither startup program ran until we signed in.
+
+Most crash simulations use a hard reset. We also verified [automatic recovery after a keyboard-initiated Windows stop error (`0x000000E2`)](docs/RestartStudy.md#did-windows-record-a-stop-error), where fallback signed in, both startup programs ran behind the lock and one unlock returned to the same session, though Windows still reported an unlocked session during sign-in. Other stop errors and continuous locking remain unverified.
+
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
 **A long pause can leave input available before Windows locks.** In an earlier build, after a [95-second VM pause](docs/UpgradeTests.md#manual-recovery), the helper released input on resume. Windows confirmed the lock 4.11 seconds later. Explorer started after the lock.
@@ -141,7 +195,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 ## Can I use it on my PC?
 
-The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
+The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. Automated tests cover a local account on **Windows 11 Home 26300.10251 in QEMU**. The author uses v0.2.1 on a physical PC. Automated tests have not verified v0.2.2 on physical PCs or with Microsoft-linked accounts.
 
 - **Password.** If Windows rejects the saved password, sign in manually. Enter your current password in the app and choose **Enable every boot**.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.

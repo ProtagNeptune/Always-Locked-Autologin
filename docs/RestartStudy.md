@@ -1,6 +1,6 @@
 # Can Windows keep sign-in locked after an unexpected restart?
 
-We tested Windows 11 Home 26300.10251 with a local account in disposable QEMU guests. Windows waited for a password after a hard reset. An experimental version of the app handled two 95-second pauses but released input too early in a longer test. **The experiment does not change v0.1.0.**
+We tested Windows 11 Home 26300.10251 with a local account in disposable QEMU guests. Windows waited for a password after a hard reset. In a separate experiment, a test build handled two 95-second pauses but released input too early in a longer test.
 
 ## Windows alone
 
@@ -14,6 +14,54 @@ We enabled Automatic Restart Sign-On (ARSO) for the account and left machine pol
 Event 320 can refer to an earlier boot. The first sample on the planned restart also cannot tell us whether the session was locked continuously.
 
 Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) and [how to request it during shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). We found no documented way to request the same locked sign-in after an unprepared reset. A hard reset simulates an unexpected restart. A Windows stop error could behave differently.
+
+### Can a startup service observe native ARSO sign-in?
+
+**Not the initial transition.** On 2027-01-02 we tested a planned restart (`owneralways`) on a fresh Windows 11 Home 26300.10251 guest using a disposable diagnostic image (`arso117.img`, SHA-256 `264acfe6da996eebb9e948b020497ef6d25994320d923f88c882c4b692bf6175`) that adds a 5 ms Session-0 state poller to the observer service.
+
+Windows recorded LSA event 320 at 05:37:40 and booted at 05:37:47. Windows started `userinit.exe` at 05:37:59.309, **9.1 seconds before** the `Automatic` observer service began polling at 05:38:08.475. The app provider skipped sign-in (`Trial offer=0`). Across 2,138 polls over 45 seconds (maximum loop gap 379 ms, covering Explorer starting at 05:38:08.736), every poll reported active console session 1 locked (`state=0`). Both Run and Startup programs launched while locked and kept their process identities across one manual password unlock at 05:40:14. Because Windows ARSO signed the account in before the tested `Automatic` observer service started on that boot, that service could not observe whether `SessionFlags` briefly reported unlocked during ARSO sign-in.
+
+## Did Windows record a stop error?
+
+**We verified automatic recovery after a forced keyboard stop error (`0x000000E2`). Other stop errors and continuous locking remain unverified.** Microsoft explains that [Kernel-Power event 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) records a decimal stop code when Windows writes a bugcheck. A zero value leaves the cause open. Events 41 and 6008 alone only establish an unexpected shutdown.
+
+### Forced keyboard stop error (`0x000000E2`)
+
+On 2027-01-02 we tested a disposable Windows 11 Home 26300.10251 guest using the observer build with the [15-second Event Log retry](Recovery22.md#what-if-windows-event-log-is-still-starting) (`retry116.img`, SHA-256 `a9c5edbba7726dcb16f25c627a642937814ecf74f44056b29116187767210a17`) and the default service startup order. In the guest only, we enabled Microsoft's [keyboard-initiated crash](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/forcing-a-system-crash-from-the-keyboard) (`i8042prt\Parameters\CrashOnCtrlScroll = 1`), restarted once, ran `ownercrash` (**Enable every boot** with ARSO on) and sent `Right Ctrl + Scroll Lock` twice.
+
+Windows triggered stop code `0x000000E2` (`MANUALLY_INITIATED_CRASH`) and rebooted automatically into a new full boot (`Boot event=27 record=873 type=0`). Kernel-Power event 41 recorded decimal `BugcheckCode` `226` (`0x000000E2`), and LSA event 320 remained absent.
+
+- **Recovery passed with `--require-stop-code 0xE2`.** Both service checks passed on the first boot after the stop error. Fallback signed in automatically (`Trial submitted=1`, `Trial native_result_absent=1`), both Run and Startup programs launched while locked, and one manual password unlock returned to the same session, Explorer process and startup processes (`errors: []`, `unlock_lead_ms: {}`, `windows_stop_code: "0x000000E2"`).
+- **The strict lock check still failed.** The desktop observer sampled an unlocked session at 06:27:20.476 and a locked session at 06:27:20.522 (**46 ms** apart), with Winlogon on both sides of each query. The service sampled an unlocked session at 06:27:20.512 and a locked session at 06:27:20.588. At 06:27:36.473 the observer reported the `Default` input desktop while Windows still reported a locked session.
+
+This confirms that a keyboard-initiated kernel stop error did not trigger Windows ARSO and that fallback recovery worked on the tested guest. It does not establish continuous locking or cover hardware or driver stop errors.
+
+### Earlier NMI attempt
+
+In an earlier v0.2.2 observer guest with the app installed, QEMU accepted one diagnostic interrupt request (`inject-nmi`). The guest clock advanced and Windows remained on the desktop. There was no restart in the next 82 seconds. We then deliberately reset QEMU. Only the reset produced a second boot.
+
+* The observer found a new full boot, events 41 and 6008 and no LSA event 320. Event 41 reported `BugcheckCode` zero. The [replay check](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) found no confirmed Windows stop code.
+* The service reported error 1722 while Windows Event Log was starting. The app declined automatic sign-in. Windows waited for a password and Explorer started after one manual sign-in.
+
+This earlier run was a refusal and manual recovery. It did not test a lock during automatic sign-in. The diagnostic image had SHA-256 `f67ed368ea90f90ed897e656ddcce08ae77251c5d012a4a94255fbd7cae99af8`.
+
+## Can a restart countdown prepare ARSO for a crash?
+
+**Windows waited for a password after both resets.** On 2026-12-31 we ran the three v0.2.2 tests in the order shown, using one disposable guest disk throughout. We used the Windows setup described above. We signed in manually before each request and ran the [shutdown command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown) inside the guest. Timed restarts can close apps and discard unsaved work.
+
+| Test | What Windows did |
+| --- | --- |
+| Cancel a four-minute restart | Windows accepted `/g /t 240` and then `/a`. We checked the log 15 seconds after cancellation and reset QEMU. Windows waited for a password. |
+| Interrupt a four-minute restart | We reset QEMU about 34 seconds after Windows accepted `/g /t 240`, while the countdown was still running. Windows waited for a password. |
+| Let a planned restart finish | Windows accepted `/g /t 10`, recorded ARSO preparation during shutdown and signed in automatically on restart. Both test programs started while locked. |
+
+We checked the [LSA Operational log](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-#troubleshooting) before and during each countdown. We saw no events for ARSO preparation (320), cleanup (321) or preparation failure (322) at those checks.
+
+After each hard reset, Windows logged events 41 and 6008. We found no event 320 before either reset or on the next boot. The observer reported no signed-in user for more than two minutes. Neither test program ran during that time. Both started after we signed in manually.
+
+On the completed restart, Windows recorded event 320 after the countdown expired. The first sign-in notification already showed the session locked. Explorer started about two seconds later. The Run and Startup programs started about 25 and 30 seconds after sign-in. Both reported the unlock in the same session when we entered the password.
+
+A QEMU reset simulates an abrupt restart. We did not trigger a Windows stop error or cut power to a physical computer. These observations cannot establish a continuous lock before the first sample. They give us no reason to rely on a pending or cancelled restart for crash recovery.
 
 ## What happens if the VM stops during sign-in?
 

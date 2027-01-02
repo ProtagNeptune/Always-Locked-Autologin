@@ -57,7 +57,10 @@ def media(files):
     return image
 
 
-def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=False, test_media=True):
+def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=False, test_media=True,
+                observe_sign_in=False):
+    if observe_sign_in and not (owner_trial and test_media):
+        raise ValueError("The sign-in observer requires Windows trial media.")
     if owner_trial and (not manager or frozen_watch):
         raise ValueError("The owner trial needs a manager without fault injection.")
     if not test_media and not owner_trial:
@@ -84,12 +87,15 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
         cc.append("-DOWNER_TRIAL")
         run(*cc, NATIVE / "Entry.c", "-o", "Entry.exe", "-Wl,--entry,WinMainCRTStartup",
             *libs, "-lwtsapi32")
+    if observe_sign_in:
+        cc.append("-DLAB_OBSERVE_SIGN_IN")
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
         *libs, "-lwtsapi32", "-ldwmapi")
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
         "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32", "-lshell32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
-    profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs", MANAGED / "RestartSignOn.cs"]
+    profile = (["/define:OWNER_TRIAL", MANAGED / "OwnerTrial.cs", MANAGED / "RestartSignOn.cs",
+                MANAGED / "LockPolicy.cs"]
                if owner_trial else [])
     components = ["Watch", "Notice" if owner_trial else "Entry"]
     if test_media:
@@ -104,6 +110,8 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
                  MANAGED / "Recovery.cs", *profile] if name == "Watch" else []
         if name == "Gauge":
             extra = ["/platform:x64", "/r:System.Management.dll", MANAGED / "Recovery.cs", GUEST / "Exercises.cs"]
+        if observe_sign_in and name in ("Watch", "Gauge"):
+            extra.extend(["/define:LAB_OBSERVE_SIGN_IN", GUEST / "BootHistory.cs"])
         if name == "Entry":
             extra = ["/r:System.Windows.Forms.dll"]
         if name == "Notice":
@@ -147,10 +155,12 @@ def package_lab(work):
     return media(files)
 
 
-def build(zig, output, manager, *, owner_trial, frozen_watch):
+def build(zig, output, manager, *, owner_trial, frozen_watch, observe_sign_in=False):
     # Keep the shortcut target intact until the compiler and any requested
     # media export succeed. Stage on the same volume for a single rename.
-    publish = owner_trial and manager is None
+    if observe_sign_in and (not owner_trial or not output or manager or frozen_watch):
+        raise ValueError("The observer is available only in a dedicated Windows trial image.")
+    publish = owner_trial and manager is None and not observe_sign_in
     if publish:
         manager = REPO / "artifacts" / "windows" / "Always Locked Autologin.exe"
         if manager.resolve() != manager:
@@ -159,9 +169,9 @@ def build(zig, output, manager, *, owner_trial, frozen_watch):
     parent = manager.parent if publish else (output or manager).parent
     with tempfile.TemporaryDirectory(dir=parent, prefix="lab-build-") as folder:
         work = Path(folder)
-        disk = compile_lab(zig, work, bool(manager) or frozen_watch,
+        disk = compile_lab(zig, work, bool(manager) or frozen_watch or observe_sign_in,
                            frozen_watch=frozen_watch, owner_trial=owner_trial,
-                           test_media=bool(output))
+                           test_media=bool(output), observe_sign_in=observe_sign_in)
         if output:
             with output.open("xb") as stream:
                 stream.write(disk)
@@ -182,7 +192,12 @@ def main():
                         help="Build the Windows manager in artifacts/windows unless --manager selects a separate copy.")
     parser.add_argument("--frozen-watch", action="store_true",
                         help="Fault injection media only. Freeze the service at the first health check.")
+    parser.add_argument("--observe-sign-in", action="store_true",
+                        help="QEMU only. With --owner-trial and --output, include a desktop observer in the image. "
+                             "Never export a standalone EXE or update the shortcut target.")
     args = parser.parse_args()
+    if args.observe_sign_in and (not args.owner_trial or not args.output or args.manager):
+        parser.error("--observe-sign-in requires --owner-trial and --output without --manager")
     if args.owner_trial and args.frozen_watch:
         parser.error("--owner-trial cannot inject a fault")
     if not args.output and not args.owner_trial:
@@ -208,7 +223,8 @@ def main():
     if not kernel.SetProcessAffinityMask(process, ctypes.c_size_t(cpu)):
         raise ctypes.WinError()
     manager = build(args.zig.resolve(), output, manager,
-                    owner_trial=args.owner_trial, frozen_watch=args.frozen_watch)
+                    owner_trial=args.owner_trial, frozen_watch=args.frozen_watch,
+                    observe_sign_in=args.observe_sign_in)
     if manager:
         print(f"Created the manager at {manager}")
     if output:

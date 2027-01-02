@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 internal sealed class Manager : Form
 {
-    internal const string VersionNumber = "0.2.1";
+    internal const string VersionNumber = "0.2.2";
 
     readonly Color ink = Color.FromArgb(25, 39, 61);
     readonly Color blue = Color.FromArgb(12, 87, 181);
@@ -293,6 +293,7 @@ internal sealed class Manager : Form
         state.ForeColor = ink;
         UpdateMode policy = UpdateMode.PauseAny;
         bool active = false;
+        bool canDisable = false;
         try
         {
             var user = OwnerTrial.Current();
@@ -360,9 +361,11 @@ internal sealed class Manager : Form
                     state.Text = "Automatic sign-in paused";
                     state.ForeColor = warning;
                     help.Text = GuestSetup.Marked("rejected") ? "Windows rejected the saved password. Enter the current password to enable sign-in again." :
+                        GuestSetup.Marked("paused") && decision == Decision.Allow ?
+                        "Check your Windows lock settings. Enter your password to resume, or choose Disable to remove the saved password." :
                         "Check Windows compatibility. Enter your password to resume on this version, or choose Disable to remove the saved password.";
                 }
-                disable.Visible = armed || saved || paused;
+                disable.Visible = canDisable = armed || saved || paused;
                 keepPassword = active;
             }
             else
@@ -375,6 +378,17 @@ internal sealed class Manager : Form
                 help.Text = logging
                     ? "Setup turns on Windows restart sign-in (ARSO). The app saves your encrypted password for one boot or keeps it until you uninstall."
                     : "Setup enables restart sign-in (ARSO) and the LSA event log. It saves your encrypted password.";
+            }
+            // Leave removal and, for an active installation, Disable available.
+            // Opening the manager never changes an existing installation.
+            try { LockPolicy.RequireLockAllowed(user.Sid); }
+            catch (Exception e)
+            {
+                state.ForeColor = warning;
+                state.Text = "Check Windows lock settings";
+                help.Text = e.Message + (canDisable ? " Choose Disable before restarting." :
+                                         installed ? " You can still uninstall the app." : " Setup cannot continue.");
+                return;
             }
             accounts.Items.Add(user);
             accounts.SelectedIndex = 0;

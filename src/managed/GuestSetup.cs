@@ -608,6 +608,7 @@ internal static class GuestSetup
         bool fresh = !Installed();
 #if OWNER_TRIAL
         OwnerTrial.RequireTarget(account, !fresh);
+        LockPolicy.RequireLockAllowed(account.Sid);
         if (fresh) CheckConflicts(account);
         else if (!UsesProgramData()) CheckDataPathFree();
         else LabVault.CheckFolder(LabVault.Folder);
@@ -616,6 +617,7 @@ internal static class GuestSetup
             Require(!fresh && !once && CanKeepPassword(), "Enter the Windows password to enable automatic sign-in.");
         else Verify(account, password);
         OwnerTrial.RequireTarget(account, !fresh);
+        LockPolicy.RequireLockAllowed(account.Sid);
         bool enableArso = fresh || SignInMode() < 0;
 #else
         Verify(account, password);
@@ -691,6 +693,8 @@ internal static class GuestSetup
             }
 #if OWNER_TRIAL
             PersistService();
+            // A change during installation must follow the rollback path.
+            LockPolicy.RequireLockAllowed(account.Sid);
 #endif
             File.Delete(Root + "rejected");
             Mark("armed");

@@ -1,4 +1,68 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+using System;
+using System.Threading;
+
+// Only the watchdog loop issues replies. Session callbacks can invalidate
+// a reading while the loop is querying Windows. Never persist an approval.
+internal sealed class ConsoleChecks
+{
+    // Bound the extra polling if the provider disappears after the first reply.
+    const long ApprovalLifetimeMs = 15000;
+    long revision, firstRevision, started;
+    string expected;
+    int firstSession;
+
+    internal long Revision { get { return Interlocked.Read(ref revision); } }
+    internal void Invalidate() { Interlocked.Increment(ref revision); }
+    internal void Reset() { expected = null; }
+
+    internal bool Pending(long now)
+    {
+        if (expected == null) return false;
+        if (firstRevision == Revision && now >= started && now - started < ApprovalLifetimeMs)
+            return true;
+        Reset();
+        return false;
+    }
+
+    static bool VacantAndLocked(int session, string user, int connection, int flags, int console)
+    {
+        return session > 0 && session == console && user == "empty" &&
+               connection == LabSession.Connected && flags == 0;
+    }
+
+    internal void Observe(int session, string user, int connection, int flags, int console)
+    {
+        if (session != firstSession || !VacantAndLocked(session, user, connection, flags, console))
+            Reset();
+    }
+
+    internal string Reply(long before, string request, int session, string user, int connection,
+                          int flags, int console, long now)
+    {
+        // Consume the outstanding pair even on refusal. A new A replaces it.
+        string second = Pending(now) ? expected : null;
+        Reset();
+        Guid attempt;
+        if (request == null || request.Length != 39 ||
+            !Guid.TryParseExact(request.Substring(1), "B", out attempt) || attempt == Guid.Empty ||
+            !VacantAndLocked(session, user, connection, flags, console) || before != Revision)
+            return "!" + request;
+
+        if (request[0] == 'A')
+        {
+            expected = "B" + request.Substring(1);
+            firstSession = session;
+            firstRevision = before;
+            started = now;
+        }
+        else if (request != second || session != firstSession || before != firstRevision)
+            return "!" + request;
+
+        return request + ":P:" + session.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+}
+
 // One instance per automatic sign-in. Only the watchdog loop advances it.
 // The return value of an asynchronous request is never proof of a lock.
 internal sealed class SessionRecovery

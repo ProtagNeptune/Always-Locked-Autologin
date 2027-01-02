@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.Diagnostics.Eventing.Reader;
+using System.Runtime.Serialization;
 using Microsoft.Win32;
 
 internal enum UpdateMode { PauseAny, PauseBuild, Continue, Uninstall }
@@ -11,6 +12,63 @@ internal static class Compatibility
 {
     const string Windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     const string Lab = @"SOFTWARE\HomeRecoveryLab";
+
+    // .NET Framework exposes no public Win32 error code on EventLogException.
+    // Read only the numeric code from its serialization metadata.
+    internal static int EventLogErrorCode(EventLogException error)
+    {
+        if (error == null) return 0;
+        try
+        {
+            var info = new SerializationInfo(typeof(EventLogException), new FormatterConverter());
+            error.GetObjectData(info, new StreamingContext(StreamingContextStates.Other));
+            var fields = info.GetEnumerator();
+            while (fields.MoveNext())
+                if (fields.Name == "errorCode" && fields.Value is int)
+                {
+                    int code = (int)fields.Value;
+                    return code > 0 && code <= UInt16.MaxValue ? code : 0;
+                }
+        }
+        catch (Exception) { }
+        return 0;
+    }
+
+    // Retry only transient RPC startup errors while Windows Event Log finishes
+    // starting. Never retry access errors, missing records or occupied consoles.
+    internal static bool IsTransientEventLogError(Exception error)
+    {
+        int code = EventLogErrorCode(error as EventLogException);
+        return code == 1722 || code == 1753;
+    }
+
+    internal static void RetryBootHistory(Action step, Func<bool> occupied, Func<long> nowMs,
+                                          Action<int> sleep, long timeoutMs = 15000, int intervalMs = 250)
+    {
+        long start = nowMs();
+        while (true)
+        {
+            try
+            {
+                step();
+                return;
+            }
+            catch (Exception error)
+            {
+                if (!IsTransientEventLogError(error)) throw;
+                if (occupied != null && occupied()) throw;
+                long elapsed = nowMs() - start;
+                if (elapsed < 0 || elapsed >= timeoutMs) throw;
+                long remaining = timeoutMs - elapsed;
+                int delay = (int)(remaining < intervalMs ? remaining : intervalMs);
+                if (delay <= 0) throw;
+                sleep(delay);
+                if (occupied != null && occupied()) throw;
+                elapsed = nowMs() - start;
+                if (elapsed < 0 || elapsed > timeoutMs) throw;
+            }
+        }
+    }
 
     static EventLogReader BootEvents()
     {
@@ -25,7 +83,11 @@ internal static class Compatibility
         using (var latest = reader.ReadEvent())
         {
             if (latest == null || !latest.RecordId.HasValue)
+#if LAB_OBSERVE_SIGN_IN
+                throw new BootHistory.MissingRecord(latest != null);
+#else
                 throw new InvalidOperationException("Cannot verify the latest Windows boot.");
+#endif
             return latest.RecordId.Value;
         }
     }

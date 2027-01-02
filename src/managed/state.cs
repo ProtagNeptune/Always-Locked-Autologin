@@ -26,27 +26,36 @@ public static class LabSession
 
     // Sample both fields together. A disconnected session can still report
     // unlocked for several seconds after the console has moved elsewhere.
-    public const int Active = 0, Disconnected = 4;
+    public const int Active = 0, Connected = 1, Disconnected = 4;
 
-    public static int State(int sid, out int connection)
+    public static int State(int sid, out int connection, bool requireVacant = false)
     {
         connection = -1;
         IntPtr p;
         int len;
         if (sid <= 0 || !WTSQuerySessionInformation(IntPtr.Zero, sid, 25, out p, out len))
             return -1;
-        try
-        {
-            // WTSINFOEXW level 1, aligned union at offset 8.
-            if (len < 20 || Marshal.ReadInt32(p) != 1 || Marshal.ReadInt32(p, 8) != sid)
-                return -2;
-            connection = Marshal.ReadInt32(p, 12);
-            return Marshal.ReadInt32(p, 16);
-        }
-        finally
-        {
-            WTSFreeMemory(p);
-        }
+        try { return ReadState(p, len, sid, out connection, requireVacant); }
+        finally { if (p != IntPtr.Zero) WTSFreeMemory(p); }
+    }
+
+    internal static int ReadState(IntPtr data, int bytes, int session, out int connection,
+                                  bool requireVacant = false)
+    {
+        connection = -1;
+        // WTSINFOEXW level 1, aligned union at offset 8.
+        if (data == IntPtr.Zero || bytes < 20 || Marshal.ReadInt32(data) != 1 ||
+            Marshal.ReadInt32(data, 8) != session)
+            return -2;
+        // The separate WTSUserName lookup can predate a change of user.
+        // Require an empty name in the same record as the lock and connection
+        // flags for approval only. Recovery must still see occupied sessions.
+        const int userOffset = 20 + 33 * 2; // WinStationName[32 + 1] WCHARs
+        const int userEnd = userOffset + 21 * 2; // UserName[20 + 1] WCHARs
+        if (requireVacant && (bytes < userEnd || Marshal.ReadInt16(data, userOffset) != 0))
+            return -2;
+        connection = Marshal.ReadInt32(data, 12);
+        return Marshal.ReadInt32(data, 16);
     }
 
     [DllImport("kernel32.dll")]
@@ -57,20 +66,32 @@ public static class LabSession
         return WTSGetActiveConsoleSessionId();
     }
 
+    // WTSUserName is a UTF-16 string. Missing data is not evidence that
+    // the console is vacant. Accept exactly one terminator for that case.
+    internal static string ReadName(IntPtr data, int bytes)
+    {
+        if (data == IntPtr.Zero || bytes < 2 || (bytes & 1) != 0 ||
+            Marshal.ReadInt16(data, bytes - 2) != 0)
+            return null;
+        string name = Marshal.PtrToStringUni(data, bytes / 2 - 1);
+        return name.IndexOf('\0') < 0 ? name : null;
+    }
+
     public static string ConsoleUser(int id)
     {
         IntPtr p;
         int n;
-        if (id < 0 || !WTSQuerySessionInformation(IntPtr.Zero, id, 5, out p, out n))
+        if (id <= 0 || !WTSQuerySessionInformation(IntPtr.Zero, id, 5, out p, out n))
             return "unknown";
         try
         {
-            if (n <= 2)
-                return "empty";
+            string name = ReadName(p, n);
+            if (name == null) return "unknown";
+            if (name.Length == 0) return "empty";
             // Compare identifiers even after a rename. Keep the existing
             // role label in serial logs without recording the real name.
             if (!File.Exists(Bench.Root + "TestSid")) return "other";
-            var user = new NTAccount(Environment.MachineName, Marshal.PtrToStringUni(p));
+            var user = new NTAccount(Environment.MachineName, name);
             string target = File.ReadAllText(Bench.Root + "TestSid", System.Text.Encoding.Unicode);
             return user.Translate(typeof(SecurityIdentifier)).Value == target ? "LabSeat" : "other";
         }
@@ -84,7 +105,7 @@ public static class LabSession
         }
         finally
         {
-            WTSFreeMemory(p);
+            if (p != IntPtr.Zero) WTSFreeMemory(p);
         }
     }
 }

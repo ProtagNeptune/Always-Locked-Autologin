@@ -14,6 +14,23 @@ Build the [Windows manager and matching test drive](../../docs/WindowsTrial.md#b
 4. **Safe Mode.** Boot the second overlay, unlock and run `trial.ps1 ownersafe`. It removes a helper and the main account identifier, then requests one Safe Mode boot. Detach the drive. In Safe Mode, sign in with the administrator password and open the saved `Manager.exe` on the guest system drive. Check that only **Uninstall** is offered. Confirm removal and shut down. Reattach the test drive and start Windows normally. Sign in and run `trial.ps1 ownerverify` to compare with the saved settings.
 5. Discard the writable test disks and their firmware copies. The disk saved after setup contains an encrypted disposable password.
 
+### Account lock policy
+
+Run `trial.ps1 ownerlockcheck` on a fresh copy from `ownerprep`. Leave the account's **Remove Lock Computer** policy unconfigured. The fixture temporarily writes a zero of the wrong registry type after the manager opens. It checks that **Test on next boot** refuses the change before password verification and leaves the original settings intact.
+
+After the fixture restores the account setting and reports that the controls are ready, enter the disposable password and choose **Enable every boot**. The fixture repeats the conflict and waits up to 15 seconds for the service to pause fallback before pressing **Save changes**. The saved file and the Windows restart sign-in preference must remain in place.
+
+The fixture checks that saving with a blank password fails. It removes the conflict for 1.8 seconds and checks that fallback stays paused. It restores the conflict, checks **Disable** and **Uninstall**, then restores the account setting. This test never sets the restriction to one. It does not reboot the paused installation.
+
+#### Unexpected reset after a policy pause
+
+1. Use a fresh copy from `ownerprep` with `--observe-sign-in` media. Run `trial.ps1 ownerlockreset`. Follow the same setup steps as for `ownerlockcheck`.
+2. The fixture removes the invalid setting and leaves fallback paused. After `PASS ownerlockreset ready`, send one QEMU system reset within 120 seconds. Keep the same disk.
+3. Before entering a password, save a copy of the serial log. Check for a fresh unexpected restart, unchanged Windows restart sign-in history, `Gauge paused=1 armed=0` and repeated vacant console readings. Check the password prompt. A submission, signed-in session or startup program before manual entry fails the test.
+4. Sign in manually once. Verify the pause notice and wait for both Run and Startup programs in that session. Run `trial.ps1 ownerlockrecover` to check the manager, disable the app and restore the baseline. Discard the writable disk and firmware after shutdown.
+
+This tests the decision to skip fallback. A manual sign-in cannot demonstrate protected automatic recovery.
+
 ### Upgrade an existing every-boot installation
 
 For a prepared restart, use a fresh overlay from `ownerprep`. Run `trial.ps1 ownerarsopause`, enter the disposable guest password and choose **Enable every boot**. The fixture selects **Pause on major build changes**, changes only the saved build number and requests a restart with `shutdown /g`.

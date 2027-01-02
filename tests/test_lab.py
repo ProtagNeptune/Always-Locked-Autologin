@@ -14,7 +14,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lab import build, compile_lab, media, package_lab, package_manager
 from verify_boots import (analyse, analyse_arso, analyse_every_boot, analyse_fallback,
-                          analyse_log, analyse_trial, main, provider_attempt, sessions)
+                          analyse_log, analyse_trial, fresh_reset, main, provider_attempt, sessions)
+
+
+RESET_EVENTS = """Boot event=27 record=18 when=2026-01-01T12:00:00 type=0
+Boot event=41 record=88 when=2026-01-01T12:00:02
+Boot event=6008 record=73 when=2026-01-01T12:00:09
+"""
 
 
 TRACE = """12:00:00.000 Gauge ready
@@ -45,6 +51,95 @@ RECURRING = TRACE.replace("12:00:00.010", """12:00:00.002 Trial watch_ok=1 pid=4
 
 
 class BootTests(unittest.TestCase):
+    def test_deferred_input_reports_keep_original_times_and_require_the_whole_batch(self):
+        header = "12:00:00.001 Gauge input_trace=deferred\n"
+        held = "12:00:00.010 Input held=1 pid=402\n"
+        lock = "12:00:02.198 Input locked=1 pid=402\n"
+        footer = "12:00:03.510 Input flushed=4 pid=402\n"
+        batch = (held + "12:00:01.000 Input WTS=5 pid=402\n"
+                 "12:00:02.190 Input WTS=7 pid=402\n" + lock + footer)
+        trace = RECURRING.replace(held, header).replace(lock, batch)
+
+        def verify(text):
+            return provider_attempt(next(sessions(text)), owner=True, recurring=True)
+
+        self.assertTrue(verify(trace)["pass"])
+        for damaged in (trace.replace(footer, ""), trace.replace("flushed=4", "overflow=4"),
+                        trace.replace("flushed=4", "flushed=5"), trace.replace(footer, footer * 2),
+                        trace.replace(header, header * 2), trace.replace("deferred", "unknown"),
+                        trace.replace("03.510 Input flushed", "02.198 Input flushed"),
+                        trace.replace("flushed=4 pid=402", "flushed=4 pid=999"),
+                        trace.replace("12:00:02.190 Input WTS=7 pid=402\n", ""),
+                        trace.replace(header, "12:00:00.001 Gauge observer enabled trace=deferred\n")
+                        .replace("12:00:01.000 Input WTS=5 pid=402\n", "")
+                        .replace("12:00:02.190 Input WTS=7 pid=402\n", "")
+                        .replace(footer, "")):
+            with self.subTest(damaged=damaged):
+                self.assertIn("input trace", " ".join(verify(damaged)["errors"]))
+
+    def test_reset_can_reuse_all_record_numbers(self):
+        previous = RESET_EVENTS.replace("12:00", "11:59")
+        self.assertTrue(fresh_reset(previous, RESET_EVENTS))
+        self.assertTrue(fresh_reset("QA Boot event=41 absent\n", RESET_EVENTS))
+        future = "Boot event=27 record=4 when=2026-01-01T12:01:00 type=0\nBoot event=41 absent\n"
+        self.assertFalse(fresh_reset(future, RESET_EVENTS))
+        self.assertFalse(fresh_reset(RESET_EVENTS, previous))
+        self.assertFalse(fresh_reset(RESET_EVENTS, RESET_EVENTS.replace("record=88", "record=89")))
+        for bad in ("", "QA Boot event=41 failed", "QA Boot event=41 record=42",
+                    "QA Boot event=41 absent\n" + previous):
+            with self.subTest(bad=bad):
+                self.assertFalse(fresh_reset(bad, RESET_EVENTS))
+        for old, new in (("12:00:00", "12:01:00"), ("12:00:02", "11:59:59"),
+                         ("12:00:09", "11:59:59"), ("12:00:02", "25:00:00"),
+                         ("type=0", "type=1"), ("record=88", "record=0"),
+                         ("event=6008", "missing"), ("event=27", "missing")):
+            with self.subTest(old=old, new=new):
+                self.assertFalse(fresh_reset(previous, RESET_EVENTS.replace(old, new)))
+        for event in RESET_EVENTS.splitlines():
+            self.assertFalse(fresh_reset(previous, RESET_EVENTS + event))
+
+    def test_earlier_lock_notification_cannot_prove_a_locked_sign_in(self):
+        logon = "12:00:01.000 Gauge WTS=5 sid=1 user=LabSeat state=0"
+        lock = "12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0\n"
+        missing = RECURRING.replace(lock, "").replace(logon[:-1] + "1", logon)
+        early = missing.replace(logon, lock.replace("12:00:02.201", "12:00:00.994") + logon)
+        reordered = missing.replace(logon, lock.replace("12:00:02.201", "12:00:01.012") + logon)
+        for log, reason in ((missing, "missing lock notification before unlock or logoff"),
+                            (early, "log lists lock (12:00:00.994) before sign-in (12:00:01.000)"),
+                            (reordered, "log lists lock (12:00:01.012) before sign-in (12:00:01.000)")):
+            report = provider_attempt(next(sessions(log)), owner=True, recurring=True)
+            self.assertFalse(report["pass"])
+            self.assertIn(reason, report["errors"])
+
+    def test_both_locked_console_approvals_must_match_the_actual_sign_in(self):
+        log = RECURRING.replace("Gauge ready", "Gauge ready\n12:00:00.001 Gauge observer enabled")
+        for stamp in ("12:00:00.002", "12:00:00.015"):
+            marker = stamp + " Trial watch_ok=1"
+            log = log.replace(marker, stamp + " Trial watch_locked_sid=1 pid=401\n" + marker)
+        self.assertTrue(provider_attempt(next(sessions(log)), owner=True, recurring=True)["pass"])
+        for change in ("", "watch_locked_sid=1 pid=402", "watch_locked_sid=2 pid=401"):
+            for stamp in ("12:00:00.002", "12:00:00.015"):
+                altered = log.replace(stamp + " Trial watch_locked_sid=1 pid=401", stamp + " Trial " + change)
+                report = provider_attempt(next(sessions(altered)), owner=True, recurring=True)
+                self.assertIn("missing or inconsistent locked console approvals", report["errors"])
+        missing = RECURRING.replace("Gauge ready", "Gauge ready\n12:00:00.001 Gauge observer enabled")
+        self.assertFalse(provider_attempt(next(sessions(missing)), owner=True, recurring=True)["pass"])
+
+    def test_failed_preflight_invalidates_an_otherwise_successful_sign_in(self):
+        events = next(sessions(RECURRING))
+        self.assertTrue(provider_attempt(events, owner=True, recurring=True)["pass"])
+        for failure in ("watch_unconfirmed=1", "watch_revoked=1", "input_unconfirmed=1",
+                        "helper_stopped=0", "helper_stopped=2", "helper_wait_error=6",
+                        "lock_helper_unavailable=0", "lock_helper_unavailable=4294967295",
+                        "console_unconfirmed=1", "request_unconfirmed=1", "handoff_unconfirmed=1",
+                        "approval_expired=1", "cancelled=1", "abandoned=1"):
+            with self.subTest(failure=failure):
+                # The provider can flush a pre-submission event after the lock report.
+                trace = RECURRING + f"12:00:00.018 Trial {failure} pid=401\n"
+                report = provider_attempt(next(sessions(trace)), owner=True, recurring=True)
+                self.assertFalse(report["pass"])
+                self.assertIn("provider cancelled or failed a pre-sign-in check", report["errors"])
+
     def test_adjacent_lock_and_locked_logon_in_same_millisecond(self):
         lock = "12:00:02.201 Gauge WTS=7 sid=1 user=LabSeat state=0"
         logon = "12:00:02.201 Gauge WTS=5 sid=1 user=LabSeat state=0"
@@ -57,6 +152,7 @@ class BootTests(unittest.TestCase):
             return provider_attempt(next(sessions(data)), owner=True, recurring=True)["pass"]
 
         self.assertTrue(passes(trace))
+        self.assertTrue(passes(trace.replace(logon, logon + " sample=12:00:02.200/12:00:02.201")))
         for other in (lock.replace(".201", ".200"), lock.replace("sid=1", "sid=2"),
                       lock.replace("LabSeat", "other"), lock.replace("state=0", "state=1"),
                       lock + "\n12:00:02.201 Gauge WTS=8 sid=1 user=LabSeat state=1"):
@@ -91,6 +187,11 @@ class BootTests(unittest.TestCase):
                                     require_windows_lock=required)["pass"]
 
         self.assertTrue(passes(trace))
+        for role in ("First", "Second"):
+            notice = f" {role} WTS=1 pid=404\n"
+            self.assertFalse(passes(trace + "12:00:00.019" + notice))
+            self.assertFalse(passes(trace + "12:00:00.020" + notice))
+            self.assertTrue(passes(trace + "12:00:00.021" + notice))
         self.assertFalse(passes(trace.replace("native_result_absent", "native_absent")))
         self.assertFalse(passes(trace.replace("Input release_begin", "Old release_begin")))
         removed = trace.replace("native_result_absent=1", "native_cleanup=0")
@@ -235,7 +336,8 @@ QA PASS owneralways ready
             if case is None:
                 log += "Boot event=41 absent\n"
             if case == "ownerpower":
-                log += "Boot event=41 record=112\n"
+                log += ("Boot event=41 record=112 when=2026-01-01T12:02:02\n"
+                        "Boot event=6008 record=103 when=2026-01-01T12:02:09\n")
             if case:
                 decision = 320 if number == 100 else 0
                 log += f"QA every decision={decision} boot={number} opt-out=1 armed\nQA PASS {case}\n"
@@ -342,7 +444,7 @@ QA PASS ownerremove
 """
         self.assertTrue(analyse_trial(owner, owner=True)["pass"])
         reset = (boot + "QA ARSO baseline=12 policy=[]\nQA Boot event=41 absent\nQA PASS ownerreset ready\n" +
-                 boot + owner.split(boot)[1] + "\nGauge LSA320 record=12 when=earlier\nBoot event=41 record=88\n")
+                 boot + owner.split(boot)[1] + "\nGauge LSA320 record=12 when=earlier\n" + RESET_EVENTS)
         self.assertTrue(analyse_fallback(boot + reset)["pass"])
         disabled = reset.replace("reset ready", "policy").replace("policy=[]", "policy=[1]")
         self.assertTrue(analyse_fallback(disabled)["pass"])
@@ -400,6 +502,7 @@ QA PASS ownerremove
             ("02.199 Input released", "02.197 Input released"),
             ("02.198 Input locked", "02.198 Input timeout=1 pid=402\n12:00:02.198 Input locked"),
             ("02.198 Input locked", "02.198 Input cancelled=1 pid=402\n12:00:02.198 Input locked"),
+            ("02.198 Input locked", "02.198 Input provider_exited=1 pid=402\n12:00:02.198 Input locked"),
             ("WTS=7 sid=1", "WTS=7 sid=2"),
             ("state=0 shell=False", "state=0 shell=True"),
             ("lock-confirmed", "lock-requested"),
@@ -480,6 +583,28 @@ QA PASS ownerremove
 
 
 class MediaTests(unittest.TestCase):
+    def test_observer_only_exports_a_guest_image(self):
+        with tempfile.TemporaryDirectory() as folder, patch("build_lab.compile_lab") as compiler:
+            base = Path(folder).resolve()
+            image = base / "observe.img"
+            target = base / "artifacts/windows/Always Locked Autologin.exe"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"working")
+            with patch("build_lab.REPO", base):
+                for output, manager, owner, frozen in (
+                        (None, None, True, False), (image, base / "guest.exe", True, False),
+                        (image, None, False, False), (image, None, True, True)):
+                    with self.assertRaises(ValueError):
+                        build(None, output, manager, owner_trial=owner, frozen_watch=frozen, observe_sign_in=True)
+                compiler.assert_not_called()
+                compiler.return_value = b"media"
+                self.assertIsNone(build(None, image, None, owner_trial=True, frozen_watch=False,
+                                        observe_sign_in=True))
+                self.assertTrue(compiler.call_args.kwargs["observe_sign_in"])
+                self.assertEqual(image.read_bytes(), b"media")
+                self.assertEqual(target.read_bytes(), b"working")
+                self.assertFalse((base / "guest.exe").exists())
+
     def test_windows_rebuild_keeps_one_shortcut_target(self):
         with tempfile.TemporaryDirectory() as folder, patch("build_lab.compile_lab") as compiler:
             root = Path(folder).resolve()
@@ -534,14 +659,16 @@ class MediaTests(unittest.TestCase):
 
     def test_windows_profile_cannot_include_fault_injection(self):
         for options in (dict(owner_trial=True),
+                        dict(manager=True, observe_sign_in=True),
+                        dict(manager=True, owner_trial=True, test_media=False, observe_sign_in=True),
                         dict(manager=True, owner_trial=True, frozen_watch=True),
                         dict(manager=True, test_media=False)):
             with self.assertRaises(ValueError):
                 compile_lab(None, None, **options)
 
-    def test_standalone_build_excludes_lab_components(self):
+    def owner_commands(self, **options):
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", WINDIR=folder), \
-                patch("build_lab.subprocess") as compiler:
+                patch("build_lab.subprocess") as compiler, patch("build_lab.package_manager") as package:
             path = Path(folder)
             (path / "lib/libc").mkdir(parents=True)
             zig = path / "zig.exe"
@@ -549,12 +676,38 @@ class MediaTests(unittest.TestCase):
             csc = path / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
             csc.parent.mkdir(parents=True)
             csc.touch()
-            self.assertIsNone(compile_lab(zig, path, manager=True, owner_trial=True, test_media=False))
+            result = compile_lab(zig, path, manager=True, owner_trial=True, **options)
+            if options.get("test_media", True):
+                package.assert_called_once_with(path)
+                self.assertIs(result, package.return_value)
+            else:
+                package.assert_not_called()
+                self.assertIsNone(result)
             commands = [list(map(str, call.args[0])) for call in compiler.run.call_args_list]
+        return zig, commands
+
+    def test_observer_build_only_instruments_expected_guest_components(self):
+        for enabled in (False, True):
+            _, commands = self.owner_commands(observe_sign_in=enabled)
+            native = [Path(arg).name for command in commands if "-DLAB_OBSERVE_SIGN_IN" in command
+                      for arg in command if arg.endswith(".c")]
+            managed = [arg for command in commands if "/define:LAB_OBSERVE_SIGN_IN" in command
+                       for arg in command if arg.startswith("/out:")]
+            self.assertCountEqual(native, ["Helper.c", "LabView.c"] if enabled else [])
+            self.assertCountEqual(managed, ["/out:Watch.exe", "/out:Gauge.exe"] if enabled else [])
+            history = [arg for command in commands if any(Path(p).name == "BootHistory.cs" for p in command)
+                       for arg in command if arg.startswith("/out:")]
+            self.assertCountEqual(history, managed)
+
+    def test_standalone_build_excludes_lab_components(self):
+        zig, commands = self.owner_commands(test_media=False)
         self.assertTrue(any("Entry.c" in [Path(arg).name for arg in command] and
                             "Entry.exe" in command for command in commands))
         self.assertTrue(any("/out:Notice.exe" in command for command in commands))
         for command in commands:
+            self.assertNotIn("-DLAB_OBSERVE_SIGN_IN", command)
+            self.assertNotIn("/define:LAB_OBSERVE_SIGN_IN", command)
+            self.assertNotIn("BootHistory.cs", [Path(arg).name for arg in command])
             self.assertIn("-DOWNER_TRIAL" if command[0] == str(zig) else "/define:OWNER_TRIAL", command)
             self.assertFalse(any(Path(arg).name in ("Gauge.cs", "check.cs", "Exercises.cs", "trial.ps1")
                                  for arg in command))

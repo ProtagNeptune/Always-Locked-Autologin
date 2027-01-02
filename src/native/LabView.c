@@ -25,6 +25,7 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE i, DWORD reason, LPVOID unused)
 #include "shared.h"
 #include "Scope.h"
 #include "WindowsLock.h"
+#include "Approval.h"
 #include <wincrypt.h>
 typedef ICredentialProviderCredential2 Tile;
 typedef ICredentialProvider View;
@@ -202,59 +203,98 @@ static BOOL guest(void)
     return ok && kind == SidTypeUser && !lstrcmpiW(localDomain, domain);
 }
 
-// A volatile "ready" key can outlive a terminated service. Check the
-// service process as well, including immediately before submission.
-static BOOL watchRunning(void)
+// A volatile readiness key can outlive the service that wrote it.
+static DWORD readyWatchPid(void)
 {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     if (!scm)
-        return FALSE;
+        return 0;
     SC_HANDLE service = OpenServiceW(scm, L"BenchWatch", SERVICE_QUERY_STATUS);
     CloseServiceHandle(scm);
     if (!service)
-        return FALSE;
+        return 0;
     SERVICE_STATUS_PROCESS status;
     DWORD bytes;
     BOOL ok = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (LPBYTE)&status, sizeof(status), &bytes);
     CloseServiceHandle(service);
     DWORD pid = 0, size = sizeof(pid);
-    return ok && status.dwCurrentState == SERVICE_RUNNING && status.dwProcessId != 0 &&
-           !RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Process",
-                         RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, NULL, &pid, &size) &&
-           pid == status.dwProcessId;
+    if (!ok || status.dwCurrentState != SERVICE_RUNNING || !status.dwProcessId ||
+        RegGetValueW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", L"Process",
+                     RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, NULL, &pid, &size) ||
+        pid != status.dwProcessId)
+        return 0;
+    return pid;
 }
 
-static BOOL checkWatch(DWORD timeout)
+typedef struct
 {
-    GUID token;
-    WCHAR request[40], reply[41];
+    DWORD pid;
+    HANDLE process;
+} WatchInstance;
+
+// Keep the original process object through both replies and the final handoff.
+// The SCM can still report Running after exit, or a new process can be ready.
+static BOOL sameWatch(const WatchInstance *watch)
+{
+    if (watch->process && readyWatchPid() == watch->pid &&
+        WaitForSingleObject(watch->process, 0) == WAIT_TIMEOUT)
+        return TRUE;
+    record("Trial", "watch_unconfirmed", 1);
+    return FALSE;
+}
+
+static BOOL checkWatch(const WatchInstance *watch, const GUID *attempt, WCHAR phase, DWORD timeout,
+                       ULONGLONG *approvedStart)
+{
+    WCHAR request[40], expected[56], reply[56];
+    request[0] = phase;
+    DWORD session;
     HKEY key;
-    if (!watchRunning() || FAILED(CoCreateGuid(&token)) || !StringFromGUID2(&token, request, 40) ||
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
+        session != WTSGetActiveConsoleSessionId() || !sameWatch(watch) ||
+        !StringFromGUID2(attempt, request + 1, ARRAYSIZE(request) - 1) ||
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, TRIAL_ROOT L"service.ok", 0,
                       KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
         return FALSE;
+    // Both phases belong to one attempt. An older service can approve
+    // two independent snapshots, so its reply must never count here.
+    int chars = wsprintfW(expected, L"%s:P:%u", request, session);
+    int prefix = lstrlenW(request);
     BOOL ok = FALSE;
-    DWORD start = GetTickCount();
+    ULONGLONG start = GetTickCount64();
     if (!RegSetValueExW(key, L"Request", 0, REG_SZ, (const BYTE *)request,
                         (lstrlenW(request) + 1) * sizeof(WCHAR)))
     {
-        while (GetTickCount() - start < timeout)
+        while (withinCheckWindow(start, GetTickCount64(), timeout))
         {
             DWORD size = sizeof(reply);
             if (!RegGetValueW(key, NULL, L"Reply", RRF_RT_REG_SZ, NULL, reply, &size))
             {
-                if (!lstrcmpW(request, reply))
+                if (size == (chars + 1) * sizeof(WCHAR) &&
+                    CompareStringOrdinal(expected, chars + 1, reply, chars + 1, FALSE) == CSTR_EQUAL)
                 {
-                    ok = watchRunning();
+                    ok = sameWatch(watch) && session == WTSGetActiveConsoleSessionId();
                     break;
                 }
-                if (*reply == L'!' && !lstrcmpW(request, reply + 1))
+                // A stale reply belongs to a different challenge. A bare
+                // echo or wrong session for this one is a final refusal.
+                if ((size >= prefix * sizeof(WCHAR) &&
+                     CompareStringOrdinal(request, prefix, reply, prefix, FALSE) == CSTR_EQUAL) ||
+                    (*reply == L'!' && !lstrcmpW(request, reply + 1)))
                     break;
             }
             Sleep(20);
         }
     }
     RegCloseKey(key);
+    // The registry read and the service identity check can themselves stall.
+    ok = ok && withinCheckWindow(start, GetTickCount64(), timeout);
+    if (ok && approvedStart)
+        *approvedStart = start;
+#ifdef LAB_OBSERVE_SIGN_IN
+    if (ok)
+        record("Trial", "watch_locked_sid", session);
+#endif
     record("Trial", "watch_ok", ok);
     return ok;
 }
@@ -478,8 +518,76 @@ static void finishInputAttempt(BOOL cancelled)
     CloseHandle(event);
 }
 
-static DWORD inputHelper;
-static BOOL startHelpers(void)
+static const struct { WCHAR role; LPCWSTR ready; } helpers[] = {
+    {L'1', L"a.ok"}, {L'2', L"b.ok"},
+#if !defined(OWNER_TRIAL) || defined(LAB_OBSERVE_SIGN_IN)
+    {L'3', L"c.ok"}, // Desktop observer in the diagnostic build only.
+#endif
+    {L'4', L"input.ok"}
+};
+
+typedef struct
+{
+    WatchInstance watch;
+    ULONGLONG finalCheckStart;
+    HANDLE watchRevoked;
+    HANDLE processes[ARRAYSIZE(helpers)];
+    HANDLE inputReady;
+    HANDLE lockStopping;
+    DWORD inputPid;
+    BOOL handoffFailed;
+    BOOL watchRevokedFlag;
+    LONG markerError;
+} HelperAttempt;
+
+static void closeHelperHandles(HelperAttempt *attempt)
+{
+    if (attempt->watch.process)
+        CloseHandle(attempt->watch.process);
+    if (attempt->watchRevoked)
+        CloseHandle(attempt->watchRevoked);
+    if (attempt->inputReady)
+        CloseHandle(attempt->inputReady);
+    if (attempt->lockStopping)
+        CloseHandle(attempt->lockStopping);
+    for (DWORD i = 0; i < ARRAYSIZE(attempt->processes); i++)
+        if (attempt->processes[i])
+            CloseHandle(attempt->processes[i]);
+}
+
+// Readiness markers can outlive their writers. Check the original process
+// objects, not a PID that Windows might have reassigned. Never wait for exit.
+static BOOL helpersRunning(const HelperAttempt *attempt)
+{
+    // A lock helper can still be flushing diagnostics after its loop ends.
+    // Either helper can withdraw, and neither can restore readiness.
+    DWORD state = WaitForSingleObject(attempt->lockStopping, 0);
+    if (state != WAIT_TIMEOUT)
+    {
+        record("Trial", "lock_helper_unavailable", state);
+        return FALSE;
+    }
+    DWORD result = WaitForMultipleObjects(ARRAYSIZE(attempt->processes), attempt->processes, FALSE, 0);
+    if (result == WAIT_TIMEOUT)
+        return TRUE;
+    if (result == WAIT_FAILED)
+        record("Trial", "helper_wait_error", GetLastError());
+    else
+        record("Trial", "helper_stopped", result - WAIT_OBJECT_0);
+    return FALSE;
+}
+
+// A signal describes the helper's intent only. Windows can independently
+// restore input, and the helper can withdraw readiness after the check.
+static BOOL inputReady(const HelperAttempt *attempt)
+{
+    if (WaitForSingleObject(attempt->inputReady, 0) == WAIT_OBJECT_0)
+        return TRUE;
+    record("Trial", "input_unconfirmed", 1);
+    return FALSE;
+}
+
+static BOOL startHelpers(HelperAttempt *attempt)
 {
     HANDLE event = CreateEventW(NULL, TRUE, FALSE, INPUT_CANCEL_EVENT);
     if (!event)
@@ -491,19 +599,21 @@ static BOOL startHelpers(void)
         return FALSE;
     }
     inputCancel = event;
-    // The third process samples desktop state for the lab experiments.
-    // The Windows build only starts the two lock helpers and the input helper.
-    static const struct { WCHAR role; LPCWSTR ready; } helpers[] = {
-        {L'1', L"a.ok"}, {L'2', L"b.ok"},
-#ifndef OWNER_TRIAL
-        {L'3', L"c.ok"},
-#endif
-        {L'4', L"input.ok"}
-    };
+    attempt->inputReady = CreateEventW(NULL, TRUE, FALSE, INPUT_READY_EVENT);
+    if (!attempt->inputReady || GetLastError() == ERROR_ALREADY_EXISTS)
+        return FALSE;
+    attempt->lockStopping = CreateEventW(NULL, TRUE, FALSE, LOCK_STOPPING_EVENT);
+    if (!attempt->lockStopping || GetLastError() == ERROR_ALREADY_EXISTS)
+        return FALSE;
+    DWORD providerPid = GetCurrentProcessId();
+    FILETIME created = {0}, exitTime = {0}, kernelTime = {0}, userTime = {0};
+    if (!providerPid || !GetProcessTimes(GetCurrentProcess(), &created, &exitTime, &kernelTime, &userTime))
+        return FALSE;
     for (DWORD j = 0; j < ARRAYSIZE(helpers); j++)
     {
-        WCHAR cmd[] = L"Helper.exe 1";
-        cmd[lstrlenW(cmd) - 1] = helpers[j].role;
+        WCHAR cmd[80];
+        wsprintfW(cmd, L"Helper.exe %c %u %u %u", helpers[j].role, providerPid,
+                  created.dwHighDateTime, created.dwLowDateTime);
         STARTUPINFOW si = {0};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi = {0};
@@ -513,18 +623,20 @@ static BOOL startHelpers(void)
             record("Trial", "creation_error", GetLastError());
             return FALSE;
         }
+        attempt->processes[j] = pi.hProcess;
         if (helpers[j].role == L'4')
-            inputHelper = pi.dwProcessId;
+            attempt->inputPid = pi.dwProcessId;
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
     }
     for (int i = 0; i < 250; i++)
     {
+        if (!helpersRunning(attempt))
+            return FALSE;
         DWORD j = 0;
         while (j < ARRAYSIZE(helpers) && exists(helpers[j].ready))
             j++;
         if (j == ARRAYSIZE(helpers))
-            return TRUE;
+            return inputReady(attempt);
         Sleep(20);
     }
     record("Trial", "helper_timeout", 1);
@@ -539,35 +651,74 @@ static FILETIME lockStamp;
 static SYSTEMTIME submittedAt;
 static LONG submissionPending;
 
-static void clearRequest(BOOL passwordResult)
+typedef struct
 {
-    LockCheck check = {0};
+    LockCheck check;
+    BOOL hadSubmitted;
+    SYSTEMTIME submittedTime;
+} RequestCleanup;
+
+// Pure registry cleanup with no trace I/O so callers can finish all lock-hint
+// and session-marker registry operations before writing logs.
+static RequestCleanup clearRequestQuiet(BOOL passwordResult)
+{
+    RequestCleanup res = {0};
     if (lockKey)
     {
-        check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
+        res.check = removeWindowsLock(lockKey, &lockStamp, passwordResult);
         RegDeleteValueW(receiptKey, LOCK_RECEIPT);
         RegCloseKey(receiptKey);
         RegCloseKey(lockKey);
         lockKey = receiptKey = NULL;
     }
-    // Preserve trace order without putting a file write before registry cleanup.
     if (passwordResult && InterlockedExchange(&submissionPending, 0))
-        recordAt("Trial", "submitted", 1, submittedAt);
-    if (check.event)
-        recordLockCheck("Trial", check);
+    {
+        res.hadSubmitted = TRUE;
+        res.submittedTime = submittedAt;
+    }
+    return res;
 }
 
-static void finishWindowsLock(BOOL passwordResult)
+static void recordRequestCleanup(RequestCleanup res)
 {
+    // Preserve trace order without putting a file write before registry cleanup.
+    if (res.hadSubmitted)
+        recordAt("Trial", "submitted", 1, res.submittedTime);
+    if (res.check.event)
+        recordLockCheck("Trial", res.check);
+}
+
+// If Logon UI resets CPUS_LOGON without calling ReportResult, release input
+// immediately, remove any unchanged lock hint and cancel the automatic session
+// marker before writing trace records. Other usage scenarios only clean up an
+// unchanged lock hint.
+static void abandonPendingSignIn(BOOL resetLogon)
+{
+    BOOL abandoned = FALSE;
+    RequestCleanup req = {0};
+    MarkerCancel mc = {0};
     AcquireSRWLockExclusive(&requestGuard);
-    clearRequest(passwordResult);
+    if (resetLogon)
+    {
+        abandoned = InterlockedExchange(&submissionPending, 0) != 0;
+        if (abandoned)
+            finishInputAttempt(TRUE);
+    }
+    req = clearRequestQuiet(FALSE);
+    if (abandoned)
+        mc = cancelAttemptQuiet();
     ReleaseSRWLockExclusive(&requestGuard);
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
+    if (abandoned)
+        record("Trial", "abandoned", 1);
 }
 
-static void requestWindowsLock(void)
+// The caller holds requestGuard until it publishes or cancels this attempt.
+// Only a new request with a saved recovery receipt sets lockKey.
+static void requestWindowsLock(DWORD inputHelper)
 {
-    AcquireSRWLockExclusive(&requestGuard);
-    clearRequest(FALSE);
+    recordRequestCleanup(clearRequestQuiet(FALSE));
     HKEY key = NULL, readiness = NULL;
     LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, RECEIPT_PATH, 0, LOCK_ACCESS, &readiness);
     if (!rc)
@@ -620,14 +771,57 @@ done:
         RegCloseKey(readiness);
     if (key)
         RegCloseKey(key);
-    ReleaseSRWLockExclusive(&requestGuard);
 }
 
-static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out)
+static BOOL onSignInDesktop(DWORD session)
 {
-    for (int j = 0; j < 320 && !watchRunning(); j++)
+    // A disconnected session can report the desktop it would use on reconnect.
+    if (session != 0xffffffff && WTSGetActiveConsoleSessionId() == session && inputDesk() == 0)
+        return TRUE;
+    record("Trial", "console_unconfirmed", 1);
+    return FALSE;
+}
+
+static BOOL requestStillPresent(void)
+{
+    if (!lockKey)
+        return FALSE;
+    LockCheck check = inspectWindowsLock(lockKey, &lockStamp, FALSE);
+    if (!check.event)
+        return TRUE;
+    record("Trial", "request_unconfirmed", 1);
+    return FALSE;
+}
+
+static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION *out,
+                             HelperAttempt *attempt)
+{
+    WatchInstance *watch = &attempt->watch;
+    ULONGLONG waitStart = GetTickCount64();
+    for (;;)
+    {
+        watch->pid = readyWatchPid();
+        if (watch->pid || !allowed(expected))
+            break;
+        ULONGLONG elapsed = GetTickCount64() - waitStart;
+        if (elapsed >= 17000)
+            break;
         Sleep(25);
-    if (!allowed(expected) || !checkWatch(3500))
+    }
+    if (watch->pid)
+        watch->process = OpenProcess(SYNCHRONIZE, FALSE, watch->pid);
+    GUID pair;
+    WCHAR guidText[40], revokeName[80];
+    if (!allowed(expected) || FAILED(CoCreateGuid(&pair)) ||
+        !StringFromGUID2(&pair, guidText, ARRAYSIZE(guidText)))
+    {
+        record("Trial", "service_timeout", 1);
+        return S_OK;
+    }
+    wsprintfW(revokeName, L"Global\\HomeRecoveryLab.WatchRevoke.%s", guidText);
+    attempt->watchRevoked = CreateEventW(NULL, TRUE, FALSE, revokeName);
+    if (!attempt->watchRevoked || GetLastError() == ERROR_ALREADY_EXISTS ||
+        !checkWatch(watch, &pair, L'A', 3500, NULL))
     {
         record("Trial", "service_timeout", 1);
         return S_OK;
@@ -657,7 +851,8 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     testValue(&k->Logon.UserName, buf, &at, labUser);
     BOOL ready = packLabPassword(&k->Logon.Password, buf, &at);
     record("Trial", "vault_ready", ready);
-    if (!ready || !watchRunning() || !allowed(expected) || !startHelpers() || !checkWatch(1800) ||
+    if (!ready || !sameWatch(watch) || !allowed(expected) || !startHelpers(attempt) ||
+        !checkWatch(watch, &pair, L'B', FINAL_CHECK_MS, &attempt->finalCheckStart) ||
         !allowed(expected))
     {
         finishInputAttempt(TRUE);
@@ -671,6 +866,85 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
     out->cbSerialization = at;
     out->rgbSerialization = buf;
     return S_OK;
+}
+
+static BOOL watchNotRevoked(HelperAttempt *attempt)
+{
+    if (attempt->watchRevoked && WaitForSingleObject(attempt->watchRevoked, 0) == WAIT_TIMEOUT)
+        return TRUE;
+    attempt->watchRevokedFlag = TRUE;
+    return FALSE;
+}
+
+// The marker write can stall. Recheck the request, input desktop and watchdog
+// revocation signal before the final handle checks. Keep logging out of the
+// interval before cleanup.
+static BOOL stillReady(HelperAttempt *attempt, DWORD session)
+{
+    // The helpers err on the side of requesting a lock on lookup errors.
+    // Authorising sign-in instead requires a successful lookup.
+    attempt->markerError = sessionMarkerStatus(session);
+    BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event;
+    DWORD desktop = matches ? inputDesk() : 9;
+    HANDLE stop[3 + ARRAYSIZE(attempt->processes)];
+    stop[0] = attempt->lockStopping;
+    stop[1] = attempt->watch.process;
+    stop[2] = attempt->watchRevoked;
+    for (DWORD i = 0; i < ARRAYSIZE(attempt->processes); i++)
+        stop[3 + i] = attempt->processes[i];
+    DWORD console = WTSGetActiveConsoleSessionId();
+    DWORD stopped = WaitForMultipleObjects(ARRAYSIZE(stop), stop, FALSE, 0);
+    DWORD ready = WaitForSingleObject(attempt->inputReady, 0);
+    return handoffReady(session, console, stopped, ready, matches, desktop, attempt->markerError);
+}
+
+// The caller holds requestGuard. A timeout before the hint must leave
+// any other request alone. A slow marker write can also outlive approval.
+static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
+{
+    ULONGLONG start = attempt->finalCheckStart;
+    if (!withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS))
+    {
+        *expired = TRUE;
+        return FALSE;
+    }
+    if (!watchNotRevoked(attempt))
+        return FALSE;
+    BOOL marked = FALSE;
+    requestWindowsLock(attempt->inputPid);
+    if (sameWatch(&attempt->watch) && watchNotRevoked(attempt) && requestStillPresent() &&
+        onSignInDesktop(session) && helpersRunning(attempt) && inputReady(attempt))
+    {
+        *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+        if (!*expired && beginAttempt(session))
+        {
+            marked = TRUE;
+            *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+            if (!*expired)
+            {
+                attempt->handoffFailed = !stillReady(attempt, session);
+                *expired = !withinCheckWindow(start, GetTickCount64(), FINAL_CHECK_MS);
+            }
+            if (!attempt->handoffFailed && !*expired)
+                return TRUE;
+        }
+    }
+    // Nothing will be submitted. Signal first, then finish both the Windows
+    // lock request and session marker cleanup before writing any trace records.
+    finishInputAttempt(TRUE);
+    RequestCleanup req = clearRequestQuiet(FALSE);
+    MarkerCancel mc = {0};
+    if (marked)
+    {
+        // If our marker vanished, do not delete a newer key at the same path.
+        if (markerAbsentError(attempt->markerError))
+            pendingSession = 0;
+        else
+            mc = cancelAttemptQuiet();
+    }
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
+    return FALSE;
 }
 
 static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE *response,
@@ -710,7 +984,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         record("Trial", "spent", 1);
     }
     CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION prepared = {0};
-    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, &prepared);
+    HelperAttempt attempt = {0};
+    HRESULT hr = prepareSignIn(trialAttempt ? 2 : 0, &prepared, &attempt);
     if (trialAttempt)
     {
         WCHAR path[MAX_PATH];
@@ -719,43 +994,67 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
         record("Trial", "forgotten", removed);
     }
     if (!prepared.rgbSerialization)
+    {
+        closeHelperHandles(&attempt);
         return hr;
+    }
 
     // The helpers, logon script and watchdog all treat this marker as
     // authority to lock. A provider exit during setup must leave it absent.
     DWORD session = 0;
-    if (ProcessIdToSessionId(GetCurrentProcessId(), &session) && session && !automaticSession(session))
+    BOOL expired = FALSE;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &session) && session && !automaticSession(session) &&
+        sameWatch(&attempt.watch) && helpersRunning(&attempt) && onSignInDesktop(session) &&
+        inputReady(&attempt))
     {
-        requestWindowsLock();
-        if (beginAttempt(session))
+        AcquireSRWLockExclusive(&requestGuard);
+        if (publishIfFresh(&attempt, session, &expired))
         {
+            closeHelperHandles(&attempt);
             *out = prepared;
             *response = CPGSR_RETURN_CREDENTIAL_FINISHED;
             // After publishing the marker, return without waiting on the trace file.
             GetLocalTime(&submittedAt);
             InterlockedExchange(&submissionPending, 1);
+            ReleaseSRWLockExclusive(&requestGuard);
             return S_OK;
         }
-        finishWindowsLock(FALSE);
+        ReleaseSRWLockExclusive(&requestGuard);
     }
     finishInputAttempt(TRUE);
+    closeHelperHandles(&attempt);
     SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
     CoTaskMemFree(prepared.rgbSerialization);
+    if (attempt.markerError)
+        record("Trial", "marker_error", attempt.markerError);
+    if (attempt.watchRevokedFlag)
+        record("Trial", "watch_revoked", 1);
+    if (attempt.handoffFailed)
+        record("Trial", "handoff_unconfirmed", 1);
+    if (expired)
+        record("Trial", "approval_expired", 1);
     record("Trial", "cancelled", 1);
     return S_OK;
 }
 
 static HRESULT WINAPI result(Tile *x, NTSTATUS a, NTSTATUS b, LPWSTR *s, CREDENTIAL_PROVIDER_STATUS_ICON *i)
 {
-    finishWindowsLock(TRUE);
+    if (a < 0)
+        finishInputAttempt(TRUE);
+    AcquireSRWLockExclusive(&requestGuard);
+    RequestCleanup req = clearRequestQuiet(TRUE);
+    MarkerCancel mc = {0};
+    if (a < 0)
+        mc = cancelAttemptQuiet();
+    ReleaseSRWLockExclusive(&requestGuard);
+    recordRequestCleanup(req);
+    recordMarkerCancel(mc);
     if (s)
         *s = NULL;
     if (i)
         *i = CPSI_NONE;
     if (a < 0)
     {
-        cancelAttempt();
-        finishInputAttempt(TRUE);
         if (!trialAttempt &&
             !MoveFileExW(FILE_AT(L"armed"), FILE_AT(L"rejected"), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
             && !DeleteFileW(FILE_AT(L"armed")))
@@ -822,7 +1121,7 @@ static Users users = {&uv};
 
 static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
 {
-    finishWindowsLock(FALSE);
+    abandonPendingSignIn(s == CPUS_LOGON);
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
     note("SetUsageScenario", s);
