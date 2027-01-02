@@ -128,7 +128,7 @@ class BootTests(unittest.TestCase):
     def test_failed_preflight_invalidates_an_otherwise_successful_sign_in(self):
         events = next(sessions(RECURRING))
         self.assertTrue(provider_attempt(events, owner=True, recurring=True)["pass"])
-        for failure in ("watch_unconfirmed=1", "input_unconfirmed=1",
+        for failure in ("watch_unconfirmed=1", "watch_revoked=1", "input_unconfirmed=1",
                         "helper_stopped=0", "helper_stopped=2", "helper_wait_error=6",
                         "lock_helper_unavailable=0", "lock_helper_unavailable=4294967295",
                         "console_unconfirmed=1", "request_unconfirmed=1", "handoff_unconfirmed=1",

@@ -45,6 +45,13 @@ class Watch : ServiceBase
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
     static extern bool WTSSendMessage(IntPtr server, int session, string title, int titleBytes,
                                       string message, int bytes, int style, int timeout, out int result, bool wait);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr OpenEventW(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetEvent(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    const uint EventModifyState = 0x0002;
 
     void StartWatching()
     {
@@ -228,7 +235,7 @@ class Watch : ServiceBase
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
             checks.Reset();
-            approvedReply = null;
+            SignalAndClearRevoke();
             bootRefused = false;
             approved = returned = locked = logon = -1;
             pending = null;
@@ -254,6 +261,8 @@ class Watch : ServiceBase
     {
         // Do this before any early return or potentially blocking lookup.
         checks.Invalidate();
+        SignalAndClearRevoke();
+        changed.Set();
         int sid = d.SessionId;
         int e = (int)d.Reason;
         if (e == 6)
@@ -310,17 +319,55 @@ class Watch : ServiceBase
     // blocked watchdog. Never reuse an earlier request or readiness report.
     static readonly ConsoleChecks checks = new ConsoleChecks();
     static string lastCheck;
-    static string approvedReply;
-    static long approvedRevision;
+    // Guard only non-blocking handle swaps and SetEvent calls so OnSessionChange
+    // can revoke an in-flight approval immediately without blocking the SCM.
+    static readonly object revokeLock = new object();
+    static IntPtr activeRevokeHandle = IntPtr.Zero;
 
-    static void RevokeReply(string check)
+    static void SignalAndClearRevoke()
     {
-        using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab\service.ok", true))
+        lock (revokeLock)
         {
-            if (key == null) return;
-            string current = key.GetValue("Reply") as string;
-            if (current != null && current.StartsWith(check + ":", StringComparison.Ordinal))
-                key.SetValue("Reply", "!" + check);
+            if (activeRevokeHandle != IntPtr.Zero)
+            {
+                SetEvent(activeRevokeHandle);
+                CloseHandle(activeRevokeHandle);
+                activeRevokeHandle = IntPtr.Zero;
+            }
+        }
+    }
+
+    static void ReleaseRevokeWithoutSignal()
+    {
+        lock (revokeLock)
+        {
+            if (activeRevokeHandle != IntPtr.Zero)
+            {
+                CloseHandle(activeRevokeHandle);
+                activeRevokeHandle = IntPtr.Zero;
+            }
+        }
+    }
+
+    static bool BindRevokeEvent(string check, long revision)
+    {
+        string name = @"Global\HomeRecoveryLab.WatchRevoke." + check.Substring(1);
+        IntPtr handle = OpenEventW(EventModifyState, false, name);
+        if (handle == IntPtr.Zero)
+            return false;
+        lock (revokeLock)
+        {
+            if (activeRevokeHandle != IntPtr.Zero)
+                CloseHandle(activeRevokeHandle);
+            if (revision != checks.Revision)
+            {
+                SetEvent(handle);
+                CloseHandle(handle);
+                activeRevokeHandle = IntPtr.Zero;
+                return false;
+            }
+            activeRevokeHandle = handle;
+            return true;
         }
     }
 #if OWNER_TRIAL
@@ -340,6 +387,7 @@ class Watch : ServiceBase
         if (GuestSetup.Marked("armed") && PolicyConflict())
         {
             checks.Invalidate();
+            SignalAndClearRevoke();
             File.Move(Bench.Root + "armed", Bench.Root + "paused");
             Bench.Note("Watch paused for account lock policy");
         }
@@ -382,31 +430,33 @@ class Watch : ServiceBase
             }
             catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
             bool ok = answer[0] != '!';
-            if (ok && revision != checks.Revision)
-            {
-                ok = false;
-                answer = "!" + check;
-            }
             if (ok)
             {
-                approved = console;
-                approvedReply = check;
-                approvedRevision = revision;
+                if (check[0] == 'B')
+                {
+                    if (!BindRevokeEvent(check, revision))
+                    {
+                        ok = false;
+                        answer = "!" + check;
+                    }
+                }
+                else
+                {
+                    ReleaseRevokeWithoutSignal();
+                    if (revision != checks.Revision)
+                    {
+                        ok = false;
+                        answer = "!" + check;
+                    }
+                }
             }
+            if (ok) approved = console;
             else
             {
-                approvedReply = null;
                 checks.Invalidate();
+                SignalAndClearRevoke();
             }
             key.SetValue("Reply", answer);
-            if (ok && revision != checks.Revision)
-            {
-                ok = false;
-                approved = -1;
-                approvedReply = null;
-                checks.Invalidate();
-                key.SetValue("Reply", "!" + check);
-            }
             if (!ok) Bench.Note("Watch backup unavailable");
         }
     }
@@ -539,11 +589,6 @@ class Watch : ServiceBase
                 long tick = timer.ElapsedMilliseconds;
                 Interlocked.Add(ref active, Math.Min(1000L, tick - previousTick));
                 previousTick = tick;
-                if (approvedReply != null && approvedRevision != checks.Revision)
-                {
-                    RevokeReply(approvedReply);
-                    approvedReply = null;
-                }
                 long revision = checks.Revision;
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);
@@ -583,6 +628,7 @@ class Watch : ServiceBase
             catch (Exception e)
             {
                 checks.Invalidate();
+                SignalAndClearRevoke();
                 Bench.Note("Watch error " + e.GetType().Name);
             }
             changed.WaitOne(timer.ElapsedMilliseconds < fastUntil ? 130 : 650);

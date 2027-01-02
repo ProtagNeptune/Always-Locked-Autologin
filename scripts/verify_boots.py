@@ -51,14 +51,14 @@ def sessions(text):
         yield group
 
 
-def input_trace_errors(events, pid):
+def input_trace_errors(events, pid, required=False):
     """Keep live legacy logs readable. Never accept a truncated deferred batch."""
     headers = [m for _, m in events if m.startswith("Gauge input_trace=")]
     deferred_observer = any(m == DEFERRED_OBSERVER or m.startswith("Gauge desktop_events=")
                             for _, m in events)
     batch = [m for _, m in events if m.startswith((
         "Input held=", "Input WTS=", "Input locked=", "Input flushed=", "Input overflow="))]
-    if (not headers and not deferred_observer
+    if (not required and not headers and not deferred_observer
             and not any(m.startswith(("Input flushed=", "Input overflow=")) for m in batch)):
         return []
     if headers != ["Gauge input_trace=deferred"] and (headers or deferred_observer):
@@ -78,7 +78,7 @@ def input_trace_errors(events, pid):
     return []
 
 
-def input_check(events, logon, errors, measures, *, paused=False):
+def input_check(events, logon, errors, measures, *, paused=False, require_deferred_input=False):
     """The native trace arrives in batches. Compare its own timestamps."""
     held = [(t, m) for t, m in events if m.startswith("Input held=")]
     helper = re.fullmatch(r"Input held=1 pid=(\d+)", held[0][1]) if len(held) == 1 else None
@@ -86,7 +86,7 @@ def input_check(events, logon, errors, measures, *, paused=False):
         errors.append("missing or ambiguous input helper readiness")
         return
     pid = helper.group(1)
-    errors.extend(input_trace_errors(events, pid))
+    errors.extend(input_trace_errors(events, pid, required=require_deferred_input))
     stamps = [held[0][0]]
     for label in ("locked", "released"):
         entries = [t for t, m in events if m == f"Input {label}=1 pid={pid}"]
@@ -254,7 +254,7 @@ def check_release(events, sid, lock, errors, measures, *, manual_unlock, require
 
 
 def analyse(events, require_app=False, require_hybrid=False, require_vault=False, *, reset=False,
-            owner=False, paused=False, require_windows_lock=False):
+            owner=False, paused=False, require_windows_lock=False, require_deferred_input=False):
     errors = []
 
     def result():
@@ -262,9 +262,9 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
 
     measures = {}
     windows_request(events, require_windows_lock, errors, measures)
-    failures = ("Trial watch_unconfirmed=", "Trial input_unconfirmed=", "Trial helper_stopped=",
-                "Trial helper_wait_error=", "Trial lock_helper_unavailable=", "Trial console_unconfirmed=",
-                "Trial request_unconfirmed=", "Trial handoff_unconfirmed=",
+    failures = ("Trial watch_unconfirmed=", "Trial watch_revoked=", "Trial input_unconfirmed=",
+                "Trial helper_stopped=", "Trial helper_wait_error=", "Trial lock_helper_unavailable=",
+                "Trial console_unconfirmed=", "Trial request_unconfirmed=", "Trial handoff_unconfirmed=",
                 "Trial approval_expired=", "Trial cancelled=1 ", "Trial abandoned=1 ")
     if any(m.startswith(failures) for _, m in events):
         errors.append("provider cancelled or failed a pre-sign-in check")
@@ -328,7 +328,8 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
         if any(" taskmgr=" in line or (" explorer=" in line and " state=1 " in line)
                for _, line in events if line.startswith(f"Gauge n=1 sid={sid} ")):
             errors.append("observed Task Manager or an unlocked shell during reset test")
-    input_check(events[:end], logon, errors, measures, paused=paused)
+    input_check(events[:end], logon, errors, measures, paused=paused,
+                require_deferred_input=require_deferred_input)
     if require_windows_lock and "release_call_ms" not in measures:
         errors.append("missing input release interval")
     if require_vault:
@@ -431,9 +432,16 @@ def analyse(events, require_app=False, require_hybrid=False, require_vault=False
 
 
 def analyse_log(text, require_app=False, require_hybrid=False, require_vault=False, *, reset=False, require_windows_lock=False):
-    reports = [analyse(events, require_app, require_hybrid, require_vault, reset=reset,
-                       require_windows_lock=require_windows_lock)
-               for events in sessions(text)]
+    reports = []
+    deferred_seen = False
+    for events in sessions(text):
+        if any(m in (DEFERRED_OBSERVER, "Gauge input_trace=deferred") or m.startswith("Gauge desktop_events=")
+               for _, m in events):
+            deferred_seen = True
+        hybrid = bool(events and HYBRID.fullmatch(events[0][1]))
+        reports.append(analyse(events, require_app, require_hybrid, require_vault, reset=reset,
+                               require_windows_lock=require_windows_lock,
+                               require_deferred_input=hybrid and deferred_seen))
     if reset:
         count = sum("BdsDxe: starting Boot" in line and "Windows Boot Manager" in line
                     for line in text.splitlines())
@@ -443,9 +451,11 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     return reports or [{"pass": False, "errors": ["no boot or Fast Startup marker in log"]}]
 
 
-def provider_attempt(first, *, owner, recurring=False, paused=False, require_windows_lock=False):
+def provider_attempt(first, *, owner, recurring=False, paused=False, require_windows_lock=False,
+                     require_deferred_input=False):
     """Verify one provider attempt, including both watchdog approvals."""
-    result = analyse(first, owner=owner, paused=paused, require_windows_lock=require_windows_lock)
+    result = analyse(first, owner=owner, paused=paused, require_windows_lock=require_windows_lock,
+                     require_deferred_input=require_deferred_input)
     errors = result["errors"]
     if sum(m.startswith("Gauge WTS=5 ") for _, m in first) != 1:
         errors.append("expected exactly one sign-in on the provider boot")
@@ -697,13 +707,18 @@ def analyse_every_boot(text, *, require_windows_lock=False, password_change=Fals
     if hybrid is not None:
         # A resumed observer has no second "Gauge ready" message. The guest
         # fixture compares both the record and UTC time with Kernel-Boot.
+        deferred_seen = any(
+            tag in "\n".join(boots[:-1])
+            for tag in (DEFERRED_OBSERVER, "Gauge input_trace=deferred", "Gauge desktop_events="))
         markers = re.findall(r"QA verified boot=(\d+) type=1\b", hybrid)
         final_case = "ownerchange" if password_change else "ownerend"
         if (len(markers) != 1 or f"QA every decision=0 boot={markers[0]} opt-out=1 armed" not in hybrid or
                 f"QA PASS {final_case}" not in hybrid):
             errors.append("missing verified Fast Startup or account opt-out")
         events = [m.groups() for line in hybrid.splitlines() if (m := EVENT.match(line))]
-        result = provider_attempt(events, owner=True, recurring=True, require_windows_lock=require_windows_lock)
+        result = provider_attempt(events, owner=True, recurring=True,
+                                  require_windows_lock=require_windows_lock,
+                                  require_deferred_input=deferred_seen)
         errors.extend(f"hybrid: {error}" for error in result["errors"])
         if result["pass"]:
             timings["hybrid"] = result["lock_ms"]
