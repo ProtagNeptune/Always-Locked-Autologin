@@ -1,6 +1,6 @@
 # What would establish continuous locking in v0.3.0?
 
-**The current design does not establish continuous locking.** The goal covers the local console from the start of automatic sign-in until the user authenticates to unlock Windows. The desktop must stay hidden and must not accept keyboard, mouse or touch input. Normal interaction with the Windows sign-in screen must remain available.
+**The current design does not establish continuous locking.** The goal covers the local console from the start of automatic sign-in until the user authenticates to unlock Windows. The desktop must stay hidden. Keyboard, mouse and touch input must be at least as restricted as after Windows + L on the same Windows build. Normal interaction with the Windows sign-in screen must remain available.
 
 ## What protects the session?
 
@@ -611,8 +611,8 @@ The control boot started both programs behind the lock and kept them through unl
 | The provider cannot remove the marker after cancellation | In the [failed deletion test](Recovery22.md#what-if-the-provider-cannot-delete-the-session-marker-after-cancellation) (`Auto1\Hold`, `cancel_error=5`), `cancelAttempt()` wrote `Cancelled = 1` (`cancel_fallback=0`), released input and left a subsequent manual sign-in unlocked across 184 polls with both startup programs running. A blocked registry call that never returns remains untested. |
 | Other pre-existing values or a changed timestamp | In the [pre-existing DWORD 0 test](Recovery22.md#pre-existing-windows-lock-setting) (`scope121.img`), `trial.ps1 ownerremove` matched `baseline.json` after cancellation, manual sign-in and uninstall, confirming `ForceAutoLockOnLogon = 0` stayed intact. In the [changed timestamp test](Recovery22.md#changed-winlogon-key-timestamp-before-handoff) (`stamp121.img`), the provider logged `native_changed=0`, cancelled, released input and left the modified key untouched. Other non-zero pre-existing values remain untested. |
 | The local console changes | We [observed a detach during shutdown](Recovery22.md#did-the-service-detect-a-real-console-change). Repeat during sign-in. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
-| Display and input through sign-in | In the [first active input test](Recovery22.md#active-console-input-during-fallback-sign-in) (`scope121.img`), 252 display samples had zero missing frames and neither Run nor Task Manager opened, though the burst arrived after the locked reading. In the [mid-window repeat](Recovery22.md#active-console-input-during-fallback-sign-in) (`prov126.img`), `Ctrl + Alt + Del` arrived while `Input` held `BlockInput(TRUE)` and broke the block (`BlockInput(FALSE)` returned `FALSE`, triggering `ExitProcess(12)` without flushing). Even with `BlockInput` cancelled and `Win + R` and `Ctrl + Shift + Esc` sent across the 141 ms unlocked-to-locked interval on `Winlogon`, neither opened and both startup programs ran behind the lock across 246 display samples (zero missing frames, with a 3.22-second capture pause during the synchronous key burst). This proves empirically that `Ctrl + Alt + Del` cancels `BlockInput(TRUE)` during sign-in and cannot provide a v0.3.0 guarantee. In [four later resets](#was-the-desktop-visible-or-usable-during-the-unlocked-reading) sampled about every 5 ms, the screen and input desktop stayed on the sign-in screen throughout the unlocked reading. Still to test: whether an ordinary app can receive a key pressed on the lock screen. |
-| Cold boot after enrolment | The app [declined one cold boot](#why-did-the-cold-boot-stop-at-manual-sign-in). Repeat it and record when Windows writes the new boot record. |
+| Display and input through sign-in | In the [first active input test](Recovery22.md#active-console-input-during-fallback-sign-in) (`scope121.img`), 252 display samples had zero missing frames and neither Run nor Task Manager opened, though the burst arrived after the locked reading. In the [mid-window repeat](Recovery22.md#active-console-input-during-fallback-sign-in) (`prov126.img`), `Ctrl + Alt + Del` arrived while `Input` held `BlockInput(TRUE)` and broke the block (`BlockInput(FALSE)` returned `FALSE`, triggering `ExitProcess(12)` without flushing). Even with `BlockInput` cancelled and `Win + R` and `Ctrl + Shift + Esc` sent across the 141 ms unlocked-to-locked interval on `Winlogon`, neither opened and both startup programs ran behind the lock across 246 display samples (zero missing frames, with a 3.22-second capture pause during the synchronous key burst). This proves empirically that `Ctrl + Alt + Del` cancels `BlockInput(TRUE)` during sign-in and cannot provide a v0.3.0 guarantee. In [four later resets](#was-the-desktop-visible-or-usable-during-the-unlocked-reading) sampled about every 5 ms, the screen and input desktop stayed on the sign-in screen throughout the unlocked reading. An [ordinary app](#can-an-ordinary-app-receive-a-key-pressed-on-the-lock-screen) received keys pressed on the lock screen, both after a reset and after Windows + L. |
+| Cold boot after enrolment | The app [declined two of three cold boots](#why-does-a-cold-boot-sometimes-stop-at-manual-sign-in). Record when Windows writes the new boot record, then test a wait for it. |
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
 
@@ -658,7 +658,9 @@ Until a supported Windows mechanism guarantees that the console stays locked fro
 1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.
 2. Keep normal manual sign-in available if that protection cannot be established. In that case the app must not submit credentials, leave input blocked or start the user's apps automatically.
 3. Demonstrate automatic startup after a planned restart, cold start, Fast Startup, unexpected reset and Windows stop error. Verify that the usual apps run behind the lock and that one authenticated unlock returns to the same session. A manual prompt on every unexpected reset would leave the recovery goal unmet.
-4. In disposable QEMU guests, check the sign-in state, display and input independently. Include service and helper failures, a stalled sign-in, rejection and manual recovery. A visible desktop or input reaching a user app before authentication rules out the claim. Missing observations leave the result open.
+4. In disposable QEMU guests, check the sign-in state, display and input independently. Include service and helper failures, a stalled sign-in, rejection and manual recovery. A visible desktop before authentication rules out the claim. So does input that reaches a user app in a way that Windows + L prevents on the same build. Missing observations leave the result open.
+
+Use Windows + L as the comparison for input. In [our test](#can-an-ordinary-app-receive-a-key-pressed-on-the-lock-screen), a background app saw the key or click that dismissed the lock screen in both cases. That result alone does not rule out the claim. Input that reaches the focused window or a registered hotkey does. So does any part of the password reaching an app. Repeat the comparison on each supported build, because Windows can change this behaviour. This comparison covers input only. The other criteria still apply.
 
 For the stop-error case, require a [matching Windows stop code](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) in the same capture as the lock and startup checks. In the [keyboard-initiated stop-error test (`0x000000E2`)](RestartStudy.md#forced-keyboard-stop-error-0x000000e2), automatic recovery passed `--require-stop-code 0xE2` on the first boot with both startup programs surviving one manual unlock, while strict replay still failed on an early unlocked reading (46 ms before the locked reading, on Winlogon) and a later switch to `Default` while locked. Captured frames showed the `MANUALLY_INITIATED_CRASH (0xE2)` stop screen, sign-in spinner, lock wallpaper without desktop icons or taskbar after the `Default` switch and the lock clock, with the user desktop appearing only after manual unlock. Other stop errors and continuous locking remain unverified.
 
@@ -741,11 +743,37 @@ On reset 3, the service received the Windows sign-in notification about 0.03 sec
 
 **Yes, one key press on reset 1 and one on reset 4.** This happened long after the unlocked reading. The input desktop had changed to Default while Windows still reported a lock. The screen showed the lock screen. Our script pressed a key to open the password prompt, and the magenta window counted it. The input desktop then returned to Winlogon. The window received no keys while the script typed the password.
 
-The magenta window runs as the Windows system account and asks for input in the background. We have not tested whether an ordinary app would receive that key. The [release criteria](#release-criteria) treat input that reaches a user app before authentication as a failure, so this needs its own test.
+The magenta window runs as the Windows system account and asks for input in the background. The next test used an ordinary app.
 
-#### Why did the cold boot stop at manual sign-in?
+#### Can an ordinary app receive a key pressed on the lock screen?
 
-Before the resets, we started the guest from a full shutdown. The app declined automatic sign-in and left the password prompt. Setup had saved Windows boot record 709, and this boot was record 805. The app may have read the history before Windows wrote the new record. We have not confirmed that cause. This outcome is safe but misses the recovery goal.
+**Yes. The same happens after Windows + L.** On 2027-01-02 we ran a [test app](../tests/qemu/Suite.md#check-whether-an-ordinary-app-receives-input) from the Startup folder on the same Windows build in QEMU. It ran as the signed-in user without administrator rights. We sent F6, F7, the space bar or a click while the lock screen was visible and the input desktop was Default.
+
+| How the app listened | After an unexpected reset | After Windows + L | Unlocked |
+| --- | --- | --- | --- |
+| Keyboard or mouse hook | 8 of 8 | 6 of 6 | Clicks only, 3 of 12 inputs |
+| Background raw input | 8 of 8 | 6 of 6 | 9 of 12 |
+| Polling the key state | 7 of 8 | 5 of 6 | 12 of 12 |
+| Window with focus | 0 of 8 | 0 of 6 | 9 of 12 |
+| F7 registered as a hotkey | 0 of 2 | 0 of 1 | 3 of 3 |
+
+The inputs after a reset come from two boots. On a third boot, the input desktop stayed on Winlogon until the manual unlock, so we sent no test input there. The Windows + L results come from all three boots. F7 goes to the hotkey instead of the focused window when Windows is unlocked. We have not established why the keyboard hook missed keys while the app had focus.
+
+An app that already runs in the session can see the key or click that dismisses the lock screen. In this test, Windows withheld that input from the focused window and from the hotkey. We typed the password nine times at the password prompt. The app counts every other key without naming it, and that count did not rise while we typed.
+
+These results show normal Windows behaviour on this build. They do not show a leak that our sign-in adds. A program that listens this way can still act on the key. The [release criteria](#release-criteria) now use Windows + L as the standard for input. Automatic sign-in matched it in this test.
+
+#### Why does a cold boot sometimes stop at manual sign-in?
+
+Two of the three cold boots that we could check after enrolment stopped at the password prompt. The third signed in automatically. All the unexpected resets in both tests signed in. Stopping is safe but misses the recovery goal.
+
+| Cold boot | Result | Reason in the log |
+| --- | --- | --- |
+| Before the display test | Manual sign-in | `boot_marker=unattributed` |
+| First key test attempt | Manual sign-in | `boot_marker=restart_check_failed` |
+| Third key test attempt | Automatic sign-in | None |
+
+The app reads the newest Windows boot record twice at startup. If Windows has not written the record for this boot yet, the app sees the previous boot and treats it as already used. If the new record arrives between the two reads, the record numbers differ and the check fails. Either case would match one of the refusals. The app's existing retry covers Windows Event Log errors, not an old record. We have not confirmed this cause.
 
 ### What do these results change?
 

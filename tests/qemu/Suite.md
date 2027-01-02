@@ -171,6 +171,24 @@ Check these values in `summary.json`.
 
 Review the exported frames as well. Windows can take longer to draw the magenta window than to switch desktops. Keep recordings in the lab because frames can show account details.
 
+### Check whether an ordinary app receives input
+
+Add `--key-listener` to the observer build. The test program in the Startup folder then opens a small window as the signed-in user.
+
+```powershell
+.\scripts\lab.ps1 build --zig $Zig --owner-trial --observe-sign-in --key-listener --output $Image
+```
+
+The [listener](KeyListener.cs) reports F6, F7, the space bar and left clicks to the serial log. It counts any other key without naming it. Each `KEYS via=` line gives the method, the Windows lock flag and the input desktop.
+
+1. Wait for `KEYS ready`. Check that it reports `elevated=False`.
+2. Wait for `KEYS now state=0 desktop=Default`. Windows is then locked and the lock screen is on the user's desktop. An ordinary app reports the Winlogon desktop as `unavailable`.
+3. Send one input. Windows can switch to the password prompt afterwards, so wait for step 2 again before the next one.
+4. Unlock the guest. Click the window, then send the same inputs as a control.
+5. Press Windows + L and repeat steps 2 and 3 for comparison.
+
+Check the `KEYS other` totals before and after you type the password. An increase means that the app saw those keys.
+
 ### Desktop switch notifications
 
 The two lock helpers must register before reporting readiness. A registration failure logs `switch_unavailable=1`. When either receives a switch, it signals withdrawal first and adds `switch=1` to its deferred trace. The timestamp can follow cancellation. Strict replay flags a switch in either helper even if the diagnostic observer missed it.

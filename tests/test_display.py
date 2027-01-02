@@ -93,8 +93,10 @@ class DisplayProbe(unittest.TestCase):
         self.assertEqual(images[1].count(band), 1)
 
     def test_probe_needs_the_observer(self):
-        with self.assertRaisesRegex(ValueError, "requires the sign-in observer"):
+        with self.assertRaisesRegex(ValueError, "require the sign-in observer"):
             build_lab.compile_lab(Path("zig"), Path("."), True, owner_trial=True, display_probe=True)
+        with self.assertRaisesRegex(ValueError, "require the sign-in observer"):
+            build_lab.compile_lab(Path("zig"), Path("."), True, owner_trial=True, key_listener=True)
 
     def test_release_build_calls_block_input_directly(self):
         source = (REPO / "src/native/Helper.c").read_text()

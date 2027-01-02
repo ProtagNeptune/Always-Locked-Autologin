@@ -195,7 +195,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 ## What is the goal for v0.3.0?
 
-**Your startup apps should run behind the Windows lock, even after a crash.** The desktop must stay hidden and ignore input until you authenticate. If Windows cannot protect it from the start, the app must leave you at manual sign-in.
+**Your startup apps should run behind the Windows lock, even after a crash.** The desktop must stay hidden until you authenticate. Input must be at least as restricted as after Windows + L. If Windows cannot protect it from the start, the app must leave you at manual sign-in.
 
 **We have not met that goal yet.** The checks in v0.2.2 can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
 
@@ -210,8 +210,9 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Two resets with the updated helpers](docs/ContinuousLock.md#did-input-release-explain-the-unlocked-readings) | Windows reported an unlocked session before the helper released input. We could not tell whether an app could receive input then. |
 | [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |
 | [Event Log startup retry and native ARSO timing](docs/ContinuousLock.md#what-did-the-event-log-retry-and-native-arso-tests-show) | Crash recovery passed on the first default-order reset, while strict replay still saw an unlocked reading on Winlogon. On native ARSO, `userinit.exe` started 9.1 seconds before the observer service began polling. |
-| [Screen and input recorded about every 5 ms](docs/ContinuousLock.md#was-the-desktop-visible-or-usable-during-the-unlocked-reading) | In four resets, Windows reported an unlocked session for 79 to 1,663 ms. The recordings showed the sign-in screen throughout that time. No test input reached the desktop. Later, on two of the resets, a key pressed on the lock screen reached our test window. We have not tested an ordinary app. |
-| [Cold boot before those resets](docs/ContinuousLock.md#why-did-the-cold-boot-stop-at-manual-sign-in) | The app declined automatic sign-in and left the password prompt. We have not confirmed the cause. |
+| [Screen and input recorded about every 5 ms](docs/ContinuousLock.md#was-the-desktop-visible-or-usable-during-the-unlocked-reading) | In four resets, Windows reported an unlocked session for 79 to 1,663 ms. The recordings showed the sign-in screen throughout that time. No test input reached the desktop. Later, on two of the resets, a key pressed on the lock screen reached our test window. |
+| [Keys pressed on the lock screen](docs/ContinuousLock.md#can-an-ordinary-app-receive-a-key-pressed-on-the-lock-screen) | An ordinary app running in the background saw the key or click that dismissed the lock screen. The same happened after Windows + L. The focused window and a hotkey received nothing. The app did not see the password. |
+| [Cold boot after setup](docs/ContinuousLock.md#why-does-a-cold-boot-sometimes-stop-at-manual-sign-in) | The app declined automatic sign-in on two of three cold boots and left the password prompt. We have not confirmed the cause. |
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
 
@@ -219,7 +220,7 @@ In [four QEMU crash recovery tests](docs/ContinuousLock.md#how-early-did-windows
 
 In a [later recovery test](docs/ContinuousLock.md#can-the-first-sign-in-reading-miss-an-unlocked-session), the service saw a locked session at sign-in. A separate observer had already recorded an unlocked session.
 
-The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
+The [release criteria](docs/ContinuousLock.md#release-criteria) require an explanation of what keeps the desktop protected even if the app stops, plus separate tests of the display, input and session. They compare input with [Windows + L](docs/ContinuousLock.md#can-an-ordinary-app-receive-a-key-pressed-on-the-lock-screen), because Windows itself lets a background app see the key that dismisses the lock screen. Passing samples alone cannot prove continuous locking. Requiring manual sign-in after every crash would also miss the goal.
 
 ## Can I use it on my PC?
 
