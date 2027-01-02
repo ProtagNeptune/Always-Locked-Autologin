@@ -59,7 +59,7 @@ class InputTest
     static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder buffer, int bytes,
                                                 out int n);
 
-    static int State()
+    internal static int State()
     {
         IntPtr p;
         int len;
@@ -75,7 +75,7 @@ class InputTest
         }
     }
 
-    static string Desktop()
+    internal static string Desktop()
     {
         var desk = OpenInputDesktop(0, false, 1);
         if (desk == IntPtr.Zero)
@@ -184,6 +184,10 @@ class InputTest
                          " write=" + Access(FileAccess.Write) + " sample=" + ScopeProbe());
         if (mode == "probe")
             return;
+#if LAB_KEY_LISTENER
+        if (mode == "startup")
+            KeyListener.Start(line => Report("keys", line));
+#endif
         bool found = false;
         int first = state;
         for (int i = 0; i < 4200; i++)

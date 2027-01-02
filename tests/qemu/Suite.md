@@ -42,7 +42,7 @@ An unlock notification alone is insufficient. Leave the guest running until the 
 
 A failure returns a nonzero exit code. **An automated pass covers only the serial checks.** Full lists outstanding investigations even on success. Record their outcomes separately, along with the EXE hash, Windows build, controller pause durations and elapsed time. Missing evidence stays unverified.
 
-When checking a successful fallback sign-in, the verifier rejects a recorded cancellation, a failed helper check or an unconfirmed service, console or lock request. `Trial watch_unconfirmed` means the provider could no longer confirm the original service process was ready. It does not tell us whether the process exited. A later lock report cannot clear those errors. Check [deliberate cancellations](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#can-the-second-check-stop-sign-in) separately.
+When checking a successful fallback sign-in, the verifier rejects a recorded cancellation, a failed helper check or an unconfirmed service, console or lock request. `Trial watch_unconfirmed` means the provider could no longer confirm the original service process was ready. It does not tell us whether the process exited. A later lock report cannot clear those errors. Check [deliberate cancellations](../../docs/ContinuousLock.md#can-the-second-check-stop-sign-in) separately.
 
 ### Check the first sign-in readings
 
@@ -56,7 +56,7 @@ For an independent view of the handoff, build a separate QEMU image with the opt
 
 This command writes only the guest image. It cannot export a manager EXE or replace the desktop shortcut target. Use the disposable owner trial guest described below. Keep the image and all logs in the lab. Run the regular release candidate separately because the extra observer can change timing.
 
-If a [full boot stops before the helpers start](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#when-windows-boot-history-was-unavailable), check for `Gauge boot_marker`. Check both `Trial offer=0` and an offer followed by a failed first approval. Use a fresh copy. The observer reads the marker once, about 28 seconds after starting. The service records the failed step only after it has decided to refuse the boot. The app never uses the diagnostic to approve a sign-in.
+If a [full boot stops before the helpers start](../../docs/ContinuousLock.md#when-windows-boot-history-was-unavailable), check for `Gauge boot_marker`. Check both `Trial offer=0` and an offer followed by a failed first approval. Use a fresh copy. The observer reads the marker once, about 28 seconds after starting. The service records the failed step only after it has decided to refuse the boot. The app never uses the diagnostic to approve a sign-in.
 
 | Reading | Meaning |
 | --- | --- |
@@ -73,7 +73,7 @@ The sample describes the marker at read time. It cannot establish when it appear
 
 The observer records the input desktop immediately before and after a Windows session state query. Look for three desktop and lock records from the same process in order, even if other processes write between them. `query_begin` gives the initial desktop. `state` gives the Windows lock flag. `query_end` gives the final desktop. The last two records share the end time. The observer writes the records after sampling, on the initial reading, on a state change or when it detects a desktop change during the check. Matching desktop names cannot exclude a change between the two reads.
 
-For the [display check](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#pending-qemu-checks), record the start and end of each host screen capture. Keep a record even when the image is identical to the last one. Mark a failed capture as missing. Never count the previous image as a new observation after a failure. Report the largest gap between captures and any VM pauses. Keep host and guest timestamps separate unless you can bound the difference between their clocks. A frame showing the user desktop before authentication rules out the guarantee. A collection of lock screen images cannot exclude a brief switch between captures.
+For the [display check](../../docs/ContinuousLock.md#pending-qemu-checks), record the start and end of each host screen capture. Keep a record even when the image is identical to the last one. Mark a failed capture as missing. Never count the previous image as a new observation after a failure. Report the largest gap between captures and any VM pauses. Keep host and guest timestamps separate unless you can bound the difference between their clocks. A frame showing the user desktop before authentication rules out the guarantee. A collection of lock screen images cannot exclude a brief switch between captures.
 
 On a fallback boot, the diagnostic provider records `Trial watch_locked_sid` for each approval. Both session numbers must match the eventual Windows sign-in. The same provider process must record both approvals, one before preparing the password and one afterwards. The verifier checks this sequence on images with `Gauge observer enabled`. Older captures without either marker do not establish that the service checked the lock flag.
 
@@ -84,8 +84,8 @@ For the paired checks, run a control boot after an unexpected reset. Verify both
 - Simulate a session change after the first approval. Keep both readings locked, vacant and connected to the same console. Record that the service processed the change and refused the second request.
 - In a separate copy, change only one intervening poll to report an unlocked session. Leave both approval queries and session notifications alone. Verify that the second query still finds a vacant, connected and locked console. Require a refusal within 15 seconds of the first approval so expiry alone cannot explain it.
 - Restart the service between requests. The provider can detect the loss of the original process before asking for the second approval. Distinguish that cancellation from a negative reply or a timeout.
-- [Restart the service after both approvals](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#service-restart-after-both-approvals). Confirm the Windows lock request and cleanup receipt before the restart. Check that the replacement service started before the final check. Require `watch_unconfirmed=1`, successful cleanup of the unchanged request, cancellation and input release.
-- [Release input before handoff](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#what-if-the-input-helper-releases-input-but-keeps-running). In the disposable guest, delay the provider after the lock request. Have the input helper release input after observing its own cleanup receipt. Keep it running through the provider's final check. Require `input_unconfirmed=1`, cleanup and cancellation. Confirm that the same helper was still alive after cancellation. A helper exit alone tests a different check.
+- [Restart the service after both approvals](../../docs/ContinuousLock.md#service-restart-after-both-approvals). Confirm the Windows lock request and cleanup receipt before the restart. Check that the replacement service started before the final check. Require `watch_unconfirmed=1`, successful cleanup of the unchanged request, cancellation and input release.
+- [Release input before handoff](../../docs/ContinuousLock.md#what-if-the-input-helper-releases-input-but-keeps-running). In the disposable guest, delay the provider after the lock request. Have the input helper release input after observing its own cleanup receipt. Keep it running through the provider's final check. Require `input_unconfirmed=1`, cleanup and cancellation. Confirm that the same helper was still alive after cancellation. A helper exit alone tests a different check.
 - Stop one [lock helper](../../docs/Recovery22.md#lock-helpers-and-crash-recovery) after the provider saves the lock request. Keep the helper alive after it signals that it has stopped. Require `lock_helper_unavailable=0`, removal of the unchanged request, cancellation and input release. Match the process ID at readiness and after cancellation. Check that Windows still allows one manual sign-in.
 
 - In separate disposable [marker tests](../../docs/Recovery22.md#what-if-the-lock-request-or-desktop-changes), remove the app's own unchanged request or simulate an unavailable input desktop after creating the marker. Verify both service approvals and marker creation before the fault. Require `cancel_error=0`, `handoff_unconfirmed=1`, cancellation and input release without expiry. Check for an absent request in the first case and successful cleanup in the second. Save proof of a vacant console before manual input. Repeat without the fault to check recovery.
@@ -100,9 +100,9 @@ On a fallback boot with `Callback timing=2`, keep recording before manual input 
 
 The `gap` value is the longest time in milliseconds between passes through the observer loop since it started. It does not locate the gap or measure the time between every pair of lock queries. A complete report shows that the observer was still running. It cannot establish uninterrupted protection.
 
-If the service starts late, it can skip trace lines more than 12 seconds old. In observer images it forwards up to 21 skipped query records (12 in older images) with the prefix `Earlier` for manual review. These records may come from another boot. The replay ignores them. When the log contains `Gauge observer enabled` and the provider submits credentials, the extra check requires a complete live query that ended before submission. A missing sign-in notification still fails the check. See the [reset test](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#which-desktop-was-active-when-windows-reported-an-unlocked-session).
+If the service starts late, it can skip trace lines more than 12 seconds old. In observer images it forwards up to 21 skipped query records (12 in older images) with the prefix `Earlier` for manual review. These records may come from another boot. The replay ignores them. When the log contains `Gauge observer enabled` and the provider submits credentials, the extra check requires a complete live query that ended before submission. A missing sign-in notification still fails the check. See the [reset test](../../docs/ContinuousLock.md#which-desktop-was-active-when-windows-reported-an-unlocked-session).
 
-For the [v0.3.0 investigation](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md), replay a completed capture with the extra check below. Use the same profile that produced the logs.
+For the [v0.3.0 investigation](../../docs/ContinuousLock.md), replay a completed capture with the extra check below. Use the same profile that produced the logs.
 
 ```powershell
 .\scripts\lab.ps1 suite full $CaptureFolder --require-locked-start
@@ -118,21 +118,76 @@ For each expected automatic sign-in, the observer must record one sign-in notifi
 
 The service reads the account name before querying the session state. If the eventual sign-in session already appears active or unlocked but the name lookup did not identify the test account, strict replay flags the ambiguity. A locked poll for the test account must also report an active connection when the capture includes that field. Older logs can lack the connection field. A late poll can contradict the saved capture if its query began before the cutoff.
 
-To [compare a poll with the helpers](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), use the end of the poll's `sample` interval. Match both helper process IDs to their `ready` and `WTS=5` records. Compare guest times because the service lists processes before writing the poll and the helpers can defer their logs.
+To [compare a poll with the helpers](../../docs/ContinuousLock.md#how-early-did-windows-identify-the-signed-in-user), use the end of the poll's `sample` interval. Match both helper process IDs to their `ready` and `WTS=5` records. Compare guest times because the service lists processes before writing the poll and the helpers can defer their logs.
 
 The observer records when its sign-in query starts and ends, including for a locked result. If a helper recorded a lock notification by the end of the query, the reading may already reflect that lock. The replay flags the timing as inconclusive. For older captures without a query interval it uses the report time. A late report alone cannot establish what Windows showed at sign-in.
 
-The replay checks session state changes from the optional desktop observer in diagnostic builds. An unlocked or unknown state fails the check even if the service later reports a locked session. In [two QEMU boots](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#what-did-the-second-observer-see) the service missed an earlier unlocked reading.
+The replay checks session state changes from the optional desktop observer in diagnostic builds. An unlocked or unknown state fails the check even if the service later reports a locked session. In [two QEMU boots](../../docs/ContinuousLock.md#what-did-the-second-observer-see) the service missed an earlier unlocked reading.
 
 The replay also checks input desktop readings from the lock helpers and the desktop observer. A reading of 0 identifies Winlogon. A reading of 1 identifies Default and requires review. Other values leave the desktop unconfirmed. A change to Default can occur while the lock screen remains visible. These readings cannot establish which pixels appeared on screen or whether an app received input. Older logs can lack desktop samples altogether.
 
-The [v0.2.2 lock helpers](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#can-writing-the-log-delay-a-lock-request) write their events after their lock loops end. Read each event's guest time. File order across processes can differ from event order. New observer builds report `Gauge observer enabled trace=deferred`. On an app sign-in, strict replay requires both complete batches before manual input, even if the log lost every batch marker. A Windows-managed sign-in does not start these helpers. For older builds, a batch marker still triggers both checks. Each must match its original process ID and reported event count. A missing batch, overflow or incomplete write leaves the evidence inconclusive. A later log cannot fill the gap. Older logs without batch markers still use the original checks.
+The [v0.2.2 lock helpers](../../docs/ContinuousLock.md#can-writing-the-log-delay-a-lock-request) write their events after their lock loops end. Read each event's guest time. File order across processes can differ from event order. New observer builds report `Gauge observer enabled trace=deferred`. On an app sign-in, strict replay requires both complete batches before manual input, even if the log lost every batch marker. A Windows-managed sign-in does not start these helpers. For older builds, a batch marker still triggers both checks. Each must match its original process ID and reported event count. A missing batch, overflow or incomplete write leaves the evidence inconclusive. A later log cannot fill the gap. Older logs without batch markers still use the original checks.
 
-The check also flags a [desktop switch notification](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#did-windows-report-a-desktop-switch-before-locking) (`WTS=15`) or an unlock notification (`WTS=8`) before manual input. The observer's periodic `sample` combines the input desktop number times ten with the last session flag. Only zero indicates both Winlogon and a locked reading. A sample can reveal a problem even when the log lacks the individual change record.
+The check also flags a [desktop switch notification](../../docs/ContinuousLock.md#did-windows-report-a-desktop-switch-before-locking) (`WTS=15`) or an unlock notification (`WTS=8`) before manual input. The observer's periodic `sample` combines the input desktop number times ten with the last session flag. Only zero indicates both Winlogon and a locked reading. A sample can reveal a problem even when the log lacks the individual change record.
 
 Helpers can report events in batches. The replay reads past the checkpoint up to the next boot. It flags a contradictory desktop reading, observer state or notification if the guest time is earlier than or equal to a time in the saved prefix, or if the order is ambiguous. It also checks delayed helper lock notifications against the sign-in query. Late records cannot supply missing evidence for a pass.
 
 The flag is for offline replay. It does not change the live test sequence or its timeouts. **A pass cannot prove continuous locking.** The last recorded guest timestamp can precede the operator's first input. Unrecorded activity, gaps between samples and events after that timestamp can still escape this check. The existing checks for later events still apply.
+
+### Record the display and input
+
+This check records whether the user's desktop appears or accepts input while Windows reports an unlocked session. Add `--display-probe` to the observer build.
+
+```powershell
+.\scripts\lab.ps1 build --zig $Zig --owner-trial --observe-sign-in --display-probe --output $Image
+```
+
+**Never install this image outside a disposable guest.** It opens a magenta window on the user's desktop. It counts key presses and clicks but stores no key codes. It leaves input unblocked on every second fallback boot.
+
+Start QEMU with a second QMP socket on `127.0.0.1` and a 1280 × 800 display. The [recorder](record_display.py) reads the screen and the [probe page](DisplayProbe.h) from the QEMU process without pausing the guest. Use `--reset` to begin with an unexpected reset. Add `--input 45` on boots with unblocked input. Pass the same log file that receives the guest's serial output.
+
+```powershell
+pythonw tests\qemu\record_display.py --pid $QemuPid --qmp $Port --serial $Log --output $Run --seconds 560 --reset
+```
+
+Create a file named `stop` in the output folder to end the recording. Unlock the guest by hand before that. The probe then flashes its window and the recorder sends ten test inputs. Analyse the recording afterwards.
+
+```powershell
+pythonw tests\qemu\analyze_display.py $Run --frames --after 160 --limit 400
+```
+
+Check these values in `summary.json`.
+
+| Value | What to look for |
+| --- | --- |
+| `dropped`, `failed` | Both must be zero. |
+| `cadence_interval` | The longest gap between screen samples near the unlocked reading. |
+| `clock_late_at_most_ms` | The limit on how late a converted guest time can be. |
+| `guest_stalls` | Any stall over 20 ms during the unlocked reading leaves the result inconclusive. |
+| `desktop` | The input desktop. `0` is Winlogon, `1` is Default and `9` is unknown. |
+| `canary_before_unlock` | Any value above zero means the user's desktop was visible. |
+| `default_input_before_unlock` | Input that reached the magenta window before the manual unlock. |
+| `flash_control` | The flashes that the recording showed. Windows does not draw every short flash. |
+
+Review the exported frames as well. Windows can take longer to draw the magenta window than to switch desktops. Keep recordings in the lab because frames can show account details.
+
+### Check whether an ordinary app receives input
+
+Add `--key-listener` to the observer build. The test program in the Startup folder then opens a small window as the signed-in user.
+
+```powershell
+.\scripts\lab.ps1 build --zig $Zig --owner-trial --observe-sign-in --key-listener --output $Image
+```
+
+The [listener](KeyListener.cs) reports F6, F7, the space bar and left clicks to the serial log. It counts any other key without naming it. Each `KEYS via=` line gives the method, the Windows lock flag and the input desktop.
+
+1. Wait for `KEYS ready`. Check that it reports `elevated=False`.
+2. Wait for `KEYS now state=0 desktop=Default`. Windows is then locked and the lock screen is on the user's desktop. An ordinary app reports the Winlogon desktop as `unavailable`.
+3. Send one input. Windows can switch to the password prompt afterwards, so wait for step 2 again before the next one.
+4. Unlock the guest. Click the window, then send the same inputs as a control.
+5. Press Windows + L and repeat steps 2 and 3 for comparison.
+
+Check the `KEYS other` totals before and after you type the password. An increase means that the app saw those keys.
 
 ### Desktop switch notifications
 
@@ -191,7 +246,7 @@ The controller must check that the lab is idle before starting, append serial ou
 
 Before the reset, record the latest Kernel-Power event 41 with its time or confirm that there is no such event. After the reset, require a full boot (Kernel-Boot event 27, type 0). Its time must be later than the previous event 41 and the previous boot time, if recorded. Both event 41 and EventLog event 6008 must have times at or after the new boot.
 
-Windows can [reuse record numbers after a reset](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#when-windows-boot-history-was-unavailable). A higher number alone cannot confirm a new crash. If the clock moves backwards, records conflict or an older capture lacks the required times, the verifier cannot confirm the reset. This check identifies the boot to review. The suite checks sign-in and locking separately.
+Windows can [reuse record numbers after a reset](../../docs/ContinuousLock.md#when-windows-boot-history-was-unavailable). A higher number alone cannot confirm a new crash. If the clock moves backwards, records conflict or an older capture lacks the required times, the verifier cannot confirm the reset. This check identifies the boot to review. The suite checks sign-in and locking separately.
 
 ### Quick
 
@@ -223,7 +278,7 @@ Save the crash replay through unlock first. For a separate control, press Window
 
 Require a new crash record, a full boot with a later timestamp, an unchanged LSA 320 record and a service approval tied to that boot's event number and timestamp. The event number alone can go backwards after a reset. A recorded boot history failure rules out a pass. The absence of that failure cannot establish that the screen stayed locked.
 
-In the [first recurring reset](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on), the lock notification arrived before the sign-in notification. The verifier reports both times and refuses the checkpoint. Preserve the log in its original order. Report any subsequent manual unlock separately.
+In the [first recurring reset](../../docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on), the lock notification arrived before the sign-in notification. The verifier reports both times and refuses the checkpoint. Preserve the log in its original order. Report any subsequent manual unlock separately.
 
 ### Standard and Full
 
@@ -289,6 +344,6 @@ In the [v0.2.0 one-boot test](../../docs/Full20.md#provider-exit), Windows initi
 
 A single unlocked session sample before manual unlock fails the strict startup check, even if input stayed blocked. Report the session flag, what appeared on the display and any input the test window received separately.
 
-The replay also flags `Default` after a lock notification. In [two diagnostic runs](https://github.com/ProtagNeptune/Always-Locked-Autologin/blob/e183e56ca4588bf0734ee50b26a2c5c467b0ea57/docs/ContinuousLock.md#what-did-the-second-observer-see), Windows still reported a lock and the capture showed the lock screen. Record whether the reading came before or after the lock. A desktop name alone cannot establish exposure.
+The replay also flags `Default` after a lock notification. In [two diagnostic runs](../../docs/ContinuousLock.md#what-did-the-second-observer-see), Windows still reported a lock and the capture showed the lock screen. Record whether the reading came before or after the lock. A desktop name alone cannot establish exposure.
 
 Missing observations or a missed fault window leave the affected question open. Successful samples alone cannot prove a guarantee. Keep the warning until we can explain what prevents access even if the app stops running.

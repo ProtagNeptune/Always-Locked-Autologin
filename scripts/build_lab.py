@@ -58,7 +58,9 @@ def media(files):
 
 
 def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=False, test_media=True,
-                observe_sign_in=False):
+                observe_sign_in=False, display_probe=False, key_listener=False):
+    if (display_probe or key_listener) and not observe_sign_in:
+        raise ValueError("The display probe and key listener require the sign-in observer.")
     if observe_sign_in and not (owner_trial and test_media):
         raise ValueError("The sign-in observer requires Windows trial media.")
     if owner_trial and (not manager or frozen_watch):
@@ -89,8 +91,9 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
             *libs, "-lwtsapi32")
     if observe_sign_in:
         cc.append("-DLAB_OBSERVE_SIGN_IN")
+    probe = ["-DLAB_DISPLAY_PROBE", "-lgdi32"] if display_probe else []
     run(*cc, NATIVE / "Helper.c", "-o", "Helper.exe", "-Wl,--entry,WinMainCRTStartup",
-        *libs, "-lwtsapi32", "-ldwmapi")
+        *libs, "-lwtsapi32", "-ldwmapi", *probe)
     run(*cc, "-shared", NATIVE / "LabView.c", "-o", "LabView.dll",
         "-Wl,--entry,_DllMainCRTStartup", *libs, "-lole32", "-lsecur32", "-lcrypt32", "-lshell32")
     cs = [csc, "/nologo", "/target:winexe", "/r:System.Security.dll"]
@@ -99,9 +102,11 @@ def compile_lab(zig, work, manager=False, *, frozen_watch=False, owner_trial=Fal
                if owner_trial else [])
     components = ["Watch", "Notice" if owner_trial else "Entry"]
     if test_media:
-        run(*cs, *(["/define:OWNER_TRIAL"] if owner_trial else []),
+        listener = (["/platform:x64", "/define:LAB_KEY_LISTENER", "/r:System.Windows.Forms.dll",
+                     "/r:System.Drawing.dll"] if key_listener else [])
+        run(*cs, *(["/define:OWNER_TRIAL"] if owner_trial else []), *listener,
             "/r:System.ServiceProcess.dll", "/out:Check.exe", GUEST / "check.cs",
-            MANAGED / "common.cs", MANAGED / "state.cs")
+            MANAGED / "common.cs", MANAGED / "state.cs", *([GUEST / "KeyListener.cs"] if key_listener else []))
         components.append("Gauge")
     for name in components:
         source = GUEST if name == "Gauge" else MANAGED
@@ -155,7 +160,8 @@ def package_lab(work):
     return media(files)
 
 
-def build(zig, output, manager, *, owner_trial, frozen_watch, observe_sign_in=False):
+def build(zig, output, manager, *, owner_trial, frozen_watch, observe_sign_in=False,
+          display_probe=False, key_listener=False):
     # Keep the shortcut target intact until the compiler and any requested
     # media export succeed. Stage on the same volume for a single rename.
     if observe_sign_in and (not owner_trial or not output or manager or frozen_watch):
@@ -171,7 +177,8 @@ def build(zig, output, manager, *, owner_trial, frozen_watch, observe_sign_in=Fa
         work = Path(folder)
         disk = compile_lab(zig, work, bool(manager) or frozen_watch or observe_sign_in,
                            frozen_watch=frozen_watch, owner_trial=owner_trial,
-                           test_media=bool(output), observe_sign_in=observe_sign_in)
+                           test_media=bool(output), observe_sign_in=observe_sign_in,
+                           display_probe=display_probe, key_listener=key_listener)
         if output:
             with output.open("xb") as stream:
                 stream.write(disk)
@@ -195,7 +202,15 @@ def main():
     parser.add_argument("--observe-sign-in", action="store_true",
                         help="QEMU only. With --owner-trial and --output, include a desktop observer in the image. "
                              "Never export a standalone EXE or update the shortcut target.")
+    parser.add_argument("--display-probe", action="store_true",
+                        help="QEMU only. With --observe-sign-in, add the shared memory probe and leave input "
+                             "unblocked on every second fallback boot.")
+    parser.add_argument("--key-listener", action="store_true",
+                        help="QEMU only. With --observe-sign-in, make the Startup test program report how test "
+                             "keys and clicks reach an ordinary app.")
     args = parser.parse_args()
+    if (args.display_probe or args.key_listener) and not args.observe_sign_in:
+        parser.error("--display-probe and --key-listener require --observe-sign-in")
     if args.observe_sign_in and (not args.owner_trial or not args.output or args.manager):
         parser.error("--observe-sign-in requires --owner-trial and --output without --manager")
     if args.owner_trial and args.frozen_watch:
@@ -224,7 +239,8 @@ def main():
         raise ctypes.WinError()
     manager = build(args.zig.resolve(), output, manager,
                     owner_trial=args.owner_trial, frozen_watch=args.frozen_watch,
-                    observe_sign_in=args.observe_sign_in)
+                    observe_sign_in=args.observe_sign_in, display_probe=args.display_probe,
+                    key_listener=args.key_listener)
     if manager:
         print(f"Created the manager at {manager}")
     if output:

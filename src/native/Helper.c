@@ -175,6 +175,30 @@ static DWORD flags(BOOL requireSignedInState)
     return v;
 }
 
+#ifdef LAB_DISPLAY_PROBE
+#include "../../tests/qemu/DisplayProbe.h"
+// QEMU only. Every second fallback boot leaves input unblocked so the test can
+// tell whether the session itself accepts input before Windows locks it.
+static BOOL holdInput(BOOL hold)
+{
+    static BOOL open;
+    if (hold)
+    {
+        DWORD boots = 0, size = sizeof(boots);
+        RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"ProbeBoots",
+                     RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, NULL, &boots, &size);
+        open = boots & 1;
+        ++boots;
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\HomeRecoveryLab", L"ProbeBoots", REG_DWORD,
+                        &boots, sizeof(boots));
+        record(role, "probe_open", open);
+    }
+    return open || BlockInput(hold);
+}
+#else
+#define holdInput BlockInput
+#endif
+
 void WINAPI WinMainCRTStartup(void)
 {
     int c = caseNum();
@@ -262,7 +286,7 @@ void WINAPI WinMainCRTStartup(void)
         if (!ready)
             ExitProcess(10);
         DWORD began = GetTickCount();
-        BOOL held = BlockInput(TRUE);
+        BOOL held = holdInput(TRUE);
         if (!held)
         {
             record(role, "held", 0);
@@ -373,7 +397,7 @@ void WINAPI WinMainCRTStartup(void)
         // Capture both ends of the call before any trace I/O can delay them.
         SYSTEMTIME before, after;
         GetLocalTime(&before);
-        BOOL released = BlockInput(FALSE);
+        BOOL released = holdInput(FALSE);
         // If release failed, exit before any file I/O. Windows restores
         // input when the blocking thread exits.
         if (!withdrawn || !released)
@@ -427,6 +451,10 @@ void WINAPI WinMainCRTStartup(void)
 #ifdef LAB_OBSERVE_SIGN_IN
     if (id == 3)
         record(role, "switch_monitor", switches != NULL);
+#endif
+#ifdef LAB_DISPLAY_PROBE
+    if (id == 3)
+        startProbe();
 #endif
     mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
