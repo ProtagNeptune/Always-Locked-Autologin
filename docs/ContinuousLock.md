@@ -122,6 +122,23 @@ The [updated helpers](Recovery22.md#what-if-windows-reports-a-lock-before-sign-i
 
 On both ordinary resets the observer saw the attached session unlocked before the helpers received sign-in. Both startup programs survived unlock. The service reports overlapped on both boots, so neither run earned a passing recovery checkpoint. Improving how the helpers confirm a lock still leaves the earlier transition under Windows control.
 
+### Did input release explain the unlocked readings?
+
+**The helper reported releasing input later on both boots.** We compared the [two saved pre-input captures](Recovery22.md#repeat-on-a-fresh-copy-of-the-same-image) from the diagnostic build. These are guest clock times. We checked the observer findings separately because the failed recovery checks produced no checkpoints.
+
+| Observation | First reset | Repeat |
+| --- | --- | --- |
+| Input helper reported blocking input | 01:59:01.102 | 02:21:58.033 |
+| Provider submitted sign-in | 01:59:01.224 | 02:21:58.246 |
+| Observer read unlocked | 01:59:02.317 | 02:21:59.608 |
+| Observer read locked | 01:59:02.416 | 02:21:59.713 |
+| Input helper began releasing input | 01:59:02.420 | 02:21:59.761 |
+| Observer first identified the Default input desktop | 01:59:24.125 | 02:22:33.145 |
+
+The observer identified Winlogon on both sides of each unlocked and locked query. The helper began releasing input 4 ms and 48 ms after the respective locked readings. Those times show when the helper acted. They cannot establish whether Windows restored input independently.
+
+Strict analysis flagged both the early unlocked readings and the later Default desktop readings. The nearest service polls before and after each Default reading still reported a locked session attached to the console. Neither the session flag nor the desktop name tells us which pixels appeared on screen or whether an app received input. The [test window in an earlier run](Recovery22.md#did-the-window-see-the-first-unlocked-reading) opened too late to settle that question.
+
 ## What cancels fallback before sign-in?
 
 The development version checks that its session is [attached to the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) and that [the input desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) is Winlogon. Checking just the desktop name is insufficient. A disconnected session can report the desktop it would use on reconnect.

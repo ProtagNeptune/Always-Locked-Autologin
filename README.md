@@ -199,6 +199,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Lock request disappeared or the desktop check failed](docs/ContinuousLock.md#can-the-final-check-detect-a-missing-lock-request-or-unreadable-desktop) | The app cancelled both times. Manual sign-in worked and both programs started. |
 | [Unexpected reset after a policy pause](docs/ContinuousLock.md#did-the-policy-pause-survive-an-unexpected-reset) | The pause survived. Both programs started after one manual sign-in. |
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
+| [Two resets with the updated helpers](docs/ContinuousLock.md#did-input-release-explain-the-unlocked-readings) | Windows reported an unlocked session before the helper released input. We could not tell whether an app could receive input then. |
 | [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
