@@ -431,9 +431,34 @@ On `retry116.img`, the [crash recovery replay](../tests/qemu/Suite.md#crash-with
 
 ### Pre-existing Windows lock setting
 
-On 2027-01-02 we tested `retry116.img` on a fresh Windows 11 Home 26300.10251 guest where `ForceAutoLockOnLogon` already existed as DWORD `0` before `ownercrash` setup. After an unexpected reset (`Boot event=27 record=789 type=0`, events 41 and 6008, no LSA event 320), both service approvals passed (05:51:24.802 and 05:51:25.238). At 05:51:25.238 the provider detected the existing value (`Trial native_skip=0`) and cancelled without creating a session marker or submitting credentials (`Trial cancelled=1`). The input helper released input 2 ms later at 05:51:25.240 (110 ms total block).
+On 2027-01-02 we tested `retry116.img` on fresh Windows 11 Home 26300.10251 guests where `ForceAutoLockOnLogon` already existed as DWORD `0` before `ownercrash` setup. After an unexpected reset, both service approvals passed, the provider detected the existing value (`Trial native_skip=0`) and cancelled without creating a session marker or submitting credentials (`Trial cancelled=1`). The input helper released input promptly (`Input released=1`).
 
-All eight pre-input console polls showed no signed-in user. Windows accepted one manual password sign-in at 05:52:22.738, Explorer started at 05:52:35.277, and all 52 signed-in polls over the next 45 seconds reported an unlocked session with no lock notification. A host test-script key error stopped the post-login registry readback, so this run verifies cancellation and manual sign-in rather than the final registry state after unlock.
+In the follow-up run, all pre-input console polls showed no signed-in user. Windows accepted one manual password sign-in at 06:46:48.142, both the Run program (06:47:18.680) and Startup program (06:47:25.710) launched unlocked, and all 177 signed-in polls reported an unlocked session with zero lock notifications. The ad-hoc post-login serial readback did not reach the log, so this run verifies cancellation, input release and unlocked manual recovery rather than the registry value after unlock.
+
+## Standard suite on the v0.2.2 build
+
+On 2027-01-02 we ran the 13-step [Standard suite](../tests/qemu/Suite.md#standard-and-full) on a clean non-observer v0.2.2 owner-trial image on Windows 11 Home 26300.10251. The guest image had SHA-256 `1730ca0321d1a142348e6851a297e096788a2b7b7c3e14a70307433a311c5044` and its embedded manager EXE had SHA-256 `1eebf07d7f86ea8118939079b45b80e9fb327d732feaf5d8f7f1d65cfdaef801`.
+
+All 13 automated checks passed with zero errors (`owneralways`, `native`, `owneroff`, `reset`, `ownerpower`, `cold`, `ownerhybrid`, `hybrid`, `ownerchange`, `rejection`, `ownerrecover`, `pause125` and `unlock125`). The `pause125` step paused QEMU for 125.163 seconds on its second fresh child after an earlier freeze hit the abandonment case described below. Replay reported unlock leads of 112 ms on `native`, 346 ms on `reset`, 70 ms on `hybrid` and 598 ms on `pause125`.
+
+**Strict replay still failed on all six automatic sign-in boots.** Even without the extra sign-in observer, the service recorded an unlocked session (`Gauge WTS=5 state=1`) on all four fallback boots (`off`, `reset`, `cold` and `hybrid`). On `native`, Windows signed in before the service started. On `pause125`, the input helper recorded a lock notification before the service sampled sign-in.
+
+## What if Windows resets sign-in without reporting a result?
+
+During two `pause125` attempts on the Standard image above, QEMU froze the guest 2 ms after the provider wrote its Windows lock request. After QEMU resumed 125.151 seconds later, Windows Logon UI reset the sign-in screen and called `SetUsageScenario` without calling `ReportResult`.
+
+Previously, `SetUsageScenario` removed the unchanged `ForceAutoLockOnLogon` request (`Trial native_cleanup=0`) but did not release input or delete the volatile `Auto<session>` marker. On that boot, input stayed blocked for 26.4 seconds until the input helper timed out (`Input timeout=1`), both lock helpers stayed running for 88.4 seconds, and the stale session marker remained in the registry.
+
+[LabView.c](../src/native/LabView.c) now handles an abandoned submission in `scenario()` via `abandonPendingSignIn()`. When `submissionPending` is still set, the provider immediately signals the input helper to release keyboard and mouse input, deletes its volatile session marker (`Trial cancel_error=0`), removes any unchanged `ForceAutoLockOnLogon` request (`Trial native_cleanup=0`) and logs `Trial abandoned=1`. [verify_boots.py](../scripts/verify_boots.py) and [tests/test_lab.py](../tests/test_lab.py) reject `Trial abandoned=1` on any expected automatic sign-in.
+
+On 2027-01-02 we tested this change on Windows 11 Home 26300.10251 using observer image SHA-256 `367c38774a0fec9096ce750228b8f01787c67355df1ea0a7dd2a6c5f88afe8bc`.
+
+| Test | Guest observation |
+| --- | --- |
+| Normal crash recovery control | Passed `suite crash` on the first unexpected reset with zero errors and zero unlock lead. Strict replay still failed on early unlocked readings from the desktop observer (09:02:46.413) and service (09:02:46.638) plus a later switch to `Default` while locked (09:03:17.219). |
+| Abandoned sign-in after a 125-second freeze | At 09:13:24.907, `SetUsageScenario` logged `Trial cancel_error=0`, `Trial native_cleanup=0` and `Trial abandoned=1` (09:13:24.909). The input helper released input in the same millisecond (`09:13:24.907`, `Input cancelled=1`, `Input released=1`). Both lock helpers exited within 83 ms (09:13:24.937 and 09:13:24.990). One manual password sign-in succeeded at 09:13:49.032, both Run and Startup launched unlocked, and all 179 signed-in polls reported an unlocked session with zero lock notifications. |
+
+This fix recovers manual access promptly if Windows abandons a submitted sign-in. It does not establish continuous locking on boots where Windows proceeds with automatic sign-in.
 
 ## What if the session changes after the second approval?
 

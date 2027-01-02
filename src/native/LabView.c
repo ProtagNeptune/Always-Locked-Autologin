@@ -667,6 +667,24 @@ static void finishWindowsLock(BOOL passwordResult)
     ReleaseSRWLockExclusive(&requestGuard);
 }
 
+// If Logon UI resets the usage scenario without calling ReportResult, release
+// input immediately and remove the automatic session marker and lock hint.
+static void abandonPendingSignIn(void)
+{
+    BOOL abandoned = FALSE;
+    AcquireSRWLockExclusive(&requestGuard);
+    abandoned = InterlockedExchange(&submissionPending, 0) != 0;
+    if (abandoned)
+    {
+        finishInputAttempt(TRUE);
+        cancelAttempt();
+    }
+    clearRequest(FALSE);
+    ReleaseSRWLockExclusive(&requestGuard);
+    if (abandoned)
+        record("Trial", "abandoned", 1);
+}
+
 // The caller holds requestGuard until it publishes or cancels this attempt.
 // Only a new request with a saved recovery receipt sets lockKey.
 static void requestWindowsLock(DWORD inputHelper)
@@ -1036,7 +1054,7 @@ static Users users = {&uv};
 
 static HRESULT WINAPI scenario(View *x, CREDENTIAL_PROVIDER_USAGE_SCENARIO s, DWORD flags)
 {
-    finishWindowsLock(FALSE);
+    abandonPendingSignIn();
     if (s != CPUS_LOGON)
         return E_NOTIMPL;
     note("SetUsageScenario", s);
