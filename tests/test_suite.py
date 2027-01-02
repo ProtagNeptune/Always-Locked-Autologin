@@ -99,6 +99,46 @@ class SuiteTests(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 self.assertIn("--require-stop-code needs", err.getvalue())
 
+    def test_switch_monitor_registration(self):
+        header = "23:59:59.600 Gauge desktop_events=1\n"
+        ready = "23:59:59.700 Observe ready=1 pid=17\n"
+        monitor = "23:59:59.701 Observe switch_monitor=1 pid=17\n"
+        submit = "00:00:00.001 Trial submitted=1 pid=18\n"
+
+        def findings(boot, tail=""):
+            return [e for e in suite.locked_start(boot, tail) if "desktop switch" in e]
+
+        self.assertEqual(findings(header), [])  # Windows-managed sign-in
+        self.assertEqual(findings(ready + submit), [])  # Earlier observer
+        self.assertEqual(findings(header + ready + monitor + submit), [])
+        self.assertTrue(findings(ready + monitor + submit, header))
+        for bad in ("", header * 2, header.replace("events=1", "events=2")):
+            self.assertTrue(findings(bad + ready + monitor + submit))
+        for bad in ("", monitor * 2, monitor.replace("=17", "=19"), monitor.replace("monitor=1", "monitor=0"),
+                    monitor.replace(".701", ".699"), monitor.replace("23:59:59.701", "00:00:00.001")):
+            self.assertTrue(findings(header + ready + bad + submit))
+
+    def test_switch_delivery_during_and_after_startup(self):
+        boot = ("23:59:59.600 Gauge desktop_events=1\n"
+                "23:59:59.700 Observe ready=1 pid=17\n"
+                "23:59:59.700 Observe switch_monitor=1 pid=17\n"
+                "23:59:59.800 Trial submitted=1 pid=18\n"
+                "23:59:59.900 Gauge WTS=5 sid=1 user=LabSeat state=0\n"
+                "00:00:00.010 Gauge WTS=7 sid=1 user=LabSeat state=0\n")
+        tick = "00:00:00.020 Observe switch_tick=4294967295 pid=17\n"
+        desk = "00:00:00.020 Observe switch_desk=0 pid=17\n"
+        pair = tick + desk
+        # A switch matters even when Winlogon is back by delivery.
+        self.assertIn("desktop switch notification", suite.locked_start(boot + pair)[0])
+        self.assertIn("delayed report", suite.locked_start(boot, pair.replace(".020", ".010"))[0])
+        self.assertEqual(suite.locked_start(boot, pair.replace("desk=0", "desk=1")), [])
+        self.assertTrue(any("incomplete" in e for e in suite.locked_start(boot + tick, desk)))
+        for bad in (tick, desk, desk + tick, tick + desk.replace("=17", "=19"),
+                    tick + desk.replace(".020", ".021"), pair.replace("desk=0", "desk=3"),
+                    pair.replace("4294967295", "4294967296")):
+            with self.subTest(bad=bad):
+                self.assertTrue(any("switch callback" in e for e in suite.locked_start(boot, bad)))
+
     def test_strict_observer_must_survive_handoff(self):
         boot = """23:59:59.600 Gauge observer enabled trace=deferred
 Callback timing=2

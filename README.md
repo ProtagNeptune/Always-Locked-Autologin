@@ -162,6 +162,8 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 **We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
+In [two QEMU tests](docs/Recovery22.md#how-long-was-the-desktop-usable), Windows reported the session unlocked while the sign-in screen still had control of input at the surrounding checks. The readings were 287 ms apart in one test and 426 ms apart in the other. Neither interval tells us how long anyone could see or use the desktop.
+
 We [tested Windows alone in QEMU for v0.2.2](docs/RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash). After a completed restart, Windows signed in automatically and the first observation showed a locked session. When we reset the VM during a restart countdown or after cancelling it, Windows waited for a password. Neither startup program ran until we signed in.
 
 Our crash simulations use a hard reset. [Recovery after a Windows stop error](docs/RestartStudy.md#did-windows-record-a-stop-error) remains unverified. In a separate reset test, the app could not confirm the boot history. Windows waited for a password and manual sign-in worked.
