@@ -134,6 +134,43 @@ Helpers can report events in batches. The replay reads past the checkpoint up to
 
 The flag is for offline replay. It does not change the live test sequence or its timeouts. **A pass cannot prove continuous locking.** The last recorded guest timestamp can precede the operator's first input. Unrecorded activity, gaps between samples and events after that timestamp can still escape this check. The existing checks for later events still apply.
 
+### Record the display and input
+
+This check records whether the user's desktop appears or accepts input while Windows reports an unlocked session. Add `--display-probe` to the observer build.
+
+```powershell
+.\scripts\lab.ps1 build --zig $Zig --owner-trial --observe-sign-in --display-probe --output $Image
+```
+
+**Never install this image outside a disposable guest.** It opens a magenta window on the user's desktop. It counts key presses and clicks but stores no key codes. It leaves input unblocked on every second fallback boot.
+
+Start QEMU with a second QMP socket on `127.0.0.1` and a 1280 × 800 display. The [recorder](record_display.py) reads the screen and the [probe page](DisplayProbe.h) from the QEMU process without pausing the guest. Use `--reset` to begin with an unexpected reset. Add `--input 45` on boots with unblocked input. Pass the same log file that receives the guest's serial output.
+
+```powershell
+pythonw tests\qemu\record_display.py --pid $QemuPid --qmp $Port --serial $Log --output $Run --seconds 560 --reset
+```
+
+Create a file named `stop` in the output folder to end the recording. Unlock the guest by hand before that. The probe then flashes its window and the recorder sends ten test inputs. Analyse the recording afterwards.
+
+```powershell
+pythonw tests\qemu\analyze_display.py $Run --frames --after 160 --limit 400
+```
+
+Check these values in `summary.json`.
+
+| Value | What to look for |
+| --- | --- |
+| `dropped`, `failed` | Both must be zero. |
+| `cadence_interval` | The longest gap between screen samples near the unlocked reading. |
+| `clock_late_at_most_ms` | The limit on how late a converted guest time can be. |
+| `guest_stalls` | Any stall over 20 ms during the unlocked reading leaves the result inconclusive. |
+| `desktop` | The input desktop. `0` is Winlogon, `1` is Default and `9` is unknown. |
+| `canary_before_unlock` | Any value above zero means the user's desktop was visible. |
+| `default_input_before_unlock` | Input that reached the magenta window before the manual unlock. |
+| `flash_control` | The flashes that the recording showed. Windows does not draw every short flash. |
+
+Review the exported frames as well. Windows can take longer to draw the magenta window than to switch desktops. Keep recordings in the lab because frames can show account details.
+
 ### Desktop switch notifications
 
 The two lock helpers must register before reporting readiness. A registration failure logs `switch_unavailable=1`. When either receives a switch, it signals withdrawal first and adds `switch=1` to its deferred trace. The timestamp can follow cancellation. Strict replay flags a switch in either helper even if the diagnostic observer missed it.

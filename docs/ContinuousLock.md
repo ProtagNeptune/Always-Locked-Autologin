@@ -611,7 +611,8 @@ The control boot started both programs behind the lock and kept them through unl
 | The provider cannot remove the marker after cancellation | In the [failed deletion test](Recovery22.md#what-if-the-provider-cannot-delete-the-session-marker-after-cancellation) (`Auto1\Hold`, `cancel_error=5`), `cancelAttempt()` wrote `Cancelled = 1` (`cancel_fallback=0`), released input and left a subsequent manual sign-in unlocked across 184 polls with both startup programs running. A blocked registry call that never returns remains untested. |
 | Other pre-existing values or a changed timestamp | In the [pre-existing DWORD 0 test](Recovery22.md#pre-existing-windows-lock-setting) (`scope121.img`), `trial.ps1 ownerremove` matched `baseline.json` after cancellation, manual sign-in and uninstall, confirming `ForceAutoLockOnLogon = 0` stayed intact. In the [changed timestamp test](Recovery22.md#changed-winlogon-key-timestamp-before-handoff) (`stamp121.img`), the provider logged `native_changed=0`, cancelled, released input and left the modified key untouched. Other non-zero pre-existing values remain untested. |
 | The local console changes | We [observed a detach during shutdown](Recovery22.md#did-the-service-detect-a-real-console-change). Repeat during sign-in. The simulated unreadable desktop tested the refusal decision only. Repeat the [two refusal tests](../tests/qemu/Suite.md#check-the-first-sign-in-readings) after a reset that reaches both checks. |
-| Display and input through sign-in | In the [first active input test](Recovery22.md#active-console-input-during-fallback-sign-in) (`scope121.img`), 252 display samples had zero missing frames and neither Run nor Task Manager opened, though the burst arrived after the locked reading. In the [mid-window repeat](Recovery22.md#active-console-input-during-fallback-sign-in) (`prov126.img`), `Ctrl + Alt + Del` arrived while `Input` held `BlockInput(TRUE)` and broke the block (`BlockInput(FALSE)` returned `FALSE`, triggering `ExitProcess(12)` without flushing). Even with `BlockInput` cancelled and `Win + R` and `Ctrl + Shift + Esc` sent across the 141 ms unlocked-to-locked interval on `Winlogon`, neither opened and both startup programs ran behind the lock across 246 display samples (zero missing frames, with a 3.22-second capture pause during the synchronous key burst). This proves empirically that `Ctrl + Alt + Del` cancels `BlockInput(TRUE)` during sign-in and cannot provide a v0.3.0 guarantee. |
+| Display and input through sign-in | In the [first active input test](Recovery22.md#active-console-input-during-fallback-sign-in) (`scope121.img`), 252 display samples had zero missing frames and neither Run nor Task Manager opened, though the burst arrived after the locked reading. In the [mid-window repeat](Recovery22.md#active-console-input-during-fallback-sign-in) (`prov126.img`), `Ctrl + Alt + Del` arrived while `Input` held `BlockInput(TRUE)` and broke the block (`BlockInput(FALSE)` returned `FALSE`, triggering `ExitProcess(12)` without flushing). Even with `BlockInput` cancelled and `Win + R` and `Ctrl + Shift + Esc` sent across the 141 ms unlocked-to-locked interval on `Winlogon`, neither opened and both startup programs ran behind the lock across 246 display samples (zero missing frames, with a 3.22-second capture pause during the synchronous key burst). This proves empirically that `Ctrl + Alt + Del` cancels `BlockInput(TRUE)` during sign-in and cannot provide a v0.3.0 guarantee. In [four later resets](#was-the-desktop-visible-or-usable-during-the-unlocked-reading) sampled about every 5 ms, the screen and input desktop stayed on the sign-in screen throughout the unlocked reading. Still to test: whether an ordinary app can receive a key pressed on the lock screen. |
+| Cold boot after enrolment | The app [declined one cold boot](#why-did-the-cold-boot-stop-at-manual-sign-in). Repeat it and record when Windows writes the new boot record. |
 
 If the helper stops after the final check, record that as a separate case. It cannot establish that the cancellation path worked.
 
@@ -646,7 +647,7 @@ The monitor runs only in the diagnostic build. Windows can queue the notificatio
 | --- | --- |
 | Windows ARSO | Handles eligible planned restarts only. After an unexpected reset or interrupted countdown, Windows waits for manual sign-in. |
 | Credential provider (`ICredentialProviderCredential2`) | Has no interface option to require Windows to keep the desktop locked after authentication. All pre-submission checks end before handoff. |
-| Undocumented `ForceAutoLockOnLogon` | Has no documented Microsoft contract and produced an unlocked `SessionFlags` reading (46 to 426 ms before the locked reading in observer runs, on all four fallback boots in the clean Standard suite, and 30 ms before lock even on a manual sign-in with zero app helpers running in the [changed timestamp test](Recovery22.md#changed-winlogon-key-timestamp-before-handoff)). |
+| Undocumented `ForceAutoLockOnLogon` | Has no documented Microsoft contract and produced an unlocked `SessionFlags` reading (46 to 426 ms before the locked reading in earlier observer runs and [up to 1,663 ms in a later one](#was-the-desktop-visible-or-usable-during-the-unlocked-reading), on all four fallback boots in the clean Standard suite, and 30 ms before lock even on a manual sign-in with zero app helpers running in the [changed timestamp test](Recovery22.md#changed-winlogon-key-timestamp-before-handoff)). |
 | `LockWorkStation`, `BlockInput`, `WTSDisconnectSession`, `RunLogonScriptSync` | All operate reactively or with documented limits. `Ctrl+Alt+Del` and thread exit cancel `BlockInput`. Winlogon switches desktops after 30 seconds regardless of scripts, and scheduled tasks run during logon scripts. |
 | Disconnected session / RDP / UWF HORM | Windows 11 Home cannot host Remote Desktop, provides no documented API to create a disconnected interactive session before logon and lacks UWF. |
 
@@ -708,5 +709,44 @@ No. In the [reset comparison](Recovery22.md#what-did-the-screen-show), the obser
 The [input window check](../tests/qemu/Suite.md#optional-input-window) answers a narrower question. Did one application handle a click or F6 before unlock? In an earlier test with both backup locks stopped, the answer was yes. When the backup lock ran late, the window recorded both inputs only after unlock. Neither result covers other apps or the time before the window opened.
 
 In the [new crash test](Recovery22.md#did-the-window-see-the-first-unlocked-reading), the service and the early observer both saw the session unlocked during sign-in. The test window opened about 20 seconds after the lock notification. It received both inputs after manual unlock and neither while it was in the background. Moving that window earlier could extend the observation period. It could not establish protection before sign-in.
+
+### Was the desktop visible or usable during the unlocked reading?
+
+**We saw no sign of that in four unexpected resets.** On 2027-01-02 we recorded the guest's screen about every 5 ms. A probe inside the guest sampled the input desktop about every millisecond. Both used one host clock. This is a result for one guest on Windows 11 Home 26300.10251. It does not show that Windows will always behave this way.
+
+The [diagnostic image](../tests/qemu/Suite.md#record-the-display-and-input) places a magenta window on the user's desktop before sign-in. The window counts key presses and clicks. On resets 2 and 4, the image left input unblocked and the host sent F6 and clicks for 45 seconds. The released app asks Windows to block input during every fallback sign-in.
+
+| | Reset 1 | Reset 2 | Reset 3 | Reset 4 |
+| --- | --- | --- | --- | --- |
+| App's input block | On | Off | On | Off |
+| Time from the first unlocked reading to the next locked reading | 153 ms | 96 ms | **1,663 ms** | 79 ms |
+| Input desktop during that time | Winlogon | Winlogon | Winlogon | Winlogon |
+| Longest gap between screen samples | 5.5 ms | 5.6 ms | 6.6 ms | 5.4 ms |
+| What changed on screen | Sign-in spinner | Sign-in spinner | Sign-in spinner | Sign-in spinner |
+| Keys and clicks sent during that time | 0 | 5 | 0 | 3 |
+| Keys and clicks the window received during that time | 0 | 0 | 0 | 0 |
+| Magenta window on screen before manual unlock | No | No | No | No |
+
+The host compared every sample of the full screen with the one before. During the unlocked reading, the differences stayed inside the spinner, an area of at most 42 × 42 pixels. Until the manual unlock, the larger changes we reviewed showed the sign-in screen, the lock screen, the password prompt or a black screen. No sample was missing. Both startup programs ran behind the lock on all four resets. One manual unlock opened the session each time.
+
+After each unlock, the window received all ten test inputs. The window also flashed ten times for 17 to 200 ms. The recording showed 6 to 8 of those flashes. Every recording missed both 17 ms flashes. A missing magenta window alone is weak evidence, so the full-screen comparison carries more weight.
+
+The quickest test input limits the clock error to about 2 ms. On resets 3 and 4, the recorder found no guest stall over 20 ms during the unlocked reading. We added that check after reset 2.
+
+#### Why did one unlocked reading last 1.66 seconds?
+
+On reset 3, the service received the Windows sign-in notification about 0.03 seconds after the observer first read an unlocked session. Both lock helpers received theirs about 1.67 seconds after that reading. The observer read a locked session at about the same time. The helpers could not have shortened the delay by reacting to their notification. We have not established why it came late.
+
+#### Did any input reach the desktop while Windows reported a lock?
+
+**Yes, one key press on reset 1 and one on reset 4.** This happened long after the unlocked reading. The input desktop had changed to Default while Windows still reported a lock. The screen showed the lock screen. Our script pressed a key to open the password prompt, and the magenta window counted it. The input desktop then returned to Winlogon. The window received no keys while the script typed the password.
+
+The magenta window runs as the Windows system account and asks for input in the background. We have not tested whether an ordinary app would receive that key. The [release criteria](#release-criteria) treat input that reaches a user app before authentication as a failure, so this needs its own test.
+
+#### Why did the cold boot stop at manual sign-in?
+
+Before the resets, we started the guest from a full shutdown. The app declined automatic sign-in and left the password prompt. Setup had saved Windows boot record 709, and this boot was record 805. The app may have read the history before Windows wrote the new record. We have not confirmed that cause. This outcome is safe but misses the recovery goal.
+
+### What do these results change?
 
 Keep the warning. A successful input check cannot replace a Windows guarantee that the user desktop stays inaccessible from before sign-in until authenticated unlock.

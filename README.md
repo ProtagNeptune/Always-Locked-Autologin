@@ -166,7 +166,7 @@ In the follow-up tests, the app kept working when Windows dropped the old event.
 
 **We cannot guarantee that.** During fallback sign-in, Windows can report an unlocked session. Blocking the keyboard and mouse leaves the screen visible. With ARSO, Windows manages the session and the lock itself.
 
-In [two QEMU tests](docs/Recovery22.md#how-long-was-the-desktop-usable), Windows reported the session unlocked while the sign-in screen still had control of input at the surrounding checks. The readings were 287 ms apart in one test and 426 ms apart in the other. Neither interval tells us how long anyone could see or use the desktop.
+In [two QEMU tests](docs/Recovery22.md#how-long-was-the-desktop-usable), Windows reported the session unlocked while the sign-in screen still had control of input at the surrounding checks. The readings were 287 ms apart in one test and 426 ms apart in the other. Neither interval tells us how long anyone could see or use the desktop. In [four later resets](docs/ContinuousLock.md#was-the-desktop-visible-or-usable-during-the-unlocked-reading), we recorded the screen about every 5 ms. The sign-in screen stayed visible and kept control of input throughout the unlocked reading, which lasted up to 1.66 seconds. One guest cannot show that this always holds.
 
 We [tested Windows alone in QEMU for v0.2.2](docs/RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash). After a completed restart, Windows signed in automatically and the first observation showed a locked session. When we reset the VM during a restart countdown or after cancelling it, Windows waited for a password. Neither startup program ran until we signed in.
 
@@ -210,6 +210,8 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Two resets with the updated helpers](docs/ContinuousLock.md#did-input-release-explain-the-unlocked-readings) | Windows reported an unlocked session before the helper released input. We could not tell whether an app could receive input then. |
 | [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |
 | [Event Log startup retry and native ARSO timing](docs/ContinuousLock.md#what-did-the-event-log-retry-and-native-arso-tests-show) | Crash recovery passed on the first default-order reset, while strict replay still saw an unlocked reading on Winlogon. On native ARSO, `userinit.exe` started 9.1 seconds before the observer service began polling. |
+| [Screen and input recorded about every 5 ms](docs/ContinuousLock.md#was-the-desktop-visible-or-usable-during-the-unlocked-reading) | In four resets, Windows reported an unlocked session for 79 to 1,663 ms. The recordings showed the sign-in screen throughout that time. No test input reached the desktop. Later, on two of the resets, a key pressed on the lock screen reached our test window. We have not tested an ordinary app. |
+| [Cold boot before those resets](docs/ContinuousLock.md#why-did-the-cold-boot-stop-at-manual-sign-in) | The app declined automatic sign-in and left the password prompt. We have not confirmed the cause. |
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
 
