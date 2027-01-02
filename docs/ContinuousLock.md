@@ -594,8 +594,10 @@ For the next design, first identify the Windows operation that would keep the co
 
 1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.
 2. Keep normal manual sign-in available if that protection cannot be established. In that case the app must not submit credentials, leave input blocked or start the user's apps automatically.
-3. Demonstrate automatic startup after a planned restart, cold start, Fast Startup and unexpected reset. Verify that the usual apps run behind the lock and that one authenticated unlock returns to the same session. A manual prompt on every unexpected reset would leave the recovery goal unmet.
+3. Demonstrate automatic startup after a planned restart, cold start, Fast Startup, unexpected reset and Windows stop error. Verify that the usual apps run behind the lock and that one authenticated unlock returns to the same session. A manual prompt on every unexpected reset would leave the recovery goal unmet.
 4. In disposable QEMU guests, check the sign-in state, display and input independently. Include service and helper failures, a stalled sign-in, rejection and manual recovery. A visible desktop or input reaching a user app before authentication rules out the claim. Missing observations leave the result open.
+
+For the stop-error case, require a [matching Windows stop code](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) in the same capture as the lock and startup checks. The [first diagnostic attempt](RestartStudy.md#did-windows-record-a-stop-error) produced only a hard reset followed by manual sign-in. It leaves both automatic recovery after a stop error and continuous protection unverified.
 
 ## Replay of the v0.2.1 Full run
 

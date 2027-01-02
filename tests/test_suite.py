@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Replay a synthetic controller run without a VM, input or credentials."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -70,6 +70,35 @@ def paused(seconds):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_only_a_fresh_nonzero_event_41_can_identify_a_windows_stop(self):
+        setup = "QA Boot event=41 absent\n"
+
+        def capture(value):
+            return RESET_EVENTS.replace("12:00:02", "12:00:02 stopcode=" + value)
+
+        self.assertEqual(suite.v.recorded_stop_code(setup, capture("128")), 128)
+        for value in ("0", "unknown"):
+            self.assertTrue(suite.v.fresh_reset(setup, capture(value)))
+            self.assertIsNone(suite.v.recorded_stop_code(setup, capture(value)))
+        for value in ("-1", "4294967296", "128 stopcode=128", "128x", ""):
+            self.assertFalse(suite.v.fresh_reset(setup, capture(value)))
+        self.assertIsNone(suite.v.recorded_stop_code(capture("128"), capture("128")))
+        self.assertIsNone(suite.v.recorded_stop_code(setup, RESET_EVENTS))
+        self.assertIsNone(suite.v.recorded_stop_code(setup, capture("128") + capture("128")))
+
+    def test_stop_code_check_is_only_for_completed_crash_captures(self):
+        for args in (["crash"], ["full", "."], ["crash", ".", "--step", "reset-recurring"],
+                     ["crash", ".", "--record"], ["crash", ".", "--require-stop-code", "0"],
+                     ["crash", ".", "--require-stop-code", "0x100000000"]):
+            argv = ["suite", *args]
+            if "--require-stop-code" not in argv:
+                argv.extend(["--require-stop-code", "128"])
+            with self.subTest(argv=argv), patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as err:
+                with self.assertRaises(SystemExit) as failure:
+                    suite.main()
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn("--require-stop-code needs", err.getvalue())
+
     def test_strict_observer_must_survive_handoff(self):
         boot = """23:59:59.600 Gauge observer enabled trace=deferred
 Callback timing=2
@@ -711,6 +740,27 @@ Gauge recurring=allowed boot=18 ticks=2000
             findings = json.loads(out.getvalue())["errors"]
             self.assertIn("reset-recurring: missing test window reports", findings)
             self.assertTrue(any("unlocked" in message for message in findings))
+
+            def replay(target, code, *extra):
+                argv = ["suite", "crash", target, "--require-stop-code", code, *extra]
+                with patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as output:
+                    result = suite.main()
+                return result, json.loads(output.getvalue())["windows_stop_code"]
+
+            self.assertEqual(replay(folder, "0x80"), (1, None))
+            self.assertIsNone(suite.crash_stop_code(root))
+            with tempfile.TemporaryDirectory() as second:
+                root2 = Path(second)
+                log = root2 / "main.log"
+                marked = main.replace("12:00:02\n", "12:00:02 stopcode=128\n")
+                log.write_bytes(marked.encode())
+                self.assertEqual(suite.check(root2, reset, record=True), [])
+                log.write_bytes((marked + UNLOCK).encode())
+                self.assertEqual(replay(second, "0x80"), (0, "0x00000080"))
+                self.assertEqual(replay(second, "0x80", "--require-locked-start"), (1, "0x00000080"))
+                self.assertEqual(replay(second, "129"), (1, "0x00000080"))
+                log.write_bytes((marked.replace("stopcode=128", "stopcode=129") + UNLOCK).encode())
+                self.assertEqual(replay(second, "129"), (1, None))
 
     def test_crash_replay_labels_modified_guest_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:
