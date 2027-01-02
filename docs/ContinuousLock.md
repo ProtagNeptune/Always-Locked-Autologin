@@ -11,6 +11,10 @@
 | [Experimental lock request](WindowsLock.md#what-can-go-wrong) | The app asks Windows to lock at sign-in. We have no documented assurance that Windows will honour the request on every supported boot. |
 | [LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation) and [BlockInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-blockinput) | A lock request is asynchronous. Windows can restore input when the blocking thread exits. Neither action establishes a lock before sign-in. |
 
+### Could Windows restore an already locked session on every boot?
+
+[Hibernate Once/Resume Many](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/hibernate-once-resume-many-horm) starts from a saved hibernation image. It would restore an older snapshot instead of starting the current account's apps after a crash. It also requires [Unified Write Filter](https://learn.microsoft.com/en-us/windows/configuration/unified-write-filter/), which Windows Home lacks. Microsoft excludes Windows 11 version 24H2 and later when virtualization-based security is enabled. We ruled this out from the documentation and did not change the guest's security settings.
+
 ## Who controls the screen during sign-in?
 
 Windows controls the switch from the sign-in desktop to the user's desktop. Microsoft [describes two triggers](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops) for that switch. The shell can signal that it is ready, or 30 seconds can elapse. [Delaying Explorer](Recovery22.md) cannot keep the sign-in desktop active indefinitely. A scheduled task can also start before Explorer.
@@ -140,6 +144,8 @@ The observer identified Winlogon on both sides of each unlocked and locked query
 Strict analysis flagged both the early unlocked readings and the later Default desktop readings. The nearest service polls before and after each Default reading still reported a locked session attached to the console. Neither the session flag nor the desktop name tells us which pixels appeared on screen or whether an app received input. The [test window in an earlier run](Recovery22.md#did-the-window-see-the-first-unlocked-reading) opened too late to settle that question.
 
 ## What cancels fallback before sign-in?
+
+The provider now reopens the session marker before it submits the password. In [two reset tests](Recovery22.md#what-if-the-session-marker-disappears), deleting the marker caused cancellation and allowed manual sign-in. Leaving it in place allowed automatic recovery. In that second test the observer sampled an unlocked session and then a locked one 243 ms later. The check can prevent an attempt when the marker is missing. It cannot keep the session locked after Windows accepts the password.
 
 The development version checks that its session is [attached to the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) and that [the input desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) is Winlogon. Checking just the desktop name is insufficient. A disconnected session can report the desktop it would use on reconnect.
 

@@ -27,24 +27,24 @@ int main(void)
         return 3;
     if (!withinCheckWindow(start, start + 3499, 3500) || withinCheckWindow(start, start + 3500, 3500))
         return 4;
-    if (!handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0) ||
-        handoffReady(1, 2, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0) ||
-        handoffReady(1, 0xffffffffu, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0) ||
-        handoffReady(0, 0, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0))
+    if (!handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0) ||
+        handoffReady(1, 2, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0) ||
+        handoffReady(1, 0xffffffffu, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0) ||
+        handoffReady(0, 0, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0))
         return 5;
     // Withdrawal, service exit or any helper exit, including the lab observer.
     for (DWORD i = 0; i < 6; i++)
-        if (handoffReady(1, 1, WAIT_OBJECT_0 + i, WAIT_OBJECT_0, 1, 0))
+        if (handoffReady(1, 1, WAIT_OBJECT_0 + i, WAIT_OBJECT_0, 1, 0, 0))
             return 6;
-    if (handoffReady(1, 1, WAIT_FAILED, WAIT_OBJECT_0, 1, 0) ||
-        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_FAILED, 1, 0) ||
-        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_TIMEOUT, 1, 0))
+    if (handoffReady(1, 1, WAIT_FAILED, WAIT_OBJECT_0, 1, 0, 0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_FAILED, 1, 0, 0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_TIMEOUT, 1, 0, 0))
         return 7;
     // Missing or changed request, Default, other or unreadable desktop.
-    if (handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 0, 0) ||
-        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 1) ||
-        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 2) ||
-        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 9))
+    if (handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 0, 0, 0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 1, 0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 2, 0) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 9, 0))
         return 8;
     LockProgress early = {0}, normal = {0};
     observeSession(&early, WTS_SESSION_LOCK, 1);
@@ -73,5 +73,11 @@ int main(void)
     observeSession(&normal, WTS_SESSION_LOCK, 4);
     if (!normal.returned || canConfirmLock(&normal))
         return 14;
+    // Missing key, missing path, access denied and unexpected lookup error.
+    if (handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 2) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 3) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 5) ||
+        handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0xffffffffu))
+        return 15;
     return 0;
 }

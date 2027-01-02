@@ -535,6 +535,7 @@ typedef struct
     HANDLE lockStopping;
     DWORD inputPid;
     BOOL handoffFailed;
+    LONG markerError;
 } HelperAttempt;
 
 static void closeHelperHandles(HelperAttempt *attempt)
@@ -807,8 +808,11 @@ static HRESULT prepareSignIn(int expected, CREDENTIAL_PROVIDER_CREDENTIAL_SERIAL
 
 // The marker write can stall. Recheck the request and input desktop before
 // the final handle checks. Keep logging out of the interval before cleanup.
-static BOOL stillReady(const HelperAttempt *attempt, DWORD session)
+static BOOL stillReady(HelperAttempt *attempt, DWORD session)
 {
+    // The helpers err on the side of requesting a lock on lookup errors.
+    // Authorising sign-in instead requires a successful lookup.
+    attempt->markerError = sessionMarkerStatus(session);
     BOOL matches = lockKey && !inspectWindowsLock(lockKey, &lockStamp, FALSE).event;
     DWORD desktop = matches ? inputDesk() : 9;
     HANDLE stop[2 + ARRAYSIZE(attempt->processes)];
@@ -819,7 +823,7 @@ static BOOL stillReady(const HelperAttempt *attempt, DWORD session)
     DWORD console = WTSGetActiveConsoleSessionId();
     DWORD stopped = WaitForMultipleObjects(ARRAYSIZE(stop), stop, FALSE, 0);
     DWORD ready = WaitForSingleObject(attempt->inputReady, 0);
-    return handoffReady(session, console, stopped, ready, matches, desktop);
+    return handoffReady(session, console, stopped, ready, matches, desktop, attempt->markerError);
 }
 
 // The caller holds requestGuard. A timeout before the hint must leave
@@ -855,7 +859,13 @@ static BOOL publishIfFresh(HelperAttempt *attempt, DWORD session, BOOL *expired)
     // session marker or the Windows request takes a long time.
     finishInputAttempt(TRUE);
     if (marked)
-        cancelAttempt();
+    {
+        // If our marker vanished, do not delete a newer key at the same path.
+        if (attempt->markerError == ERROR_FILE_NOT_FOUND || attempt->markerError == ERROR_PATH_NOT_FOUND)
+            pendingSession = 0;
+        else
+            cancelAttempt();
+    }
     clearRequest(FALSE);
     return FALSE;
 }
@@ -938,6 +948,8 @@ static HRESULT WINAPI serializeLabSignIn(Tile *x, CREDENTIAL_PROVIDER_GET_SERIAL
     closeHelperHandles(&attempt);
     SecureZeroMemory(prepared.rgbSerialization, prepared.cbSerialization);
     CoTaskMemFree(prepared.rgbSerialization);
+    if (attempt.markerError)
+        record("Trial", "marker_error", attempt.markerError);
     if (attempt.handoffFailed)
         record("Trial", "handoff_unconfirmed", 1);
     if (expired)
