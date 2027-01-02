@@ -81,5 +81,14 @@ int main(void)
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 1223) ||
         handoffReady(1, 1, WAIT_TIMEOUT, WAIT_OBJECT_0, 1, 0, 0xffffffffu))
         return 15;
+    // Provider exit before sign-in releases only when no automatic session marker exists.
+    LockProgress beforeLogon = {0};
+    if (!providerAbandonedBeforeSignIn(&beforeLogon, FALSE, TRUE, FALSE))
+        return 16;
+    if (providerAbandonedBeforeSignIn(&beforeLogon, FALSE, FALSE, FALSE) ||
+        providerAbandonedBeforeSignIn(&beforeLogon, TRUE, TRUE, FALSE) ||
+        providerAbandonedBeforeSignIn(&beforeLogon, FALSE, TRUE, TRUE) ||
+        providerAbandonedBeforeSignIn(&normal, FALSE, TRUE, FALSE))
+        return 17;
     return 0;
 }

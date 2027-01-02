@@ -103,7 +103,7 @@ def input_check(events, logon, errors, measures, *, paused=False):
             return
         measures["release_call_ms"] = elapsed(begins[0][0], released)
     submit = next((t for t, m in events if m.startswith("Trial submitted=1 ")), None)
-    if not submit or any(m.startswith(("Input timeout=", "Input cancelled=", "Input released=0"))
+    if not submit or any(m.startswith(("Input timeout=", "Input cancelled=", "Input provider_exited=", "Input released=0"))
                          for _, m in events):
         errors.append("input timeout, cancellation, unsuccessful release or missing submission")
         return

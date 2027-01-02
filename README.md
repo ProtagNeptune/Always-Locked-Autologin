@@ -25,7 +25,7 @@ In a [QEMU crash test](docs/Recovery22.md#did-the-window-see-the-first-unlocked-
 
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 
-If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
+If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two v0.2.0 QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. In the **v0.2.2 draft**, the helpers monitor the provider process. If it exits before marking the session, they [release input, exit and remove an orphaned lock request](docs/Recovery22.md#what-if-the-credential-provider-exits-before-marking-the-session) (462 ms in a disposable QEMU test). A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## Why might I need to sign in manually?
 
