@@ -195,7 +195,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 **Your startup apps should run behind the Windows lock, even after a crash.** The desktop must stay hidden and ignore input until you authenticate. If Windows cannot protect it from the start, the app must leave you at manual sign-in.
 
-**We haven’t met that goal yet.** The checks in the v0.2.2 draft can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
+**We have not met that goal yet.** The checks in the v0.2.2 draft can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
 
 | Test | What happened |
 | --- | --- |
@@ -207,6 +207,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 | [Unexpected reset with automatic sign-in enabled](docs/ContinuousLock.md#unexpected-reset-with-enable-every-boot-and-arso-on) | Both programs started behind the lock and survived one unlock. Two observers saw an unlocked session during sign-in. We could not tell whether the desktop was visible or usable. |
 | [Two resets with the updated helpers](docs/ContinuousLock.md#did-input-release-explain-the-unlocked-readings) | Windows reported an unlocked session before the helper released input. We could not tell whether an app could receive input then. |
 | [Windows lock events](docs/ContinuousLock.md#could-winlogon-events-confirm-protection-before-sign-in) | Windows recorded a lock start for Windows + L. We found no separate lock start during automatic recovery. |
+| [Event Log startup retry and native ARSO timing](docs/ContinuousLock.md#what-did-the-event-log-retry-and-native-arso-tests-show) | Crash recovery passed on the first default-order reset, while strict replay still saw an unlocked reading on Winlogon. On native ARSO, `userinit.exe` started 9.1 seconds before the observer service began polling. |
 
 We also considered [starting the session away from the physical console](docs/ContinuousLock.md#could-the-session-start-away-from-the-physical-console). Windows Home cannot host Remote Desktop. We have not verified that one local sign-in would restore the same apps on other editions.
 

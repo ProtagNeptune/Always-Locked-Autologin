@@ -629,6 +629,26 @@ They help separate two observations. In the [repeat reset](Recovery22.md#how-lon
 
 The monitor runs only in the diagnostic build. Windows can queue the notification until after a switch. Its arrival cannot prevent a switch, and silence cannot rule one out. Keep the unlocked reading as a strict failure. Do not describe the interval between samples as time with an exposed desktop or subtract an assumed reporting delay.
 
+### What did the Event Log retry and native ARSO tests show?
+
+**Recovery reliability improved, and the platform boundary remains unchanged.** On 2027-01-02 we added desktop-switch withdrawal to both lock helpers and a 15-second bounded retry for transient Windows Event Log RPC startup errors (1722 and 1753) in [Compatibility.cs](../src/managed/Compatibility.cs) and [Watch.cs](../src/managed/Watch.cs).
+
+- In the [default-order crash test](Recovery22.md#what-if-windows-event-log-is-still-starting) (`retry116.img`), crash recovery passed on the first reset with zero replay errors and zero recorded unlock lead. Both startup programs ran behind the lock and survived one manual password unlock in the same session as Explorer. Strict replay still failed on the early unlocked observer sample (298 ms before the locked sample, both on Winlogon), the service unlocked sample and the later switch to the `Default` input desktop while locked.
+- In the [5-second retry test](Recovery22.md#what-if-windows-event-log-is-still-starting) (`retry115.img`), the budget expired with error 1722 as Windows Event Log transitioned to `running`. The service refused fallback for that boot and left Windows at manual sign-in with no input block.
+- In the [high-frequency native ARSO test](RestartStudy.md#can-a-startup-service-observe-native-arso-sign-in) (`arso117.img`), Windows started `userinit.exe` 9.1 seconds before the `Automatic` observer service started polling. All 2,138 polls over 45 seconds reported active console session 1 locked. A normal Session-0 service cannot observe the initial ARSO sign-in transition.
+
+**Platform boundary for v0.3.0.** Across Windows 11 Home 26300.10251, every documented mechanism we checked fails at least one release criterion:
+
+| Mechanism | Why it cannot establish the v0.3.0 guarantee on Windows 11 Home |
+| --- | --- |
+| Windows ARSO | Handles eligible planned restarts only. After an unexpected reset or interrupted countdown, Windows waits for manual sign-in. |
+| Credential provider (`ICredentialProviderCredential2`) | Has no interface option to require Windows to keep the desktop locked after authentication. All pre-submission checks end before handoff. |
+| Undocumented `ForceAutoLockOnLogon` | Has no documented Microsoft contract and still produced an unlocked `SessionFlags` reading (57 to 426 ms before the locked reading) on fallback resets. |
+| `LockWorkStation`, `BlockInput`, `WTSDisconnectSession`, `RunLogonScriptSync` | All operate reactively or with documented limits. `Ctrl+Alt+Del` and thread exit cancel `BlockInput`. Winlogon switches desktops after 30 seconds regardless of scripts, and scheduled tasks run during logon scripts. |
+| Disconnected session / RDP / UWF HORM | Windows 11 Home cannot host Remote Desktop, provides no documented API to create a disconnected interactive session before logon and lacks UWF. |
+
+Until a supported Windows mechanism guarantees that the console stays locked from before automatic sign-in until authenticated unlock across unexpected restarts, keep the warning in [README.md](../README.md) and do not claim that continuous locking is guaranteed.
+
 ## Release criteria
 
 1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.
