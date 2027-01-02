@@ -90,6 +90,10 @@ def locked(boot, *, native=False, trial_report=None, pause=0, unlock=False, labe
         result = trial_report if trial_report is not None else v.provider_attempt(
             events, owner=True, recurring=True, paused=bool(pause), require_windows_lock=True)
         errors.extend(result["errors"])
+        # A failed attempt never gets a checkpoint for strict replay. Show
+        # callback timing now, without replacing the original failure.
+        if result["errors"] and "Callback timing=" in boot:
+            errors.extend(check_callbacks(boot, "", strict=True))
         for role in ("First", "Second"):
             if len(re.findall(rf" {role} ready=1 pid=\d+", boot)) != 1:
                 errors.append(f"missing or repeated {role} helper readiness")
@@ -448,7 +452,7 @@ def check_callbacks(boot, tail, *, strict):
     target = logons[0]
     unlock_at = None
     lock_entries = []
-    sign_in_end = None
+    sign_in_entry = sign_in_end = None
     for lines, late in ((before, False), (after, True)):
         records = iter(lines)
         for line in records:
@@ -499,6 +503,7 @@ def check_callbacks(boot, tail, *, strict):
             if late and reason == "8":
                 unlock_at = reported
             if reason == "5" and not late:
+                sign_in_entry = entered
                 sign_in_end = end
             if reason == "7":
                 lock_entries.append(entered)
@@ -506,8 +511,19 @@ def check_callbacks(boot, tail, *, strict):
                 if any(not 0 < v.elapsed(t, entered) < 43_200_000 for t, _ in events):
                     return [f"{entered}: WTS={reason} callback may predate manual input"]
     # Concurrent callbacks can finish in a different order than they began.
-    if strict and sign_in_end and any(not 0 < v.elapsed(sign_in_end, t) < 43_200_000 for t in lock_entries):
-        return ["sign-in sample may already reflect a service lock notification"]
+    if strict and sign_in_end:
+        for entered in lock_entries:
+            if 0 < v.elapsed(sign_in_end, entered) < 43_200_000:
+                continue
+            delta = v.elapsed(sign_in_entry, entered)
+            if 0 < delta < 3_600_000:
+                order = "sign-in callback entered first"
+            elif 0 < v.elapsed(entered, sign_in_entry) < 3_600_000:
+                order = "lock callback entered first"
+            else:
+                order = "callback entry order uncertain"
+            return [f"{order} (sign-in {sign_in_entry}, lock {entered}). "
+                    f"The sign-in sample ended at {sign_in_end} and may already reflect the lock."]
     return []
 
 

@@ -320,6 +320,8 @@ The observer again saw the attached session unlocked at 02:21:59.608 and locked 
 
 The Run and Startup programs both reported a locked launch. After one password unlock at 02:25:49, the separate continuity check matched both programs and Explorer by session, process ID and start time. Neither run measured what the user could see or do between the two observer readings.
 
+We ran the [updated diagnostic check](../tests/qemu/Suite.md#check-the-first-sign-in-readings) on both saved pre-input logs. In each case it reported that the service began handling sign-in 4 ms before lock. Both logs still failed the original order check and neither produced a checkpoint.
+
 ### Early lock while the console was empty
 
 Only this guest simulated lock notifications. Its input helper read a locked session and handled a simulated lock before announcing readiness. The first lock helper handled another simulated lock after the provider created the session marker. The provider waited up to 700 ms for withdrawal and would also cancel on timeout. A brief host resource pause ended before either simulation.
