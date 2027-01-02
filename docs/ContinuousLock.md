@@ -116,6 +116,12 @@ In the [solo reset comparison](Recovery22.md#did-the-unlocked-reading-recur-with
 
 The [strict replay](../tests/qemu/Suite.md#check-the-first-sign-in-readings) now flags that overlap even if the lock report arrives later. Moving the state query earlier could improve the measurement. It would still leave Windows free to change the session after the query. A guarantee requires Windows to keep the console protected across that transition, including when the service stops.
 
+### Can helpers mistake a lock on the empty console for a lock on the user's session?
+
+The [updated helpers](Recovery22.md#what-if-windows-reports-a-lock-before-sign-in) require both notifications and a fresh reading of the active session before they accept a lock. An early lock on its own no longer qualifies. In a simulated early lock followed by cancellation, Windows accepted one manual sign-in and the helpers did not lock it again.
+
+On both ordinary resets the observer saw the attached session unlocked before the helpers received sign-in. Both startup programs survived unlock. The service reports overlapped on both boots, so neither run earned a passing recovery checkpoint. Improving how the helpers confirm a lock still leaves the earlier transition under Windows control.
+
 ## What cancels fallback before sign-in?
 
 The development version checks that its session is [attached to the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) and that [the input desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) is Winlogon. Checking just the desktop name is insufficient. A disconnected session can report the desktop it would use on reconnect.

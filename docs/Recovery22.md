@@ -296,6 +296,40 @@ The desktop observer recorded unlock at 22:03:32.060. The service entered its un
 
 We checked the third boot separately against the saved pre-input log. The recovery and unlock checks passed for that boot. The initial lock checks failed. We kept both earlier attempts in the capture and did not count the sequence as a passing crash profile.
 
+## What if Windows reports a lock before sign-in?
+
+The empty console can already report a lock. Previously, a lock notification could stop both lock helpers before they received sign-in. The input helper could also accept a locked reading from the empty console.
+
+The three helpers now wait for both [sign-in and lock notifications](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for their session, in either order. To confirm the lock, each helper then checks that the same session is [active](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) and [locked](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w) in one Windows reading. An unlock before sign-in clears the earlier lock. An unlock after both notifications lets the helpers stop without requesting another lock.
+
+Cancellation, sign-out and time limits still let input return. A helper can exit or Windows can restore input independently. This change cannot keep the desktop hidden between authentication and the first lock.
+
+The [offline tests](../tests/ApprovalTests.c) cover both notification orders, duplicate messages, an unlock between lock and sign-in, a logon at tick zero and a rapid unlock. On 2027-01-02 we also ran three disposable Windows 11 Home 26300.10251 guests with the usual service order. Each recorded a new full boot after a QEMU reset, events 41 and 6008, a zero stop code and no LSA event 320.
+
+### Normal guest with the updated helpers
+
+The input helper recorded sign-in at 01:59:02.380 and lock at 01:59:02.398. It confirmed the lock and released input at 01:59:02.420. Both lock helpers also received sign-in first. The desktop observer had already seen the attached session **unlocked** at 01:59:02.317 and then locked at 01:59:02.416. These readings were 99 ms apart. They do not measure exposure time.
+
+**The automated recovery check failed.** The service started handling sign-in at 01:59:02.404 and lock at 01:59:02.408. The lock report finished first, at 01:59:02.430, followed by sign-in at 01:59:02.432. We kept the original order and saved the log separately without a passing checkpoint. An independent check matched both startup programs and Explorer across one password unlock. The diagnostic image had SHA-256 `8269e63477511a6cc5bab2a32585b39bf27703b074e2e67f6d59b61e7f7bb5bd`.
+
+### Repeat on a fresh copy of the same image
+
+The observer again saw the attached session unlocked at 02:21:59.608 and locked at 02:21:59.713. The input helper received sign-in at 02:21:59.723 and lock at 02:21:59.745. It confirmed the lock and released input at 02:21:59.761. Both lock helpers also received sign-in first.
+
+**The automated check failed again.** The service began handling sign-in at 02:21:59.737 and lock at 02:21:59.741. The lock report finished 9 ms before the sign-in report. We saved the evidence without a passing checkpoint. The overlapping reports cannot establish when protection began.
+
+The Run and Startup programs both reported a locked launch. After one password unlock at 02:25:49, the separate continuity check matched both programs and Explorer by session, process ID and start time. Neither run measured what the user could see or do between the two observer readings.
+
+### Early lock while the console was empty
+
+Only this guest simulated lock notifications. Its input helper read a locked session and handled a simulated lock before announcing readiness. The first lock helper handled another simulated lock after the provider created the session marker. The provider waited up to 700 ms for withdrawal and would also cancel on timeout. A brief host resource pause ended before either simulation.
+
+The input helper recorded the early lock at 02:11:47.079. The service approved the second check at 02:11:47.224. The provider cancelled at 02:11:47.240 without submitting credentials. It reported successful removal of the marker and Windows lock request. The input helper recorded cancellation and released input at 02:11:47.244. It never reported a confirmed lock.
+
+Windows accepted one manual sign-in at 02:13:02.422. Explorer and both test programs started in the unlocked session. We saw no further sign-in or lock during the next 150 seconds.
+
+The simulation tested early lock followed by cancellation. We have only tested early lock followed by successful sign-in in the offline decision tests. The modified guest image had SHA-256 `3d34c5cbe238c6a1f62494efd74b8e13fa8c32a96f9e44c1afa12dfe9a0d8e10`. Neither simulation is in the app.
+
 ## What if the session changes after the second approval?
 
 Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.
