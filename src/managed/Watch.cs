@@ -113,7 +113,9 @@ class Watch : ServiceBase
                     () =>
                     {
                         int console = LabSession.ConsoleId();
-                        return console > 0 && LabSession.ConsoleUser(console) != "empty";
+                        if (console <= 0) return false;
+                        string user = LabSession.ConsoleUser(console);
+                        return user != "empty" && user != "unknown";
                     },
                     () => bootWait.ElapsedMilliseconds,
                     Thread.Sleep);
@@ -226,6 +228,7 @@ class Watch : ServiceBase
             foreach (string flag in new[] { "a.ok", "b.ok", "c.ok", "input.ok", "lock.sent" })
                 lab.DeleteSubKey(flag, false);
             checks.Reset();
+            approvedReply = null;
             bootRefused = false;
             approved = returned = locked = logon = -1;
             pending = null;
@@ -307,6 +310,19 @@ class Watch : ServiceBase
     // blocked watchdog. Never reuse an earlier request or readiness report.
     static readonly ConsoleChecks checks = new ConsoleChecks();
     static string lastCheck;
+    static string approvedReply;
+    static long approvedRevision;
+
+    static void RevokeReply(string check)
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HomeRecoveryLab\service.ok", true))
+        {
+            if (key == null) return;
+            string current = key.GetValue("Reply") as string;
+            if (current != null && current.StartsWith(check + ":", StringComparison.Ordinal))
+                key.SetValue("Reply", "!" + check);
+        }
+    }
 #if OWNER_TRIAL
     static readonly LockPolicyWatch policyWatch = new LockPolicyWatch();
 
@@ -366,9 +382,31 @@ class Watch : ServiceBase
             }
             catch (Exception e) { Bench.Note("Watch check error " + e.GetType().Name); }
             bool ok = answer[0] != '!';
-            if (ok) approved = console;
-            else checks.Invalidate();
+            if (ok && revision != checks.Revision)
+            {
+                ok = false;
+                answer = "!" + check;
+            }
+            if (ok)
+            {
+                approved = console;
+                approvedReply = check;
+                approvedRevision = revision;
+            }
+            else
+            {
+                approvedReply = null;
+                checks.Invalidate();
+            }
             key.SetValue("Reply", answer);
+            if (ok && revision != checks.Revision)
+            {
+                ok = false;
+                approved = -1;
+                approvedReply = null;
+                checks.Invalidate();
+                key.SetValue("Reply", "!" + check);
+            }
             if (!ok) Bench.Note("Watch backup unavailable");
         }
     }
@@ -501,6 +539,11 @@ class Watch : ServiceBase
                 long tick = timer.ElapsedMilliseconds;
                 Interlocked.Add(ref active, Math.Min(1000L, tick - previousTick));
                 previousTick = tick;
+                if (approvedReply != null && approvedRevision != checks.Revision)
+                {
+                    RevokeReply(approvedReply);
+                    approvedReply = null;
+                }
                 long revision = checks.Revision;
                 int id = LabSession.ConsoleId();
                 string user = LabSession.ConsoleUser(id);

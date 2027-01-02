@@ -1,12 +1,12 @@
-# Windows lock request in v0.2.0
+# Windows lock request
 
 The app still gives Windows Automatic Restart Sign-On (ARSO) priority. When Windows prepares sign-in, the app leaves authentication and locking to Windows.
 
 On other eligible boots, the [provider](../src/native/LabView.c) checks the service and starts the helpers. On a one-boot trial it tries to remove the saved password after preparing the credentials. It then requests a Windows lock and marks the session as automatic just before handing the credentials to Windows. The app keeps the [input blocker, backup locks and sign-out checks](Recovery11.md) active.
 
-The [provider exit tests](Full20.md#provider-exit) explain why this order matters. If the provider cannot create a new marker, it cancels the attempt and returns no credentials. It also checks whether it can remove its Windows lock request. An exit after the marker appears and before Windows receives the credentials can still affect manual sign-in. The app cannot safely assume that a missing password result means authentication stopped.
+The [provider exit tests](Full20.md#provider-exit) explain why this order matters. If the provider cannot create a new marker, it cancels the attempt and returns no credentials. It also checks whether it can remove its Windows lock request. An exit after the marker appears and before Windows receives the credentials can still affect manual sign-in. In v0.2.2, if Windows resets `CPUS_LOGON` through `SetUsageScenario` without reporting a password result, the provider releases input, removes its unchanged lock request and clears the session marker so manual sign-in stays unlocked. That assumes Windows stopped authenticating. If authentication still finished in the background, backup locking would no longer run.
 
-In the development version, the provider [checks the request and input desktop again](Recovery22.md#what-if-the-lock-request-or-desktop-changes) after creating the marker. It checks the original deadline on both sides of those final checks. It attempts to remove the marker and cancel if time runs out or a check fails.
+In v0.2.2, the provider [checks the request and input desktop again](Recovery22.md#what-if-the-lock-request-or-desktop-changes) after creating the marker. It checks the original deadline on both sides of those final checks. It attempts to remove the marker and cancel if time runs out or a check fails.
 
 The provider records the handoff time in memory. It writes that time to the log as `Trial submitted=1` when Windows reports the password result, after checking the registry request. This keeps file writes out of the gap between creating the marker and returning the credentials. If the provider exits before the callback, a missing log entry alone cannot tell us whether Windows received the password.
 
@@ -16,7 +16,7 @@ The request uses the undocumented `ForceAutoLockOnLogon` value under the 64-bit 
 
 The provider writes a DWORD of 1 only when it finds no value. In v0.2.0, if it found an existing value or could not write, the app continued with its own safeguards.
 
-The [development version](../README.md#why-might-i-need-to-sign-in-manually) cancels fallback in those cases and leaves Windows at manual sign-in. It also cancels if it cannot save the cleanup receipt or confirm its request immediately before handoff. A successful check still cannot establish that Windows will lock the session.
+[v0.2.2](../README.md#why-might-i-need-to-sign-in-manually) cancels fallback in those cases and leaves Windows at manual sign-in. It also cancels if it cannot save the cleanup receipt or confirm its request immediately before handoff. A successful check still cannot establish that Windows will lock the session.
 
 The provider checks the key's last write time before the write and records it again afterwards. If both attempts to read the new timestamp fail, it reports the error and leaves the value alone. Another program might have written the same value.
 
@@ -38,7 +38,7 @@ A pause between the observer's and helper's sign-in notifications can still trig
 
 ## QEMU tests
 
-The [Full run on `05b71d7`](Full20.md) covers registry cleanup, observer timing and recovery. On [two fresh copies with the recovery fix](Full20.md#provider-exit), the input helper cleared the abandoned request and the first manual sign-in stayed unlocked. We have not observed the provider itself deleting a remaining request in a live guest. The runs below used earlier builds.
+The [Full run on `05b71d7`](Full20.md) covers registry cleanup, observer timing and recovery. On [two fresh copies with the recovery fix](Full20.md#provider-exit), the input helper cleared the abandoned request and the first manual sign-in stayed unlocked. In v0.2.2, the provider also deleted its own remaining request in live QEMU [cancellation](Recovery22.md#what-if-the-lock-request-or-desktop-changes) and [abandoned sign-in](Recovery22.md#what-if-windows-resets-sign-in-without-reporting-a-result) tests. The runs below used earlier builds.
 
 We tested a local account on Windows 11 Home x64 26300.10251. The guest used two test programs in the Run key and the Startup folder. These tests did not use a Microsoft account, a Windows Hello PIN or a physical PC.
 

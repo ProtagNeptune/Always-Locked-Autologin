@@ -220,7 +220,9 @@ Callback timing=2
 
     def test_replay_checks_service_entry_without_extending_unlock_deadline(self):
         prefix = paused(125).replace(BOOT, BOOT + "11:57:54.000 Gauge observer enabled trace=deferred\n"
-                                     "Callback timing=1\n")
+                                     "Callback timing=1\n11:57:54.001 Gauge input_trace=deferred\n")
+        prefix = prefix.replace("12:00:02.198 Input locked=1 pid=402\n",
+                                "12:00:02.198 Input locked=1 pid=402\n12:00:02.200 Input flushed=2 pid=402\n")
         for stamp in ("11:57:55.002", "11:57:55.015"):
             prefix = prefix.replace(stamp, f"{stamp} Trial watch_locked_sid=1 pid=401\n{stamp}")
         for reason, stamp, state in (("5", "12:00:01.000", "1"), ("7", "12:00:02.201", "0")):
@@ -764,8 +766,13 @@ Gauge recurring=allowed boot=18 ticks=2000
         self.assertTrue(suite.check_main(setup + "QA Recurring baseline=5 ticks=2\n", start))
         self.assertTrue(suite.check_main(setup + "QA ARSO baseline=7 policy=[]\n", start))
         self.assertEqual(suite.check_main(main, reset), [])
-        current = main.replace("Gauge observer enabled", "Gauge observer enabled trace=deferred")
+        current = main.replace("Gauge observer enabled",
+                               "Gauge observer enabled trace=deferred\n12:00:00.001 Gauge input_trace=deferred").replace(
+            "12:00:02.198 Input locked=1 pid=402\n",
+            "12:00:02.198 Input locked=1 pid=402\n12:00:02.200 Input flushed=2 pid=402\n")
         self.assertEqual(suite.check_main(current, reset), [])
+        self.assertTrue(suite.check_main(main.replace("Gauge observer enabled",
+                                                      "Gauge observer enabled trace=deferred"), reset))
         self.assertTrue(suite.check_main(current.replace("trace=deferred", "trace=other"), reset))
         self.assertTrue(suite.check_main(current.replace("watch_locked_sid=1", "watch_locked_sid=2"), reset))
         self.assertTrue(suite.check_main(main, unlock))

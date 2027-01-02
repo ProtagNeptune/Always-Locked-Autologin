@@ -142,6 +142,18 @@ internal static class BootRetryTests
             "backwards clock");
         Require(calls == 1 && sleeps.Count == 0, "backwards clock must fail closed immediately");
 
+        // Oversleep past timeout budget stops without invoking step again
+        calls = 0;
+        sleeps.Clear();
+        now = 0;
+        ExpectThrows<EventLogException>(() =>
+            Compatibility.RetryBootHistory(
+                () => { calls++; throw new SampleError(1722); },
+                () => false, () => now, ms => { sleeps.Add(ms); now += ms + 500; },
+                timeoutMs: 550, intervalMs: 200),
+            "oversleep past budget");
+        Require(calls == 1 && sleeps.Count == 1, "oversleep past deadline must not invoke step again");
+
         Console.WriteLine(checks + " boot retry checks passed");
     }
 }

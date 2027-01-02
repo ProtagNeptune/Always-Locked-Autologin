@@ -54,12 +54,15 @@ def sessions(text):
 def input_trace_errors(events, pid):
     """Keep live legacy logs readable. Never accept a truncated deferred batch."""
     headers = [m for _, m in events if m.startswith("Gauge input_trace=")]
+    deferred_observer = any(m == DEFERRED_OBSERVER or m.startswith("Gauge desktop_events=")
+                            for _, m in events)
     batch = [m for _, m in events if m.startswith((
         "Input held=", "Input WTS=", "Input locked=", "Input flushed=", "Input overflow="))]
-    if not headers and not any(m.startswith(("Input flushed=", "Input overflow=")) for m in batch):
+    if (not headers and not deferred_observer
+            and not any(m.startswith(("Input flushed=", "Input overflow=")) for m in batch)):
         return []
-    if headers and headers != ["Gauge input_trace=deferred"]:
-        return ["unexpected input trace header"]
+    if headers != ["Gauge input_trace=deferred"] and (headers or deferred_observer):
+        return ["missing or unexpected input trace header"]
     count = len(batch) - 1
     if (not 1 <= count <= 64 or batch[0] != f"Input held=1 pid={pid}"
             or batch[-1] != f"Input flushed={count} pid={pid}"

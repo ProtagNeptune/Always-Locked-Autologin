@@ -20,6 +20,8 @@ static LONG sessionMarkerStatus(DWORD session)
         RegCloseKey(key);
         if (cr == ERROR_SUCCESS && type == REG_DWORD && size == sizeof(cancelled) && cancelled == 1)
             return ERROR_CANCELLED;
+        if (cr != ERROR_SUCCESS && cr != ERROR_FILE_NOT_FOUND)
+            return cr;
     }
     return r;
 }
@@ -77,6 +79,6 @@ static void cancelAttempt(void)
         RegCloseKey(key);
     }
     record("Trial", "cancel_fallback", fr);
-    if (!fr)
+    if (!fr || markerAbsentError(fr))
         pendingSession = 0;
 }

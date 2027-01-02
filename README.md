@@ -25,13 +25,13 @@ In a [QEMU crash test](docs/Recovery22.md#did-the-window-see-the-first-unlocked-
 
 The app normally waits 10 seconds before requesting a disconnect. When we removed that wait in a test build, Windows kept the session on one boot and signed the user out on the other.
 
-If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two v0.2.0 QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. In **v0.2.2**, the helpers monitor the provider process. If it exits before marking the session, they [release input, exit and remove an orphaned lock request](docs/Recovery22.md#what-if-the-credential-provider-exits-before-marking-the-session) (462 ms in a disposable QEMU test). A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
+If automatic sign-in stops at the password screen, wait for input to return and sign in manually. In [two v0.2.0 QEMU recovery tests](docs/Full20.md#provider-exit), input returned after about 30 seconds and one password entry was enough. In **v0.2.2**, the helpers monitor the provider process. If it exits before marking the session, they [release input, exit and remove an orphaned lock request](docs/Recovery22.md#what-if-the-credential-provider-exits-before-marking-the-session) (462 ms in one disposable QEMU test, though timing is not guaranteed). A crash later in sign-in can still cause a second lock. If that happens, enter your password again to unlock Windows.
 
 ## Why might I need to sign in manually?
 
 In **v0.2.2**, the app checks twice that the same console is connected and locked with nobody signed in. If [Windows gives conflicting answers about who is signed in](docs/Recovery22.md#what-if-windows-reports-a-user-in-the-lock-record) or [a check expires](docs/Recovery22.md#when-does-the-second-approval-expire), the app leaves you at manual sign-in.
 
-The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
+The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input, an existing `ForceAutoLockOnLogon` value or another problem with its [Windows lock request](docs/WindowsLock.md).
 
 Both lock helpers must be able to [listen for desktop switches](docs/Recovery22.md#what-if-the-desktop-switches-between-checks). If either reports a switch before the final check, the app leaves you at manual sign-in even if the sign-in screen is back. Windows can deliver that notification too late to cancel.
 
@@ -39,9 +39,9 @@ Before it signs you in, the app checks that it can still read the [marker that t
 
 The helpers now [wait for sign-in before accepting a lock](docs/Recovery22.md#what-if-windows-reports-a-lock-before-sign-in). Windows can report the empty sign-in screen as locked. That reading alone cannot tell us whether your session will stay locked.
 
-If the app cancels at the final check, Windows rejects the password or [Windows resets the sign-in screen without reporting a result](docs/Recovery22.md#what-if-windows-resets-sign-in-without-reporting-a-result), the app asks the helper to [restore keyboard and mouse input before cleanup](docs/Recovery22.md#when-does-input-return-after-cancellation) and clears its automatic session marker (or marks it cancelled if [deletion fails](docs/Recovery22.md#what-if-the-provider-cannot-delete-the-session-marker-after-cancellation)) so manual sign-in stays unlocked. You may still need to wait for Windows to show the sign-in prompt.
+If the app cancels at the final check, Windows rejects the password or [Windows resets the sign-in screen without reporting a result](docs/Recovery22.md#what-if-windows-resets-sign-in-without-reporting-a-result), the app asks the helper to [restore keyboard and mouse input before cleanup](docs/Recovery22.md#when-does-input-return-after-cancellation) and clears its automatic session marker (or marks it cancelled if [deletion fails](docs/Recovery22.md#what-if-the-provider-cannot-delete-the-session-marker-after-cancellation)) so manual sign-in stays unlocked, unless another program changed the Winlogon key (in which case Windows may still lock once more). Clearing the marker on a sign-in screen reset assumes Windows stopped authenticating. If authentication finished in the background anyway, backup locking would no longer run. You may still need to wait for Windows to show the sign-in prompt.
 
-In the [v0.2.2 Standard QEMU suite](docs/Recovery22.md#standard-suite-on-the-v022-build), all 13 recovery checks passed across prepared restart, crash reset, cold boot, Fast Startup, password change, removal and a 125-second freeze, while Windows still reported an unlocked session during startup on all four fallback boots.
+In the [v0.2.2 Standard QEMU suite](docs/Recovery22.md#standard-suite-on-the-v022-build) (on an earlier v0.2.2 build), all 13 recovery checks passed across prepared restart, crash reset, cold boot, Fast Startup, password change, removal and a 125-second freeze, while Windows still reported an unlocked session during startup on all four fallback boots. Quick and focused crash, cancellation, upgrade, Safe Mode and provider-exit tests cover the later v0.2.2 changes.
 
 After a [simulated crash](docs/Recovery22.md#was-the-unlocked-session-attached-to-the-console), Windows briefly reported the session attached to the console as unlocked. [Running the VM alone](docs/Recovery22.md#did-the-unlocked-reading-recur-with-only-one-vm-running) reproduced that reading. Both startup programs ran behind the lock and survived unlock. We could not tell whether the desktop was visible or usable during sign-in.
 
@@ -195,7 +195,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 ## Can I use it on my PC?
 
-The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. We have tested a local account on **Windows 11 Home 26300.10251 in QEMU**. Physical PCs and Microsoft-linked accounts remain unverified.
+The [Windows installer](docs/WindowsTrial.md) targets x64 Windows PCs. It checks the signed-in administrator and the PC's settings before installation. Automated tests cover a local account on **Windows 11 Home 26300.10251 in QEMU**. The author uses v0.2.1 on a physical PC. Automated tests have not verified v0.2.2 on physical PCs or with Microsoft-linked accounts.
 
 - **Password.** If Windows rejects the saved password, sign in manually. Enter your current password in the app and choose **Enable every boot**.
 - **Windows Hello PIN.** Windows handles the PIN when you unlock the desktop. The prototype never stores it.

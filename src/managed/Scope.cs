@@ -33,6 +33,10 @@ static class Scope
                 int cr = RegQueryValueEx(key, "Cancelled", IntPtr.Zero, out type, out value, ref size);
                 if (cr == 0 && type == 4 && size == 4 && value == 1)
                     return false;
+                if (cr == 1018)
+                    return false;
+                if (cr != 0 && cr != 2)
+                    throw new IOException("Session lookup failed " + cr);
                 return true;
             }
             if (rc == 2 || rc == 3 || rc == 1018)
