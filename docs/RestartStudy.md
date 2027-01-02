@@ -23,14 +23,27 @@ Windows recorded LSA event 320 at 05:37:40 and booted at 05:37:47. Windows start
 
 ## Did Windows record a stop error?
 
-**We have confirmed a hard reset. Recovery after a Windows stop error remains unverified.** Microsoft explains that [Kernel-Power event 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) can contain a decimal stop code. A zero value leaves the cause open. Events 41 and 6008 alone only establish an unexpected shutdown.
+**We verified automatic recovery after a forced keyboard stop error (`0x000000E2`). Other stop errors and continuous locking remain unverified.** Microsoft explains that [Kernel-Power event 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) records a decimal stop code when Windows writes a bugcheck. A zero value leaves the cause open. Events 41 and 6008 alone only establish an unexpected shutdown.
 
-In a separate v0.2.2 observer guest with the app installed, QEMU accepted one diagnostic interrupt request (`inject-nmi`). The guest clock advanced and Windows remained on the desktop. There was no restart in the next 82 seconds. We then deliberately reset QEMU. Only the reset produced a second boot.
+### Forced keyboard stop error (`0x000000E2`)
+
+On 2027-01-02 we tested a disposable Windows 11 Home 26300.10251 guest using the observer build with the [15-second Event Log retry](Recovery22.md#what-if-windows-event-log-is-still-starting) (`retry116.img`, SHA-256 `a9c5edbba7726dcb16f25c627a642937814ecf74f44056b29116187767210a17`) and the default service startup order. In the guest only, we enabled Microsoft's [keyboard-initiated crash](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/forcing-a-system-crash-from-the-keyboard) (`i8042prt\Parameters\CrashOnCtrlScroll = 1`), restarted once, ran `ownercrash` (**Enable every boot** with ARSO on) and sent `Right Ctrl + Scroll Lock` twice.
+
+Windows triggered stop code `0x000000E2` (`MANUALLY_INITIATED_CRASH`) and rebooted automatically into a new full boot (`Boot event=27 record=873 type=0`). Kernel-Power event 41 recorded decimal `BugcheckCode` `226` (`0x000000E2`), and LSA event 320 remained absent.
+
+- **Recovery passed with `--require-stop-code 0xE2`.** Both service checks passed on the first boot after the stop error. Fallback signed in automatically (`Trial submitted=1`, `Trial native_result_absent=1`), both Run and Startup programs launched while locked, and one manual password unlock returned to the same session, Explorer process and startup processes (`errors: []`, `unlock_lead_ms: {}`, `windows_stop_code: "0x000000E2"`).
+- **The strict lock check still failed.** The desktop observer sampled an unlocked session at 06:27:20.476 and a locked session at 06:27:20.522 (**46 ms** apart), with Winlogon on both sides of each query. The service sampled an unlocked session at 06:27:20.512 and a locked session at 06:27:20.588. At 06:27:36.473 the observer reported the `Default` input desktop while Windows still reported a locked session.
+
+This confirms that a keyboard-initiated kernel stop error did not trigger Windows ARSO and that fallback recovery worked on the tested guest. It does not establish continuous locking or cover hardware or driver stop errors.
+
+### Earlier NMI attempt
+
+In an earlier v0.2.2 observer guest with the app installed, QEMU accepted one diagnostic interrupt request (`inject-nmi`). The guest clock advanced and Windows remained on the desktop. There was no restart in the next 82 seconds. We then deliberately reset QEMU. Only the reset produced a second boot.
 
 * The observer found a new full boot, events 41 and 6008 and no LSA event 320. Event 41 reported `BugcheckCode` zero. The [replay check](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) found no confirmed Windows stop code.
 * The service reported error 1722 while Windows Event Log was starting. The app declined automatic sign-in. Windows waited for a password and Explorer started after one manual sign-in.
 
-This was a refusal and manual recovery. It did not test a lock during automatic sign-in. The diagnostic image had SHA-256 `f67ed368ea90f90ed897e656ddcce08ae77251c5d012a4a94255fbd7cae99af8`.
+This earlier run was a refusal and manual recovery. It did not test a lock during automatic sign-in. The diagnostic image had SHA-256 `f67ed368ea90f90ed897e656ddcce08ae77251c5d012a4a94255fbd7cae99af8`.
 
 ## Can a restart countdown prepare ARSO for a crash?
 
