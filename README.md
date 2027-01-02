@@ -39,7 +39,7 @@ If the app cancels at the final check or Windows rejects the password, it now as
 
 After a [simulated crash](docs/Recovery22.md#was-the-unlocked-session-attached-to-the-console), Windows briefly reported the session attached to the console as unlocked. [Running the VM alone](docs/Recovery22.md#did-the-unlocked-reading-recur-with-only-one-vm-running) reproduced that reading. Both startup programs ran behind the lock and survived unlock. We could not tell whether the desktop was visible or usable during sign-in.
 
-The [QEMU checks](tests/qemu/Suite.md#check-the-first-sign-in-readings) now flag a recording that loses the early observer between automatic sign-in and input release.
+The [QEMU checks](tests/qemu/Suite.md#check-the-first-sign-in-readings) flag a recording that loses the early observer between automatic sign-in and input release. When the lock report arrives before the sign-in report, the checks can also show [which Windows notification the service began handling first](docs/Recovery22.md#repeat-on-a-fresh-copy-of-the-same-image). The run still fails.
 
 If either lock helper reports a [session change](docs/Recovery22.md#what-if-the-session-changes-after-the-second-approval) before the final check, the app leaves sign-in to you. A notification can still arrive too late to cancel.
 

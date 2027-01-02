@@ -34,6 +34,8 @@ On replay, keep each report and its timing line together on the same side of the
 
 Strict replay also checks whether the service entered a lock callback before the sign-in query finished, including a tie. If so, that query may reflect the later lock. The [overlapping callbacks](../../docs/Recovery22.md#when-did-the-service-start-checking-the-session) show why the order of the reports alone can mislead.
 
+If a fallback attempt already failed and the log includes callback timing, the suite also runs the strict callback check before requesting a checkpoint. It keeps the original error. For an overlap it reports both entry times and the end of the sign-in sample. It leaves the order uncertain when entry times tie or differ by at least an hour in both directions across midnight. These times describe the service handlers. They cannot establish when Windows protected the desktop.
+
 For a requested manual unlock, the suite allows a poll to lead the notification by at most one second. Its log entry must follow the verified checkpoint and its query must start after every guest timestamp in that boot's saved prefix. Earlier or ambiguous observations still stop the run. The one-second limit is a test tolerance. Replay lists the largest lead for each affected boot in `unlock_lead_ms`. Review those intervals separately. The log cannot prove when the operator acted or that the session stayed locked until then.
 
 An unlock notification alone is insufficient. Leave the guest running until the observer completes another unlocked poll of the same session that started after the notification. The observer polls serially, so this gives an earlier poll time to reach the log before the coordinator calls `close`.

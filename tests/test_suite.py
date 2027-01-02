@@ -204,6 +204,22 @@ Callback timing=2
             self.assertEqual(suite.check(root, "pause125", replay=True), [])
             self.assertTrue(any("unlock timing" in e for e in suite.check(root, "unlock125", replay=True)))
 
+    def test_failed_attempt_reports_callback_entries_without_accepting_early_lock(self):
+        boot = ("23:59:59.900 Gauge observer enabled trace=deferred\nCallback timing=2\n"
+                "00:00:00.010 Gauge WTS=7 sid=1 user=LabSeat state=0\n"
+                "Callback reason=7 sid=1 entered={lock} sample=00:00:00.008/00:00:00.009 console=1/1/1\n"
+                "00:00:00.012 Gauge WTS=5 sid=1 user=LabSeat state=0 sample=00:00:00.011/00:00:00.012\n"
+                "Callback reason=5 sid=1 entered=23:59:59.999 sample=00:00:00.011/00:00:00.012 console=1/1/1\n")
+        for entered, order in (("00:00:00.001", "sign-in callback entered first"),
+                               ("23:59:59.998", "lock callback entered first"),
+                               ("23:59:59.999", "callback entry order uncertain")):
+            with self.subTest(entered=entered):
+                capture = boot.format(lock=entered)
+                errors = suite.locked(capture)
+                self.assertIn("log lists lock (00:00:00.010) before sign-in (00:00:00.012)", errors)
+                self.assertTrue(any(order in e and entered in e for e in errors), errors)
+                self.assertEqual(suite.check_callbacks(capture, "", strict=False), [])
+
     def test_callback_clock_and_checkpoint(self):
         prefix = ("23:59:58.000 Gauge observer enabled trace=deferred\nCallback timing=1\n"
                   "23:59:59.100 Gauge WTS=5 sid=1 user=LabSeat state=0 sample=23:59:59.020/23:59:59.090\n"
