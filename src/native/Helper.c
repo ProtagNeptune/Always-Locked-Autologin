@@ -14,6 +14,22 @@ static LockProgress progress;
 static BOOL loggedOff;
 static HANDLE stopping;
 
+#ifdef LAB_OBSERVE_SIGN_IN
+// QEMU only. A queued desktop switch can arrive between two matching
+// polls. The current desktop at delivery need not be the destination.
+static void CALLBACK observeSwitch(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object,
+                                   LONG child, DWORD thread, DWORD time)
+{
+    if (event != EVENT_SYSTEM_DESKTOPSWITCH)
+        return;
+    SYSTEMTIME arrival;
+    GetLocalTime(&arrival);
+    DWORD desktop = inputDesk();
+    recordAt(role, "switch_tick", time, arrival);
+    recordAt(role, "switch_desk", desktop, arrival);
+}
+#endif
+
 // The lock and input helpers pump WTS messages on the same thread that
 // requests a lock or releases input. Keep trace file I/O off that path.
 // Only the diagnostic observer needs live session readings.
@@ -281,7 +297,17 @@ void WINAPI WinMainCRTStartup(void)
         record(role, "defer", 1);
         deferTrace = TRUE;
     }
+#ifdef LAB_OBSERVE_SIGN_IN
+    HWINEVENTHOOK switches = NULL;
+    if (id == 3)
+        switches = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH,
+                                   NULL, observeSwitch, 0, 0, WINEVENT_OUTOFCONTEXT);
+#endif
     record(role, "ready", c);
+#ifdef LAB_OBSERVE_SIGN_IN
+    if (id == 3)
+        record(role, "switch_monitor", switches != NULL);
+#endif
     mark(id == 1 ? L"a.ok" : id == 2 ? L"b.ok" : L"c.ok");
     DWORD start = GetTickCount(), prev = start, worst = 0, lastD = 100, lastF = 100, beat = 0, probe = 0;
     DWORD charged = 0, lastTry = 0;
@@ -396,6 +422,10 @@ void WINAPI WinMainCRTStartup(void)
     // Revoke readiness before any exit work that can block.
     if (stopping && !SetEvent(stopping))
         ExitProcess(14);
+#ifdef LAB_OBSERVE_SIGN_IN
+    if (switches)
+        UnhookWinEvent(switches);
+#endif
     WTSUnRegisterSessionNotification(win);
     if (deferTrace)
         finishTrace();

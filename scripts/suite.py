@@ -315,6 +315,43 @@ def observer_lifetime(events):
     return ["no complete desktop observer report after lock and input release"]
 
 
+def desktop_switch_errors(events, after):
+    """Validate the optional WinEvent trace without treating silence as proof."""
+    headers = [m for _, m in events if m.startswith("Gauge desktop_events")]
+    if any(m.startswith("Gauge desktop_events") for _, m in after):
+        return ["desktop switch header arrived after the pre-input capture"]
+    before = [(t, m) for t, m in events if m.startswith("Observe switch_")]
+    later = [(t, m) for t, m in after if m.startswith("Observe switch_")]
+    if not headers and not before and not later:
+        return []  # Older captures.
+    if headers != ["Gauge desktop_events=1"]:
+        return ["missing or inconsistent desktop switch header"]
+    submitted = [t for t, m in events if m.startswith("Trial submitted=1 ")]
+    if not submitted and not before and not later:
+        return []  # Windows-managed sign-in.
+    ready = [(t, m) for t, m in events if m.startswith("Observe ready=")]
+    owner = re.fullmatch(r"Observe ready=1 pid=([1-9]\d*)", ready[0][1]) if len(ready) == 1 else None
+    if (not owner or len(submitted) != 1 or not before
+            or before[0][1] != f"Observe switch_monitor=1 pid={owner[1]}"
+            or not all(re.fullmatch(CALLBACK_CLOCK, t) for t in (ready[0][0], before[0][0], submitted[0]))
+            or v.elapsed(ready[0][0], before[0][0]) >= 3_600_000
+            or not 0 < v.elapsed(before[0][0], submitted[0]) < 3_600_000):
+        return ["missing or inconsistent desktop switch registration before submission"]
+    # Each callback writes a pair. A later delivery cannot complete a torn
+    # checkpoint. The event tick and the local delivery time use different clocks.
+    for batch in (before[1:], later):
+        if len(batch) % 2:
+            return ["incomplete desktop switch callback"]
+        for (t, tick), (end, desk) in zip(batch[::2], batch[1::2]):
+            event = re.fullmatch(rf"Observe switch_tick=([0-9]{{1,10}}) pid={owner[1]}", tick)
+            if (not event or int(event[1]) > 0xffffffff or t != end
+                    or not re.fullmatch(CALLBACK_CLOCK, t)
+                    or v.elapsed(before[0][0], t) >= 3_600_000
+                    or not re.fullmatch(rf"Observe switch_desk=[0129] pid={owner[1]}", desk)):
+                return ["inconsistent desktop switch callback"]
+    return []
+
+
 def observer_queries(events, sid=None, *, paired=False):
     """Validate diagnostic query boundaries in observer write order."""
     records = [(stamp, message) for stamp, message in events
@@ -356,6 +393,8 @@ def observer_queries(events, sid=None, *, paired=False):
 
 def startup_warning(message, sid):
     """Return contrary evidence only. A silent helper cannot confirm protection."""
+    if message.startswith("Observe switch_tick="):
+        return "desktop observer received a desktop switch notification during startup"
     if sid and message.startswith("Observe console_"):
         if not re.fullmatch(rf"Observe console_(begin|end)={sid} pid=\d+", message):
             return "desktop observer could not confirm the physical console"
@@ -388,8 +427,8 @@ def startup_warning(message, sid):
     # A heartbeat can survive when the individual transition record is missing.
     if message.startswith("Observe sample=") and not re.fullmatch(r"Observe sample=0 pid=\d+", message):
         return "observer sample did not confirm both Winlogon and a locked session"
-    if message.startswith(("First desk=", "Second desk=", "Observe desktop=", "Observe query_")):
-        match = re.fullmatch(r"\w+ (?:desk|desktop|query_begin|query_end)=(\d+) pid=\d+", message)
+    if message.startswith(("First desk=", "Second desk=", "Observe desktop=", "Observe query_", "Observe switch_desk=")):
+        match = re.fullmatch(r"\w+ (?:desk|desktop|query_begin|query_end|switch_desk)=(\d+) pid=\d+", message)
         if not match or match[1] != "0":
             desk = "Default" if match and match[1] == "1" else "unconfirmed"
             return f"{desk} input desktop during startup"
@@ -634,6 +673,8 @@ def locked_start(boot, tail="", *, require_window=False):
         if warning and any(not 0 < v.elapsed(t, stamp) < 43_200_000 for t, _ in events):
             report(f"delayed report: {warning}", stamp)
     for error in window_findings(events, after, sid, required=require_window):
+        report(error)
+    for error in desktop_switch_errors(events, after):
         report(error)
     paired = "Callback timing=2" in boot.splitlines()
     if paired:

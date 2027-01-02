@@ -161,6 +161,27 @@ On a fresh copy without the simulated conflict, both approvals passed. Windows s
 
 **Recovery passed. Continuous locking failed the strict check.** The observer sampled the attached session as unlocked at 03:45:14.909 and locked at 03:45:15.196. The service also recorded an unlocked session at 03:45:15.154. The observer identified Winlogon as the input desktop on either side of the first query. It reported Default at 03:45:43.667. The 287 ms between samples does not measure screen exposure. We did not test input delivery during that interval.
 
+### How long was the desktop usable?
+
+**We could not measure that.** Windows reports the [session lock state](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w) separately from the [desktop receiving input](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops). A query can return unlocked while Winlogon still controls the screen and input. A notification can also arrive after the state changes.
+
+We repeated the reset on a fresh Windows 11 Home 26300.10251 guest. This time the observer also subscribed to desktop switches before the app submitted the sign-in. Times below are relative to the first unlocked result in each run, using the guest clock.
+
+| What the guest recorded | Original run | Repeat with switch notifications |
+| --- | ---: | ---: |
+| Observer read unlocked, with Winlogon immediately before and after the query | 0 ms | 0 ms |
+| Service read unlocked while handling sign-in | +245 ms | +415 ms |
+| Observer read locked, with Winlogon immediately before and after the query | +287 ms | +426 ms |
+| Service began handling the lock notification | +281 ms | +462 ms |
+| Service finished querying the lock state in that callback | +297 ms | +641 ms |
+| Observer first saw the Default input desktop | +28,758 ms | +25,969 ms |
+
+The last unlocked reading and the first locked reading were **42 ms apart** in the original run and **11 ms apart** in the repeat. This narrows down when the reported state changed. It cannot tell us when someone could use the desktop. The service also took 179 ms from entering the lock callback to finishing its query in the repeat. Counting that processing time as desktop exposure would be misleading.
+
+The observer received no switch notification during the initial readings. It received one 99 ms after it first saw Default. Windows still reported a locked session. A later QEMU frame showed the lock screen. The observer also recorded switches when we opened the password prompt and unlocked Windows. [Windows queues these events](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook). The callback samples the desktop at delivery. It cannot reconstruct the screen between samples or prove that every switch reached the observer.
+
+**Recovery passed. The strict check failed.** Both startup programs reported a locked session and kept their process identities through one manual unlock. Events 41 and 6008 were present, the stop code was zero and LSA event 320 was absent. The lab monitor paused the VM during initial setup and resumed it before the reset. We sent no input during the measurement. The [diagnostic build](../tests/qemu/Suite.md#desktop-switch-notifications) had SHA-256 `4d2d5bc50902f8dd894dfdf0cae7191f46fe5708ded9208de709a98cd28fff34`.
+
 ### When does the second approval expire?
 
 The [first approval](../src/managed/SessionRecovery.cs) expires after 15 seconds. The provider has a shorter deadline once it sends the second request.

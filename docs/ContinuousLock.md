@@ -623,6 +623,12 @@ The same trace showed a lock start for Windows + L but no separate lock start du
 
 For the next design, first identify the Windows operation that would keep the console protected **before** the app submits a password. Specify what Windows does if every app process exits immediately afterwards. Only then can a fault test check that behaviour against the design. Keep the trace in the disposable guest for comparison.
 
+### Can desktop switch notifications settle the timing question?
+
+They help separate two observations. In the [repeat reset](Recovery22.md#how-long-was-the-desktop-usable), Windows reported an unlocked session while the surrounding desktop checks identified Winlogon. The first switch notification arrived about 26 seconds later. By then Windows reported a locked session. The monitor also detected switches at the password prompt and after manual unlock.
+
+The monitor runs only in the diagnostic build. Windows can queue the notification until after a switch. Its arrival cannot prevent a switch, and silence cannot rule one out. Keep the unlocked reading as a strict failure. Do not describe the interval between samples as time with an exposed desktop or subtract an assumed reporting delay.
+
 ## Release criteria
 
 1. For each supported Windows edition, build, account type and boot path, identify what keeps Windows in control of the console throughout sign-in. Explain why it still works if the app and its helpers stop. A successful request or a later lock event alone is insufficient.

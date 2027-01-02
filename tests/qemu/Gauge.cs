@@ -415,6 +415,7 @@ class Gauge : ServiceBase
 #if LAB_OBSERVE_SIGN_IN
         Bench.Note("Gauge observer enabled trace=deferred\nCallback timing=2");
         Bench.Note("Gauge input_trace=deferred");
+        Bench.Note("Gauge desktop_events=1");
 #endif
         string prev = "";
         long beat = 0, due = 0;

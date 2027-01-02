@@ -134,6 +134,14 @@ Helpers can report events in batches. The replay reads past the checkpoint up to
 
 The flag is for offline replay. It does not change the live test sequence or its timeouts. **A pass cannot prove continuous locking.** The last recorded guest timestamp can precede the operator's first input. Unrecorded activity, gaps between samples and events after that timestamp can still escape this check. The existing checks for later events still apply.
 
+### Desktop switch notifications
+
+With `--observe-sign-in`, newer diagnostic builds write `Gauge desktop_events=1`. On fallback, strict replay requires the observer to report `switch_monitor=1` before submission. A Windows-managed sign-in does not start this observer. Older logs without the header and switch records still use the polling checks.
+
+Each [desktop switch](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants) produces two records from one process with the same delivery timestamp. The [event tick](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-wineventproc) in `switch_tick` uses the system tick clock. Do not subtract it from a time of day. The observer reads `switch_desk` at delivery. It can already differ from the desktop that triggered the event.
+
+Strict replay flags a switch before manual input even if Winlogon has regained control by delivery. It rejects incomplete pairs and counts delayed reports against their original capture time. A later switch while unlocking is expected. Silence cannot establish a continuous lock. See the [reset comparison](../../docs/Recovery22.md#how-long-was-the-desktop-usable).
+
 ### Input release after cancellation
 
 The input helper buffers up to 64 reports while it holds input. It writes them after release, using the original event times. A new diagnostic service announces this with `Gauge input_trace=deferred`. For an app sign-in or password rejection, replay requires a complete batch from the original helper. It checks the count and process ID on `Input flushed` and rejects overflow. Older captures without either marker use the previous checks.
