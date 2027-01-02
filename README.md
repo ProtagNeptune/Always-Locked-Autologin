@@ -63,7 +63,7 @@ In a [Windows 11 Home test](tests/qemu/README.md#account-lock-policy), the servi
 
 The two helpers that ask Windows to lock now save their logs after they finish trying to lock. If either helper stops and the app detects this before submitting your password, Windows waits for manual sign-in. [The recovery tests](docs/Recovery22.md#lock-helpers-and-crash-recovery) explain why a running helper cannot guarantee continuous locking.
 
-**After a crash, Windows may still ask for your password.** If the app cannot read the [Windows boot history](docs/Recovery22.md#why-did-windows-ask-for-a-password), it leaves sign-in to you. In [two tests with a different service startup order](docs/Recovery22.md#starting-windows-event-log-first), Windows reported an unlocked session during sign-in. Both startup programs later ran behind the lock and survived unlock. The installer does not change the service order.
+**After a crash, Windows may still ask for your password.** If Windows Event Log is still starting after a reset, the service now retries transient RPC startup errors (`1722` and `1753`) for up to 15 seconds while the console stays vacant. If the app still cannot verify the [Windows boot history](docs/Recovery22.md#what-if-windows-event-log-is-still-starting), it refuses fallback for that boot and leaves sign-in to you. In a [default-order crash test with the 15-second retry](docs/Recovery22.md#what-if-windows-event-log-is-still-starting), recovery passed on the first reset and both startup programs survived one unlock, though Windows still reported an unlocked session during sign-in. The installer does not change the service order.
 
 ## How do I update the app?
 
@@ -115,7 +115,7 @@ The app compares the number before the dot. For example, it keeps working from `
 
 **What if the update uses ARSO?** Windows can still sign you in and lock the session. Your startup apps can run while the screen is locked. The [pause warning](docs/WindowsTrial.md#when-windows-prepared-arso-and-the-app-paused) appears on the desktop after you unlock or sign in manually.
 
-**What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session won't bring it back.
+**What if I shut down before unlocking?** The warning will appear the next time you reach your desktop. Close it with the **X** in the top right. It returns at each new sign-in while the app is paused. Locking and unlocking the same session will not bring it back.
 
 The default pauses on any build or revision change. [All four update choices and how to resume](docs/WindowsTrial.md#change-your-settings) · [QEMU results for the major build option](docs/WindowsTrial.md#editing-an-existing-installation)
 

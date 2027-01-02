@@ -408,6 +408,27 @@ We tested the unmodified observer build (`switch109.img`, SHA-256 `673b1c7ba2c8e
 - On the first reset, both service checks passed and fallback signed in automatically. Neither lock helper withdrew approval. The observer sampled an unlocked session at 05:06:38.188 and a locked session at 05:06:38.478 (290 ms apart), with Winlogon on both sides of each query. Both Run and Startup programs launched while locked. The verifier declined to record a checkpoint because the serial log printed the lock callback (`05:06:38.494`) before the sign-in callback (`05:06:38.480`).
 - On the second reset, the boot history query returned [error 1722](#why-did-windows-ask-for-a-password) while Windows Event Log was starting. The app refused fallback and left Windows at manual sign-in.
 
+The follow-up control with the [bounded Event Log retry](#what-if-windows-event-log-is-still-starting) passed the full crash recovery replay through manual unlock on the first try.
+
+## What if Windows Event Log is still starting?
+
+On an unexpected restart, `BenchWatch` can start before Windows Event Log finishes binding its remote procedure call (RPC) endpoint. Previously, the service queried the boot history once and refused the entire boot on the first [error 1722](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1700-3999-).
+
+The service now retries boot history checks in [Compatibility.cs](../src/managed/Compatibility.cs) for up to 15 seconds, polling every 250 ms. It retries only when an `EventLogException` reports Win32 error 1722 (RPC server unavailable) or 1753 (endpoint not registered). Any other error, a backwards clock or a signed-in user on the console stops retries immediately. If the retry window expires, the service sets an in-memory refusal flag in [Watch.cs](../src/managed/Watch.cs) and writes `used.once`. That refusal cannot be reversed later on the same boot, even if Windows Event Log starts shortly afterwards. A verified Fast Startup boot clears the flag for that new boot.
+
+All [24 offline retry tests](../tests/BootRetryTests.cs) passed. They cover error classification, transient recovery, non-transient errors, occupied consoles before and after sleeping, timeout capping and backwards clocks.
+
+We tested two disposable observer builds on fresh Windows 11 Home 26300.10251 guests with the usual service startup order and no guest service dependencies.
+
+| Build | Retry window | Result after unexpected reset |
+| --- | --- | --- |
+| `retry115.img` (`d7391b5943bdada7cfc0a26b864d418fa6dd0efe75a03654f8c2bf4a640c2817`) | 5 s | The retry budget expired with error 1722 as Event Log transitioned to `running`. The service refused fallback (`Trial offer=0`) and left Windows at manual sign-in with no input block. |
+| `retry116.img` (`a9c5edbba7726dcb16f25c627a642937814ecf74f44056b29116187767210a17`) | 15 s | Both service approvals passed on the first reset. Fallback signed in automatically, both startup programs launched behind the lock and one manual password unlock returned to the same Explorer and startup processes. |
+
+On `retry116.img`, the [crash recovery replay](../tests/qemu/Suite.md#crash-with-restart-sign-in-enabled) passed with zero errors and zero recorded unlock lead (`unlock_lead_ms: {}`). Windows recorded a new full boot, events 41 and 6008, a zero stop code and no LSA event 320. Neither lock helper withdrew approval or needed a backup lock request.
+
+**The strict lock check still failed.** The desktop observer sampled an unlocked session at 05:29:36.320 and a locked session at 05:29:36.618 (298 ms apart), with Winlogon on both sides of each query. The service sampled an unlocked session at 05:29:36.576 and a locked session at 05:29:36.610 (34 ms apart). At 05:30:04.314 the observer received a desktop switch notification and identified Default while Windows still reported a locked session. Retrying Event Log startup improves recovery reliability after a crash, but it cannot establish continuous locking after credential submission.
+
 ## What if the session changes after the second approval?
 
 Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.

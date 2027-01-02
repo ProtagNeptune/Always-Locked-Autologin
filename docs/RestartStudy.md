@@ -15,6 +15,12 @@ Event 320 can refer to an earlier boot. The first sample on the planned restart 
 
 Microsoft documents [how Windows prepares ARSO](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-) and [how to request it during shutdown](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown). We found no documented way to request the same locked sign-in after an unprepared reset. A hard reset simulates an unexpected restart. A Windows stop error could behave differently.
 
+### Can a startup service observe native ARSO sign-in?
+
+**Not the initial transition.** On 2027-01-02 we tested a planned restart (`owneralways`) on a fresh Windows 11 Home 26300.10251 guest using a disposable diagnostic image (`arso117.img`, SHA-256 `264acfe6da996eebb9e948b020497ef6d25994320d923f88c882c4b692bf6175`) that adds a 5 ms Session-0 state poller to the observer service.
+
+Windows recorded LSA event 320 at 05:37:40 and booted at 05:37:47. Windows started `userinit.exe` at 05:37:59.309, **9.1 seconds before** the `Automatic` observer service began polling at 05:38:08.475. The app provider skipped sign-in (`Trial offer=0`). Across 2,138 polls over 45 seconds (maximum loop gap 379 ms, covering Explorer starting at 05:38:08.736), every poll reported active console session 1 locked (`state=0`). Both Run and Startup programs launched while locked and kept their process identities across one manual password unlock at 05:40:14. Because Windows ARSO signs the account in before ordinary `Automatic` services start, a Session-0 service cannot observe whether `SessionFlags` briefly reported unlocked during ARSO sign-in.
+
 ## Did Windows record a stop error?
 
 **We have confirmed a hard reset. Recovery after a Windows stop error remains unverified.** Microsoft explains that [Kernel-Power event 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) can contain a decimal stop code. A zero value leaves the cause open. Events 41 and 6008 alone only establish an unexpected shutdown.
