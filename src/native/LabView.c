@@ -601,10 +601,15 @@ static BOOL startHelpers(HelperAttempt *attempt)
     attempt->lockStopping = CreateEventW(NULL, TRUE, FALSE, LOCK_STOPPING_EVENT);
     if (!attempt->lockStopping || GetLastError() == ERROR_ALREADY_EXISTS)
         return FALSE;
+    DWORD providerPid = GetCurrentProcessId();
+    FILETIME created = {0}, exitTime = {0}, kernelTime = {0}, userTime = {0};
+    if (!providerPid || !GetProcessTimes(GetCurrentProcess(), &created, &exitTime, &kernelTime, &userTime))
+        return FALSE;
     for (DWORD j = 0; j < ARRAYSIZE(helpers); j++)
     {
-        WCHAR cmd[] = L"Helper.exe 1";
-        cmd[lstrlenW(cmd) - 1] = helpers[j].role;
+        WCHAR cmd[80];
+        wsprintfW(cmd, L"Helper.exe %c %u %u %u", helpers[j].role, providerPid,
+                  created.dwHighDateTime, created.dwLowDateTime);
         STARTUPINFOW si = {0};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi = {0};

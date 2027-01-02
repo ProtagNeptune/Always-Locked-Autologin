@@ -28,3 +28,13 @@ static BOOL canConfirmLock(const LockProgress *state)
 {
     return state->signedIn && state->sawLock && !state->returned;
 }
+
+// Release input and stop waiting before sign-in only when the provider
+// process that launched this helper has exited without leaving an active
+// automatic session marker. Once the marker exists or sign-in arrives,
+// Logon UI exiting is normal and must not cut protection short.
+static BOOL providerAbandonedBeforeSignIn(const LockProgress *state, BOOL armed, BOOL providerExited,
+                                          BOOL hasAutomaticSession)
+{
+    return !state->signedIn && !armed && providerExited && !hasAutomaticSession;
+}

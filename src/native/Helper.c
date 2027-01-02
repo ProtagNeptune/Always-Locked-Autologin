@@ -79,7 +79,7 @@ static void finishTrace(void)
 
 // One bounded recovery check after releasing input. Never race a live
 // provider or delay the lock while waiting for registry access.
-static void recoverAbandonedRequest(void)
+static void recoverAbandonedRequest(HANDLE provider, DWORD providerPid)
 {
     LockReceipt receipt;
     DWORD size = sizeof(receipt);
@@ -87,16 +87,24 @@ static void recoverAbandonedRequest(void)
                      NULL, &receipt, &size) || size != sizeof(receipt) ||
         receipt.helper != GetCurrentProcessId() || !receipt.provider)
         return;
-    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, receipt.provider);
-    if (process)
+    if (provider && receipt.provider == providerPid)
     {
-        DWORD status = WaitForSingleObject(process, 0);
-        CloseHandle(process);
-        if (status != WAIT_OBJECT_0)
+        if (WaitForSingleObject(provider, 0) != WAIT_OBJECT_0)
             return;
     }
-    else if (GetLastError() != ERROR_INVALID_PARAMETER)
-        return;
+    else
+    {
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, receipt.provider);
+        if (process)
+        {
+            DWORD status = WaitForSingleObject(process, 0);
+            CloseHandle(process);
+            if (status != WAIT_OBJECT_0)
+                return;
+        }
+        else if (GetLastError() != ERROR_INVALID_PARAMETER)
+            return;
+    }
     HKEY key;
     LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WINLOGON_PATH, 0, LOCK_ACCESS, &key);
     if (rc)
@@ -106,6 +114,28 @@ static void recoverAbandonedRequest(void)
         recordLockCheck(role, removeWindowsLock(key, &receipt.stamp, FALSE));
         RegCloseKey(key);
     }
+}
+
+static BOOL parseU32(const WCHAR **cursor, DWORD *out)
+{
+    const WCHAR *p = *cursor;
+    while (*p == L' ')
+        ++p;
+    if (*p < L'0' || *p > L'9')
+        return FALSE;
+    ULONGLONG value = 0;
+    while (*p >= L'0' && *p <= L'9')
+    {
+        value = value * 10 + (DWORD)(*p - L'0');
+        if (value > 0xffffffffULL)
+            return FALSE;
+        ++p;
+    }
+    if (*p && *p != L' ')
+        return FALSE;
+    *out = (DWORD)value;
+    *cursor = p;
+    return TRUE;
 }
 
 static LRESULT CALLBACK receive(HWND w, UINT m, WPARAM a, LPARAM b)
@@ -150,9 +180,40 @@ void WINAPI WinMainCRTStartup(void)
         ExitProcess(3);
     WCHAR cmd[340];
     lstrcpynW(cmd, GetCommandLineW(), 340);
-    int id = cmd[lstrlenW(cmd) - 1] - 48;
-    if (id < 1 || id > 4)
+    const WCHAR *cursor = cmd;
+    if (*cursor == L'"')
+    {
+        ++cursor;
+        while (*cursor && *cursor != L'"')
+            ++cursor;
+        if (*cursor == L'"')
+            ++cursor;
+    }
+    else
+        while (*cursor && *cursor != L' ')
+            ++cursor;
+    DWORD roleNum = 0, providerPid = 0, createHi = 0, createLo = 0;
+    if (!parseU32(&cursor, &roleNum) || roleNum < 1 || roleNum > 4)
         ExitProcess(4);
+    int id = (int)roleNum;
+    HANDLE provider = NULL;
+    if (parseU32(&cursor, &providerPid))
+    {
+        if (!providerPid || !parseU32(&cursor, &createHi) || !parseU32(&cursor, &createLo))
+            ExitProcess(4);
+        if (id != 3)
+        {
+            provider = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, providerPid);
+            FILETIME ct = {0}, et = {0}, kt = {0}, ut = {0};
+            if (!provider || !GetProcessTimes(provider, &ct, &et, &kt, &ut) ||
+                ct.dwHighDateTime != createHi || ct.dwLowDateTime != createLo)
+            {
+                if (provider)
+                    CloseHandle(provider);
+                ExitProcess(16);
+            }
+        }
+    }
 #if defined(OWNER_TRIAL) && !defined(LAB_OBSERVE_SIGN_IN)
     if (id == 3)
         ExitProcess(4);
@@ -211,7 +272,7 @@ void WINAPI WinMainCRTStartup(void)
             ExitProcess(11);
         }
         mark(L"input.ok");
-        BOOL cancelled = FALSE, timedOut = FALSE;
+        BOOL cancelled = FALSE, timedOut = FALSE, providerExited = FALSE;
         DWORD previous = began, charged = 0, stalled = 0, postStall = 0;
         BOOL postLogon = FALSE, armed = FALSE;
         for (;;)
@@ -250,6 +311,19 @@ void WINAPI WinMainCRTStartup(void)
                 cancelled = TRUE;
                 break;
             }
+            if (!progress.signedIn && !armed && provider &&
+                WaitForSingleObject(provider, 0) == WAIT_OBJECT_0)
+            {
+                BOOL hasSession = automaticSession(sid);
+                if (hasSession)
+                    armed = TRUE;
+                else if (providerAbandonedBeforeSignIn(&progress, armed, TRUE, hasSession))
+                {
+                    cancelled = TRUE;
+                    providerExited = TRUE;
+                    break;
+                }
+            }
             if (progress.signedIn && !postLogon)
             {
                 postLogon = TRUE;
@@ -262,12 +336,31 @@ void WINAPI WinMainCRTStartup(void)
                 timedOut = TRUE;
                 break;
             }
-            DWORD count = progress.signedIn ? 0 : 1;
-            DWORD wait = MsgWaitForMultipleObjects(count, &cancel, FALSE, 40, QS_ALLINPUT);
+            HANDLE waits[2];
+            DWORD count = 0;
+            if (!progress.signedIn)
+            {
+                waits[count++] = cancel;
+                if (!armed && provider)
+                    waits[count++] = provider;
+            }
+            DWORD wait = MsgWaitForMultipleObjects(count, waits, FALSE, 40, QS_ALLINPUT);
             if (count && wait == WAIT_OBJECT_0)
             {
                 cancelled = TRUE;
                 break;
+            }
+            if (count == 2 && wait == WAIT_OBJECT_0 + 1)
+            {
+                BOOL hasSession = automaticSession(sid);
+                if (hasSession)
+                    armed = TRUE;
+                else if (providerAbandonedBeforeSignIn(&progress, armed, TRUE, hasSession))
+                {
+                    cancelled = TRUE;
+                    providerExited = TRUE;
+                    break;
+                }
             }
         }
         // Withdraw readiness before releasing input. The process and its
@@ -286,6 +379,8 @@ void WINAPI WinMainCRTStartup(void)
         CloseHandle(ready);
         CloseHandle(cancel);
         finishTrace();
+        if (providerExited)
+            record(role, "provider_exited", 1);
         if (cancelled)
             record(role, "cancelled", 1);
         else if (timedOut)
@@ -298,7 +393,9 @@ void WINAPI WinMainCRTStartup(void)
         recordAt(role, "release_begin", 1, before);
         recordAt(role, "released", released, after);
         record(role, "elapsed", elapsed);
-        recoverAbandonedRequest();
+        recoverAbandonedRequest(provider, providerPid);
+        if (provider)
+            CloseHandle(provider);
         WTSUnRegisterSessionNotification(win);
         ExitProcess(0);
     }
@@ -328,7 +425,7 @@ void WINAPI WinMainCRTStartup(void)
 #ifdef LAB_OBSERVE_SIGN_IN
     DWORD lastConsole = sid;
 #endif
-    BOOL postLogon = FALSE, standby = FALSE;
+    BOOL postLogon = FALSE, standby = FALSE, armed = FALSE;
     while (GetTickCount() - start < 300000)
     {
         MSG msg;
@@ -339,6 +436,18 @@ void WINAPI WinMainCRTStartup(void)
         charged += step > 1000 ? 1000 : step;
         if (loggedOff || (!progress.signedIn && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0))
             break;
+        if (id != 3 && !progress.signedIn && !armed && provider &&
+            WaitForSingleObject(provider, 0) == WAIT_OBJECT_0)
+        {
+            BOOL hasSession = automaticSession(sid);
+            if (hasSession)
+                armed = TRUE;
+            else if (providerAbandonedBeforeSignIn(&progress, armed, TRUE, hasSession))
+            {
+                traceLock("provider_exited", 1);
+                break;
+            }
+        }
         if (progress.signedIn && !postLogon)
         {
             postLogon = TRUE;
@@ -430,7 +539,15 @@ void WINAPI WinMainCRTStartup(void)
                 }
             }
         }
-        MsgWaitForMultipleObjects(progress.signedIn ? 0 : 1, &cancel, FALSE,
+        HANDLE waits[2];
+        DWORD count = 0;
+        if (!progress.signedIn)
+        {
+            waits[count++] = cancel;
+            if (id != 3 && !armed && provider)
+                waits[count++] = provider;
+        }
+        MsgWaitForMultipleObjects(count, waits, FALSE,
                                   now - start < 18000 ? 5 : 28, QS_ALLINPUT);
     }
     // Revoke readiness before any exit work that can block.
@@ -439,6 +556,8 @@ void WINAPI WinMainCRTStartup(void)
     if (switches)
         UnhookWinEvent(switches);
     WTSUnRegisterSessionNotification(win);
+    if (provider)
+        CloseHandle(provider);
     if (deferTrace)
         finishTrace();
     record(role, "finalgap", worst);
