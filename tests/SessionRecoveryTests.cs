@@ -193,9 +193,43 @@ internal static class SessionRecoveryTests
         finally { Marshal.FreeHGlobal(data); }
     }
 
+    static void CheckVacantSnapshot()
+    {
+        // WTSINFOEXW level 1 through the end of the UserName array.
+        IntPtr data = Marshal.AllocHGlobal(128);
+        try
+        {
+            Marshal.Copy(new byte[128], 0, data, 128);
+            Marshal.Copy(new int[] { 1, 0, 12, 1, 0 }, 0, data, 5);
+            int connection;
+            int flags = LabSession.ReadState(data, 128, 12, out connection, requireVacant: true);
+            var pair = new ConsoleChecks();
+            Expect(First + ":P:12", pair.Reply(0, First, 12, "empty", connection, flags, 12, 100));
+            Expect(Second + ":P:12", pair.Reply(0, Second, 12, "empty", connection, flags, 12, 101));
+            // A short record cannot approve even if the first WCHAR is zero.
+            Expect("-2", LabSession.ReadState(data, 127, 12, out connection, true).ToString());
+            Expect("-1", connection.ToString());
+            // Nonempty UTF-16 name whose low byte alone looks empty.
+            Marshal.WriteInt16(data, 86, 0x100);
+            flags = LabSession.ReadState(data, 128, 12, out connection, requireVacant: true);
+            Expect("-2", flags.ToString());
+            Expect("-1", connection.ToString());
+            Expect("!" + First, pair.Reply(0, First, 12, "empty", connection, flags, 12, 200));
+            pair = Started();
+            Expect("!" + Second, pair.Reply(0, Second, 12, "empty", connection, flags, 12, 201));
+            pair = Started();
+            pair.Observe(12, "empty", connection, flags, 12);
+            Expect("!" + Second, Read(pair, Second));
+            Expect("0", LabSession.ReadState(data, 128, 12, out connection).ToString());
+            Expect("1", connection.ToString());
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
     static void Main()
     {
         CheckConsole();
+        CheckVacantSnapshot();
         CheckPair();
         CheckPending();
         var guard = new SessionRecovery(1, 200);

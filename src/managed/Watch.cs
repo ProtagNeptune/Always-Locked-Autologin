@@ -341,7 +341,7 @@ class Watch : ServiceBase
                 {
                     string role = LabSession.ConsoleUser(console);
                     int connection;
-                    int flags = LabSession.State(console, out connection);
+                    int flags = LabSession.State(console, out connection, requireVacant: true);
                     answer = checks.Reply(revision, check, console, role, connection, flags,
                                           LabSession.ConsoleId(), timer.ElapsedMilliseconds);
                 }
@@ -489,7 +489,7 @@ class Watch : ServiceBase
                 if (checks.Pending(tick))
                 {
                     int connection;
-                    int flags = LabSession.State(id, out connection);
+                    int flags = LabSession.State(id, out connection, requireVacant: true);
                     checks.Observe(id, user, connection, flags, LabSession.ConsoleId());
                 }
                 if (n == 1 && bootRecord == 0)

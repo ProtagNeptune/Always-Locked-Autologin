@@ -145,6 +145,8 @@ Strict analysis flagged both the early unlocked readings and the later Default d
 
 ## What cancels fallback before sign-in?
 
+The service compares the separate account lookup with the name in the session record that supplies the lock flag. [A simulated disagreement](Recovery22.md#what-if-windows-reports-a-user-in-the-lock-record) stopped the second approval before submission. The control recovered the startup programs after a reset, but the observer and service both recorded an unlocked session. Checking the account again can detect a change that has already happened. Windows can still change the session after the last check.
+
 The provider now reopens the session marker before it submits the password. In [two reset tests](Recovery22.md#what-if-the-session-marker-disappears), deleting the marker caused cancellation and allowed manual sign-in. Leaving it in place allowed automatic recovery. In that second test the observer sampled an unlocked session and then a locked one 243 ms later. The check can prevent an attempt when the marker is missing. It cannot keep the session locked after Windows accepts the password.
 
 The development version checks that its session is [attached to the physical console](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) and that [the input desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) is Winlogon. Checking just the desktop name is insufficient. A disconnected session can report the desktop it would use on reconnect.
