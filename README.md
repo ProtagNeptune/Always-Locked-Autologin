@@ -197,7 +197,7 @@ We also [uninstalled a damaged copy in Safe Mode](docs/TrialTests.md#missing-bac
 
 **Your startup apps should run behind the Windows lock, even after a crash.** The desktop must stay hidden and ignore input until you authenticate. If Windows cannot protect it from the start, the app must leave you at manual sign-in.
 
-**We have not met that goal yet.** The checks in the v0.2.2 draft can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
+**We have not met that goal yet.** The checks in v0.2.2 can stop sign-in early. Once Windows takes over, it can ignore the lock request or restore input. The [QEMU investigation](docs/ContinuousLock.md) tracks what happened on Windows 11 Home.
 
 | Test | What happened |
 | --- | --- |
