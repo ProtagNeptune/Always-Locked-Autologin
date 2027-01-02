@@ -33,6 +33,8 @@ In the **v0.2.2 draft**, the app checks twice that Windows reports the same cons
 
 The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
 
+Before it signs you in, the app checks that it can still read the [marker that tells the helpers to lock your session](docs/Recovery22.md#what-if-the-session-marker-disappears). If that check fails, Windows waits for you to sign in.
+
 The helpers now [wait for sign-in before accepting a lock](docs/Recovery22.md#what-if-windows-reports-a-lock-before-sign-in). Windows can report the empty sign-in screen as locked. That reading alone cannot tell us whether your session will stay locked.
 
 If the app cancels at the final check or Windows rejects the password, it now asks the helper to [restore keyboard and mouse input before cleanup](docs/Recovery22.md#when-does-input-return-after-cancellation). You may still need to wait for Windows to show the sign-in prompt.

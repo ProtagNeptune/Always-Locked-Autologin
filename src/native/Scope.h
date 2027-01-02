@@ -2,7 +2,7 @@
 // Only the provider marks an automatic session.
 #define SESSION_FMT L"SOFTWARE\\HomeRecoveryLab\\Auto%u"
 
-static BOOL automaticSession(DWORD session)
+static LONG sessionMarkerStatus(DWORD session)
 {
     WCHAR path[100];
     HKEY key;
@@ -10,6 +10,12 @@ static BOOL automaticSession(DWORD session)
     LONG r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
     if (!r)
         RegCloseKey(key);
+    return r;
+}
+
+static BOOL automaticSession(DWORD session)
+{
+    LONG r = sessionMarkerStatus(session);
     // An unexpected error must not suppress a lock request.
     return r != ERROR_FILE_NOT_FOUND && r != ERROR_PATH_NOT_FOUND;
 }

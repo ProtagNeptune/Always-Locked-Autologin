@@ -212,6 +212,22 @@ On each boot the Run and Startup programs started while locked. One password unl
 
 We checked the saved logs for each boot separately with the [recovery and lock checks](../scripts/suite.py). The shutdown interrupted the original test sequence. We did not count it as a complete run of the crash suite.
 
+### What if the session marker disappears?
+
+The helpers and sign-in script use a temporary registry key to recognise an automatic sign-in. They treat a missing key as a manual sign-in. Previously, the provider could create this marker and finish its checks without opening it again.
+
+The provider now requires a successful read of the marker for its own session before handing sign-in to Windows. It uses the original 1.8-second deadline. If the lookup fails, the provider signals the input helper to restore input and tries to clear its Windows lock request. If the marker was already missing, the provider skips deleting that path in case a new key appears there.
+
+The [offline decision tests](../tests/ApprovalTests.c) cover a missing key, missing path, access denial and an unexpected error. The helpers still err on the side of requesting a lock if they cannot tell whether the key exists. A successful lookup establishes only that the provider could open the path at that instant. It cannot rule out replacement, later removal or a different result under another account.
+
+We tested this on Windows 11 Home 26300.10251 in a disposable QEMU guest. After an unexpected reset, a diagnostic build removed the marker immediately before the real lookup. Both service checks had passed. The provider reported a missing key (error 2), cancelled without submitting the password and cleared its lock request. The input helper reported release. Windows still reported an empty session 55 seconds later.
+
+We selected the password option and signed in manually. The Run and Startup programs started in that session. We saw no further lock in the 155 seconds after sign-in. The diagnostic image had SHA-256 `bdb28c54863438e48d227809fb8355dd2dd7556b804fc49b1341f012520a1bb6`. The app does not include the test deletion.
+
+On a fresh copy we left the marker intact and repeated the reset. Both boots recorded new Windows events 41 and 6008 and no LSA event 320. In the control, fallback signed in automatically. Both startup programs launched while locked. One password unlock returned to the same Explorer and both original processes. The control image had SHA-256 `55de104ad51588a17b640d5bda23ea238a0cc976a0533477ee4647bb32554b8d`.
+
+The control passed the recovery checks and failed the [strict check](../tests/qemu/Suite.md#check-the-first-sign-in-readings). The observer sampled an unlocked session at 03:20:27.627 and a locked session at 03:20:27.870. The service also sampled an unlocked session at sign-in. At 03:20:54.961 the observer reported the Default input desktop. These readings do not tell us how long the desktop was visible or whether an app received input. The marker check can cancel before submission. It cannot guarantee what Windows will display afterwards.
+
 ### What if the lock request or desktop changes?
 
 Writing the session marker can take time. In the development version, the provider checks the lock request again after the write. It requires the same value, type and registry key timestamp. It also checks that Winlogon is still the input desktop, then checks the console and helper signals. The original 1.8-second limit includes these checks. A timeout cannot interrupt a call that has already started.
