@@ -28,23 +28,31 @@ public static class LabSession
     // unlocked for several seconds after the console has moved elsewhere.
     public const int Active = 0, Connected = 1, Disconnected = 4;
 
-    public static int State(int sid, out int connection)
+    public static int State(int sid, out int connection, bool requireVacant = false)
     {
         connection = -1;
         IntPtr p;
         int len;
         if (sid <= 0 || !WTSQuerySessionInformation(IntPtr.Zero, sid, 25, out p, out len))
             return -1;
-        try { return ReadState(p, len, sid, out connection); }
+        try { return ReadState(p, len, sid, out connection, requireVacant); }
         finally { if (p != IntPtr.Zero) WTSFreeMemory(p); }
     }
 
-    internal static int ReadState(IntPtr data, int bytes, int session, out int connection)
+    internal static int ReadState(IntPtr data, int bytes, int session, out int connection,
+                                  bool requireVacant = false)
     {
         connection = -1;
         // WTSINFOEXW level 1, aligned union at offset 8.
         if (data == IntPtr.Zero || bytes < 20 || Marshal.ReadInt32(data) != 1 ||
             Marshal.ReadInt32(data, 8) != session)
+            return -2;
+        // The separate WTSUserName lookup can predate a change of user.
+        // Require an empty name in the same record as the lock and connection
+        // flags for approval only. Recovery must still see occupied sessions.
+        const int userOffset = 20 + 33 * 2; // WinStationName[32 + 1] WCHARs
+        const int userEnd = userOffset + 21 * 2; // UserName[20 + 1] WCHARs
+        if (requireVacant && (bytes < userEnd || Marshal.ReadInt16(data, userOffset) != 0))
             return -2;
         connection = Marshal.ReadInt32(data, 12);
         return Marshal.ReadInt32(data, 16);

@@ -149,7 +149,21 @@ We repeated the early reset on a fresh copy using the same image without the opt
 
 The strict check failed. The observer read an unlocked session at 19:01:53.500. It identified Winlogon as the input desktop immediately before and after the query. The service identified the configured account in an active, unlocked session at 19:01:53.836. The first helper recorded sign-in 86 ms later. By the time the service handled the sign-in notification it read a locked session. We did not measure display or input delivery between those observations.
 
+### What if Windows reports a user in the lock record?
+
+Windows can report an empty account name and then return a lock record for a session that already has a user. The service now checks the name in the [same Windows record as the connection and lock flags](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w). Both names must be empty. A short record or a nonempty name cancels approval. The check runs on both requests and during the polls between them. Recovery after sign-in still reads the state of an occupied session.
+
+The [offline tests](../tests/SessionRecoveryTests.cs) cover both approvals, a conflicting poll and a record that ends one byte before the end of the name field. A name whose first UTF-16 character has a zero low byte must still count as occupied. For this extra check the service reads only the first character and does not log the name.
+
+We reset a disposable Windows 11 Home 26300.10251 guest. The first approval passed. On the second request Windows reported a vacant, connected and locked console. The diagnostic build then passed a synthetic record with a nonempty name to the real parser. The service refused approval at 03:38:18.747. The provider cancelled at 03:38:18.757 without submitting the password. The helper reported input release at 03:38:18.759. The console remained vacant and we opened the password prompt. We did not switch accounts or enter a password on this boot. The diagnostic image had SHA-256 `63e0e4931dba0bf60103c3acc97c7e3f8d5b22f7975ebe6986fa574c2de95f1d`.
+
+On a fresh copy without the simulated conflict, both approvals passed. Windows signed in automatically. Both startup programs reported a locked session and kept their process identities through one password unlock. The observer saw the requested unlock 345 ms before the service notification, within the [replay allowance](../tests/qemu/Suite.md). Both resets recorded new events 41 and 6008 and no LSA event 320. The control image had SHA-256 `2e0c620bf8fcd5df1878564c1abdc96fd54f0ec6e4fee04f7f8d6c913bf004c7`.
+
+**Recovery passed. Continuous locking failed the strict check.** The observer sampled the attached session as unlocked at 03:45:14.909 and locked at 03:45:15.196. The service also recorded an unlocked session at 03:45:15.154. The observer identified Winlogon as the input desktop on either side of the first query. It reported Default at 03:45:43.667. The 287 ms between samples does not measure screen exposure. We did not test input delivery during that interval.
+
 ### When does the second approval expire?
+
+The [first approval](../src/managed/SessionRecovery.cs) expires after 15 seconds. The provider has a shorter deadline once it sends the second request.
 
 The [provider](../src/native/LabView.c) used to limit how long it polled for the service’s reply. It could still use the reply after a long delay. The [deadline](../src/native/Approval.h) now runs from the start of the second request. Waiting for the service and preparing to hand control to Windows share the same 1,800 ms.
 

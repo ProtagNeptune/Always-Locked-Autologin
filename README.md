@@ -29,7 +29,7 @@ If automatic sign-in stops at the password screen, wait for input to return and 
 
 ## Why might I need to sign in manually?
 
-In the **v0.2.2 draft**, the app checks twice that Windows reports the same console connected and locked with nobody signed in. The first approval expires after 15 seconds. The second check and the final preparations for sign-in share a [1.8-second limit](docs/Recovery22.md#when-does-the-second-approval-expire). If either check expires, Windows waits for you to sign in.
+In the **v0.2.2 draft**, the app checks twice that the same console is connected and locked with nobody signed in. If [Windows gives conflicting answers about who is signed in](docs/Recovery22.md#what-if-windows-reports-a-user-in-the-lock-record) or [a check expires](docs/Recovery22.md#when-does-the-second-approval-expire), the app leaves you at manual sign-in.
 
 The app also cancels if it detects a service restart between checks, an unlocked session, a failed helper, an early release of input or a problem with its [Windows lock request](docs/WindowsLock.md).
 
