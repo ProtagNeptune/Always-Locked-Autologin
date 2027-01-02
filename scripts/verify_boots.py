@@ -435,10 +435,13 @@ def analyse_log(text, require_app=False, require_hybrid=False, require_vault=Fal
     reports = []
     deferred_seen = False
     for events in sessions(text):
-        if any(m in (DEFERRED_OBSERVER, "Gauge input_trace=deferred") or m.startswith("Gauge desktop_events=")
-               for _, m in events):
-            deferred_seen = True
         hybrid = bool(events and HYBRID.fullmatch(events[0][1]))
+        has_deferred = any(m in (DEFERRED_OBSERVER, "Gauge input_trace=deferred") or
+                           m.startswith("Gauge desktop_events=") for _, m in events)
+        if not hybrid:
+            deferred_seen = has_deferred
+        elif has_deferred:
+            deferred_seen = True
         reports.append(analyse(events, require_app, require_hybrid, require_vault, reset=reset,
                                require_windows_lock=require_windows_lock,
                                require_deferred_input=hybrid and deferred_seen))
