@@ -429,6 +429,12 @@ On `retry116.img`, the [crash recovery replay](../tests/qemu/Suite.md#crash-with
 
 **The strict lock check still failed.** The desktop observer sampled an unlocked session at 05:29:36.320 and a locked session at 05:29:36.618 (298 ms apart), with Winlogon on both sides of each query. The service sampled an unlocked session at 05:29:36.576 and a locked session at 05:29:36.610 (34 ms apart). At 05:30:04.314 the observer received a desktop switch notification and identified Default while Windows still reported a locked session. Retrying Event Log startup improves recovery reliability after a crash, but it cannot establish continuous locking after credential submission.
 
+### Pre-existing Windows lock setting
+
+On 2027-01-02 we tested `retry116.img` on a fresh Windows 11 Home 26300.10251 guest where `ForceAutoLockOnLogon` already existed as DWORD `0` before `ownercrash` setup. After an unexpected reset (`Boot event=27 record=789 type=0`, events 41 and 6008, no LSA event 320), both service approvals passed (05:51:24.802 and 05:51:25.238). At 05:51:25.238 the provider detected the existing value (`Trial native_skip=0`) and cancelled without creating a session marker or submitting credentials (`Trial cancelled=1`). The input helper released input 2 ms later at 05:51:25.240 (110 ms total block).
+
+All eight pre-input console polls showed no signed-in user. Windows accepted one manual password sign-in at 05:52:22.738, Explorer started at 05:52:35.277, and all 52 signed-in polls over the next 45 seconds reported an unlocked session with no lock notification. A host test-script key error stopped the post-login registry readback, so this run verifies cancellation and manual sign-in rather than the final registry state after unlock.
+
 ## What if the session changes after the second approval?
 
 Either lock helper can now withdraw readiness as soon as it handles a [Windows session change](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) for its own session. The helper signals the [manual-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) before logging the notification. Neither helper resets it. If the provider sees the signal at its last check, it cancels. Once Windows takes over, the helpers continue to handle sign-in and request a lock as before.

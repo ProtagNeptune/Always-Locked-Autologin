@@ -168,7 +168,7 @@ In [two QEMU tests](docs/Recovery22.md#how-long-was-the-desktop-usable), Windows
 
 We [tested Windows alone in QEMU for v0.2.2](docs/RestartStudy.md#can-a-restart-countdown-prepare-arso-for-a-crash). After a completed restart, Windows signed in automatically and the first observation showed a locked session. When we reset the VM during a restart countdown or after cancelling it, Windows waited for a password. Neither startup program ran until we signed in.
 
-Our crash simulations use a hard reset. [Recovery after a Windows stop error](docs/RestartStudy.md#did-windows-record-a-stop-error) remains unverified. In a separate reset test, the app could not confirm the boot history. Windows waited for a password and manual sign-in worked.
+Most crash simulations use a hard reset. We also verified [automatic recovery after a keyboard-initiated Windows stop error (`0x000000E2`)](docs/RestartStudy.md#did-windows-record-a-stop-error), where fallback signed in, both startup programs ran behind the lock and one unlock returned to the same session, though Windows still reported an unlocked session during sign-in. Other stop errors and continuous locking remain unverified.
 
 One helper blocks input while two others ask Windows to lock. The block normally ends when Windows confirms the lock. It can end sooner if you press `Ctrl + Alt + Del`, the input helper stops or it times out. The [input helper](docs/Security.md#input-and-recovery) waits up to 30 seconds before sign-in and starts a new 25-second wait at sign-in. Long stalls can extend the total wait to five minutes.
 
